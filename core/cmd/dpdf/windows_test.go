@@ -22,6 +22,7 @@ import (
 	"github.com/spf13/pflag"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 
 	"github.com/Conava/dux-pdf/core/internal/backend"
 	"github.com/Conava/dux-pdf/core/internal/filelock"
@@ -149,6 +150,8 @@ func (d *desk) hang(socket string) {
 	require.NoError(d.t, err)
 	require.NoError(d.t, syscall.Kill(pid, syscall.SIGSTOP))
 	d.t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGCONT) })
+	// Until every thread has stopped, the window may still answer.
+	require.NoError(d.t, unix.Waitid(unix.P_PID, pid, nil, unix.WSTOPPED|unix.WNOWAIT, nil))
 }
 
 func (d *desk) ui(socket string, act func(conn net.Conn, request map[string]any)) {
