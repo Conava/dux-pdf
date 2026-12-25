@@ -1,0 +1,370 @@
+# The sidebar, what it asks for on a long document, and frames while the thumbnails scroll.
+# headless-timeout: 240
+
+cat >"$W/tree/SidebarProbe.qml" <<'Q'
+import QtQuick
+import Quickshell.Io
+import qs.Common
+import qs.Services
+
+QtObject {
+    id: root
+
+    property var window: null
+    readonly property Item content: window?.contentItem ?? null
+    readonly property var quick: content?.Window.window ?? null
+    property var times: []
+    property real speed: 0
+    property real until: 0
+
+    function find(item, wanted) {
+        if (!item || wanted(item))
+            return item;
+        for (const child of item.children) {
+            const found = find(child, wanted);
+            if (found)
+                return found;
+        }
+        return null;
+    }
+    function list(label) {
+        return find(content, item => item.step !== undefined && item.label === label);
+    }
+    function shownList() {
+        return list({
+            "thumbs": "Pages",
+            "toc": "Contents",
+            "annots": "Annotations"
+        }[SessionData.sidebarView]);
+    }
+    function rows(view) {
+        return view.contentItem.children.filter(row => row.index !== undefined && row.index >= 0 && row.visible && row.height > 0).sort((a, b) => a.y - b.y);
+    }
+    function rect(item) {
+        const at = item.mapToItem(null, 0, 0);
+        return [at.x, at.y, item.width, item.height].map(Math.round).join(" ");
+    }
+    function swapped() {
+        if (driver.running)
+            times.push(Date.now());
+    }
+    onQuickChanged: quick?.frameSwapped.connect(root, root.swapped)
+
+    property FrameAnimation driver: FrameAnimation {
+        onTriggered: {
+            const view = root.list("Pages");
+            const next = view.contentY + root.speed * frameTime;
+            if (next > view.originY + view.contentHeight - view.height || next < view.originY)
+                root.speed = -root.speed;
+            else
+                view.contentY = next;
+            if (Date.now() >= root.until)
+                running = false;
+        }
+    }
+
+    property IpcHandler handler: IpcHandler {
+        target: "sidebar"
+
+        function ready(): string {
+            return root.quick ? "1" : "0";
+        }
+        function view(name: string): void {
+            SessionData.sidebarView = name;
+        }
+        // rows that exist, rows in the model, pictures wanted of the backend, rows with their picture
+        function counts(): string {
+            const view = root.shownList();
+            if (!view)
+                return "none";
+            const doc = Documents.current;
+            const wanted = Tiles.lists[(doc?.docId ?? "") + "/sidebar"]?.size ?? 0;
+            const sharp = root.rows(view).filter(row => root.find(row, item => item.status !== undefined && item.key !== undefined)?.status === Image.Ready).length;
+            return [root.rows(view).length, view.count, wanted, sharp].join(" ");
+        }
+        function row(index: int): string {
+            const view = root.shownList();
+            const found = view ? root.rows(view).find(row => row.index === index) : null;
+            return found ? root.rect(found) : "";
+        }
+        function rowName(index: int): string {
+            const found = root.rows(root.shownList()).find(row => row.index === index);
+            const named = root.find(found, item => item.Accessible.name !== "");
+            return named?.Accessible.name ?? "";
+        }
+        function current(): string {
+            return SessionData.sidebarView;
+        }
+        function cursor(): int {
+            return root.shownList()?.currentIndex ?? -1;
+        }
+        function segment(index: int): string {
+            const group = root.find(root.content, item => item.labelOnlySelected === true);
+            const parts = group.children.filter(child => child.first !== undefined);
+            return parts[index] ? root.rect(parts[index]) : "";
+        }
+        function toggle(index: int): string {
+            const view = root.shownList();
+            const row = root.rows(view).find(row => row.index === index);
+            const button = root.find(row, item => item.iconName !== undefined && item.visible);
+            return button ? root.rect(button) : "";
+        }
+        function slot(name: string): string {
+            const found = root.find(root.content, item => item.objectName === name);
+            return found ? root.rect(found) : "";
+        }
+        function focusList(): void {
+            root.shownList().forceActiveFocus(Qt.TabFocusReason);
+        }
+        function focused(): string {
+            // a list view hands the focus on to its current row
+            let at = root.quick?.activeFocusItem ?? null;
+            while (at && at.label === undefined)
+                at = at.parent;
+            return at?.label ?? "";
+        }
+        function scroll(speed: real, seconds: real): void {
+            root.times = [];
+            root.speed = speed;
+            root.until = Date.now() + seconds * 1000;
+            root.driver.start();
+        }
+        function scrolling(): string {
+            return root.driver.running ? "1" : "0";
+        }
+        function frames(): string {
+            const gaps = root.times.slice(1).map((t, i) => t - root.times[i]);
+            return [root.times.length, Math.max(0, ...gaps), gaps.filter(g => g > 33).length, gaps.filter(g => g > 20).length].join(" ");
+        }
+    }
+}
+Q
+kill "$APP"
+wait_until "the first start to end" 10 eval '! kill -0 $APP 2>/dev/null'
+sed -i '$d' "$W/tree/shell.qml"
+printf '\n    SidebarProbe {\n        window: windowLoader.item\n    }\n}\n' >>"$W/tree/shell.qml"
+start_app
+side() { DPDF_LOG_LEVEL=warn dpdf qs ipc -p "$W/tree" call sidebar "$@"; }
+wait_until "the probe" 10 eval '[ "$(side ready)" = 1 ]'
+
+expect() {
+    local what=$1
+    shift
+    if "$@"; then fact "ok   $what"; else fail "$what"; fi
+}
+theme() {
+    mkdir -p "$W/config/dms" "$W/state/dms"
+    echo '{}' >"$W/config/dms/settings.json"
+    echo "{\"isLightMode\": $1}" >"$W/state/dms/session.json"
+}
+size() {
+    hyprctl dispatch 'hl.dsp.window.float({action="set"})' >/dev/null
+    hyprctl dispatch "hl.dsp.window.resize({x=$1,y=$2})" >/dev/null
+    hyprctl dispatch 'hl.dsp.window.center({})' >/dev/null
+    sleep 0.8
+}
+key() { hyprctl dispatch "hl.dsp.send_shortcut({mods=\"\", key=\"$1\"})" >/dev/null; sleep 0.15; }
+click_at() {
+    local x y w h
+    read -r x y w h <<<"$1"
+    [ -n "${h:-}" ] || { fail "nothing to click: $2"; return; }
+    pointer m $(hyprctl clients | awk -v x="$x" -v y="$y" -v w="$w" -v h="$h" '/^\tat:/ { split($2, at, ","); printf "%d %d", at[1] + x + w / 2, at[2] + y + h / 2; exit }')
+    sleep 0.1
+    pointer c
+    sleep 0.4
+}
+counts() { read -r rows total wanted sharp < <(side counts); }
+thumbs_sharp() { counts && [ "$rows" -gt 0 ] && [ "$sharp" -ge "$((rows < 3 ? rows : 3))" ]; }
+three() {
+    side view thumbs
+    wait_until "thumbnails" 10 thumbs_sharp
+    sleep 0.5
+    shot "$1-pages"
+    side view toc
+    sleep 0.7
+    shot "$1-contents"
+    side view annots
+    sleep 0.9
+    shot "$1-annotations"
+}
+page() { ask info | tr ',' '\n' | sed -n 's/.*"page"://p'; }
+
+theme true
+open_pdf "$W/pdfs/links.pdf"
+three links-light
+theme false
+sleep 0.6
+three links-dark
+theme true
+sleep 0.4
+
+side view toc
+sleep 0.6
+counts
+expect "contents lists the entries" [ "$total" -ge 4 ]
+all=$total
+click_at "$(side toggle 0)" "the chevron"
+counts
+expect "a chevron closes an entry" [ "$total" -lt "$all" ]
+shot contents-closed
+click_at "$(side toggle 0)" "the chevron"
+entries() { [ "$(side counts | cut -d' ' -f2)" "$1" "$2" ]; }
+side focusList
+key Home
+key Left
+expect "Left closes an entry" wait_until "fewer entries" 5 entries -lt "$all"
+key Right
+expect "Right opens it again" wait_until "all entries" 5 entries = "$all"
+click_at "$(side row 2)" "a contents entry"
+wait_until "page of the entry" 5 eval '[ "$(page)" -gt 0 ]'
+shot contents-clicked
+
+side view annots
+sleep 0.6
+expect "a document without annotations says so" [ "$(side counts | cut -d' ' -f2)" = 0 ]
+
+open_pdf "$W/pdfs/annotations.pdf"
+side view annots
+sleep 1
+counts
+expect "annotations lists a heading and the annotations" [ "$total" -ge 4 ]
+expect "rows are named" [ -n "$(side rowName 1)" ]
+fact "     first annotation row: $(side rowName 1)"
+three annots-light
+theme false
+sleep 0.6
+three annots-dark
+theme true
+sleep 0.4
+# the switcher itself changes the view
+shows() { [ "$(side current)" = "$1" ]; }
+segment=0
+for view in thumbs toc annots; do
+    click_at "$(side segment $segment)" "segment $segment"
+    expect "the switcher shows $view" wait_until "$view" 5 shows "$view"
+    segment=$((segment + 1))
+    sleep 0.4
+done
+click_at "$(side row 1)" "an annotation"
+shot annotation-clicked
+
+# a page that goes and comes back while the list is shown
+cp "$W/pdfs/annotations.pdf" "$W/pdfs/back.pdf"
+open_pdf "$W/pdfs/back.pdf"
+doc=$(dpdf ipc doc.open "path=$W/pdfs/back.pdf" | python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(d["docId"], d["pages"][0][0])')
+read -r id first <<<"$doc"
+listed() { [ "$(side counts | cut -d' ' -f2)" "$1" "$2" ]; }
+side view annots
+wait_until "the annotations" 10 listed -ge 4
+dpdf ipc doc.setMode "docId=$id" mode=edit >/dev/null
+dpdf ipc doc.edit "docId=$id" baseRev=1 "op={\"type\":\"pages.delete\",\"pages\":[\"$first\"]}" >/dev/null
+expect "a deleted page's annotations leave the list" wait_until "an empty list" 10 listed = 0
+dpdf ipc doc.undo "docId=$id" baseRev=2 >/dev/null
+expect "a page that comes back has its annotations listed again" wait_until "the annotations again" 10 listed -ge 4
+
+# and one that was already gone when the list was first read
+cp "$W/pdfs/annotations.pdf" "$W/pdfs/gone.pdf"
+side view thumbs
+open_pdf "$W/pdfs/gone.pdf"
+doc=$(dpdf ipc doc.open "path=$W/pdfs/gone.pdf" | python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(d["docId"], d["pages"][0][0])')
+read -r id first <<<"$doc"
+dpdf ipc doc.setMode "docId=$id" mode=edit >/dev/null
+dpdf ipc doc.edit "docId=$id" baseRev=1 "op={\"type\":\"pages.delete\",\"pages\":[\"$first\"]}" >/dev/null
+side view annots
+sleep 0.6
+expect "nothing is listed for a page deleted before" wait_until "an empty list" 10 listed = 0
+dpdf ipc doc.undo "docId=$id" baseRev=2 >/dev/null
+expect "and it is read once it comes back" wait_until "its annotations" 10 listed -ge 4
+
+open_pdf "$W/pdfs/text.pdf"
+side view thumbs
+wait_until "thumbnails" 10 thumbs_sharp
+sleep 1.5
+counts
+fact "     500 pages at rest: $rows thumbnails exist, $wanted pictures wanted"
+check "thumbnails that exist on a 500-page document" "$rows" 14
+check "pictures wanted for the sidebar" "$wanted" 14
+expect "all 500 are in the list" [ "$total" = 500 ]
+before=$(cpu_ticks "$UI")
+sleep 5
+check "CPU ticks of the window in 5 s at rest with 500 pages" "$(($(cpu_ticks "$UI") - before))" 5
+
+click_at "$(side row 1)" "the second thumbnail"
+expect "a click on a thumbnail goes to its page" [ "$(page)" = 1 ]
+shot thumb-clicked
+
+ask scrollTo 250
+wait_until "the sidebar to follow" 5 eval '[ -n "$(side row 249)" ]'
+wait_until "thumbnails there" 10 thumbs_sharp
+sleep 0.5
+shot follows-page
+
+side focusList
+key Down
+key Down
+expect "arrows move the cursor, not the pages" [ "$(side cursor)" = 251 ]
+expect "the list keeps the keys" [ "$(side focused)" = Pages ]
+shot keyboard
+key Return
+wait_until "Enter to open the page" 5 eval '[ "$(page)" = 251 ]'
+key End
+expect "End goes to the last page" [ "$(side cursor)" = 499 ]
+key Home
+
+side view toc
+sleep 0.5
+open_pdf "$W/pdfs/links.pdf"
+sleep 0.5
+side focusList
+key Down
+key Down
+key Return
+wait_until "Enter on a contents entry" 5 eval '[ "$(page)" -gt 0 ]'
+fact "     contents by keys: page index $(page), cursor $(side cursor)"
+side view annots
+open_pdf "$W/pdfs/annotations.pdf"
+sleep 0.8
+side focusList
+expect "the cursor starts below the heading" [ "$(side cursor)" = 1 ]
+key Down
+expect "arrows move through annotations" [ "$(side cursor)" = 2 ]
+shot keyboard-annotations
+
+open_pdf "$W/pdfs/text.pdf"
+side view thumbs
+wait_until "thumbnails" 10 thumbs_sharp
+side scroll 6000 6
+wait_until "the fast scroll to end" 12 eval '[ "$(side scrolling)" = 0 ]'
+read -r frames longest over33 over20 < <(side frames)
+fact "     fast scroll through thumbnails: $frames frames, $over20 gaps over 20 ms, $over33 over 33 ms"
+check "longest gap between frames in ms" "$longest" 33
+check "too few frames" "$((300 - frames))" 0
+wait_until "thumbnails after the scroll" 10 thumbs_sharp
+shot after-scroll
+
+size 480 800
+# the panel closes itself in a narrow window and opens as an overlay
+open_overlay() {
+    click_at "$(side slot slot-sidebar)" "the sidebar button"
+    sleep 0.4
+}
+expect "a narrow window starts without the panel" [ "$(side counts | cut -d' ' -f3)" = 0 ]
+open_overlay
+for mode in light dark; do
+    theme "$([ "$mode" = light ] && echo true || echo false)"
+    sleep 0.6
+    three "narrow-$mode"
+done
+side view thumbs
+sleep 0.5
+wait_until "thumbnails in the overlay" 10 thumbs_sharp
+click_at "$(side row "$(page)")" "a thumbnail in the overlay"
+expect "choosing a page closes the overlay" [ "$(side counts | cut -d' ' -f3)" = 0 ]
+key Down
+sleep 0.3
+shot narrow-closed
+open_overlay
+expect "the sidebar button opens the overlay again" wait_until "the panel" 5 eval '[ "$(side counts | cut -d" " -f3)" -gt 0 ]'
+click_at "450 400 1 1" "beside the panel"
+expect "a tap beside the overlay closes it" wait_until "no panel" 3 eval '[ "$(side counts | cut -d" " -f3)" = 0 ]'
+finish

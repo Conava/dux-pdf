@@ -1,0 +1,18 @@
+[Desktop Entry]
+Type=Application
+Name=PDF Viewer
+GenericName=Document Viewer
+Comment=View, annotate and edit PDF documents
+Exec=dpdf %F
+Icon=dev.duxlabs.pdf
+Terminal=false
+Categories=Office;Viewer;Qt;
+MimeType=application/pdf;
+Keywords=pdf;document;reader;annotate;comment;merge;pages;
+StartupNotify=true
+StartupWMClass=io.github.conava.DuxPdf
+Actions=new-document;
+
+[Desktop Action new-document]
+Name=New Document
+Exec=dpdf --new

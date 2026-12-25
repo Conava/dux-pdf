@@ -1,0 +1,356 @@
+package pdfwrite
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+
+	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/types"
+)
+
+// maxTags limits how deep the elements of a tagged file lie in each other.
+const maxTags = 500
+
+type Preparation struct {
+	Encrypted bool // what another reader found
+	// Kept says which pages of a file that is written anew stay. It is nil for a file that pages are copied from.
+	Kept []bool
+	// TakeMetadata is for an encrypted result. With DropMetadata it can't be put back.
+	TakeMetadata, DropMetadata bool
+}
+
+// PDFium adds a missing identifier when it writes an encrypted file. The key depends on it, so no password would work
+// any more.
+var ErrNoID = errors.New("the encrypted file has no identifier")
+
+// Prepare removes what PDFium would leave in the file or write wrongly. It returns nil when there is nothing to change.
+//
+// For pages that aren't kept, that is their form fields, annotations and text for screen readers. PDFium removes the
+// pages themselves. In a file that pages are copied from, missing annotations become empty entries, so that the others
+// keep their places. Append removes those.
+func Prepare(ctx context.Context, data *io.SectionReader, password string, p Preparation) (out *io.SectionReader, taken Metadata, err error) {
+	out, err = alone(ctx, func(ctx context.Context) (*io.SectionReader, error) {
+		w, err := open(ctx, data, password, p.Encrypted)
+		if err != nil {
+			return nil, err
+		}
+		if p.Kept != nil {
+			const mixesID = 4 // the last revision that does
+			if p.Encrypted && w.E.R <= mixesID && len(w.ID) == 0 {
+				return nil, ErrNoID
+			}
+			err = w.withoutPages(p.Kept)
+		} else {
+			err = w.emptyMissing()
+		}
+		if err != nil {
+			return nil, err
+		}
+		if p.TakeMetadata {
+			taken = w.takeMetadata(p.DropMetadata)
+		}
+		tail, err := w.tail(ctx, data)
+		if len(tail) == 0 || err != nil {
+			return nil, err
+		}
+		return joined(data, tail), nil
+	})
+	return out, taken, err
+}
+
+// entry is from a list of annotations and leads to found.
+func leadsNowhere(entry, found types.Object) bool {
+	d, direct := entry.(types.Dict)
+	return found == nil || direct && len(d) == 0
+}
+
+func (w *writer) emptyMissing() error {
+	for page := range w.pages {
+		d, list, err := w.annots(page)
+		if err != nil {
+			return err
+		}
+		changed := false
+		for i, o := range list {
+			found, err := w.Dereference(o)
+			if err != nil {
+				return err
+			}
+			if found == nil {
+				list[i], changed = types.Dict{}, true
+			}
+		}
+		if !changed {
+			continue
+		}
+		if err := w.relist(page, d, list); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (w *writer) dropEmpty(page int) error {
+	d, list, err := w.annots(page)
+	if err != nil {
+		return err
+	}
+	left := slices.DeleteFunc(slices.Clone(list), func(o types.Object) bool { return leadsNowhere(o, o) })
+	if len(left) == len(list) {
+		return nil
+	}
+	return w.relist(page, d, left)
+}
+
+func (w *writer) withoutPages(kept []bool) error {
+	if len(w.pages) != len(kept) {
+		return fmt.Errorf("file has %d pages instead of %d", len(w.pages), len(kept))
+	}
+	if !slices.Contains(kept, false) {
+		return nil
+	}
+	p := pruner{writer: w, pages: map[int]bool{}, shown: map[int]bool{}, removed: map[int]bool{}, seen: map[int]bool{}}
+	for page, ref := range w.pages {
+		// The same page may be listed twice.
+		p.pages[ref.ObjectNumber.Value()] = p.pages[ref.ObjectNumber.Value()] || kept[page]
+	}
+	if err := p.annotations(); err != nil {
+		return err
+	}
+	if err := p.form(); err != nil {
+		return err
+	}
+	// Whatever still refers to one of them gets nothing any more.
+	for number := range p.removed {
+		if entry, ok := p.FindTableEntryLight(number); ok {
+			entry.Object = types.Dict{}
+			p.Write.IncrementWithObjNr(number)
+		}
+	}
+	return p.structure()
+}
+
+// The maps go by object number.
+type pruner struct {
+	*writer
+	pages   map[int]bool // whether they stay
+	shown   map[int]bool // annotations on pages that stay
+	removed map[int]bool // annotations and fields
+	seen    map[int]bool // fields and elements of the structure
+}
+
+func (p *pruner) annotations() error {
+	for _, stays := range []bool{true, false} {
+		for page, ref := range p.writer.pages {
+			if p.pages[ref.ObjectNumber.Value()] != stays {
+				continue
+			}
+			_, list, err := p.annots(page)
+			if err != nil {
+				return err
+			}
+			for _, o := range list {
+				if ref, ok := o.(types.IndirectRef); ok {
+					number := ref.ObjectNumber.Value()
+					if stays {
+						p.shown[number] = true
+					} else if !p.shown[number] {
+						p.removed[number] = true
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// ok is false when o leads to no page.
+func (p *pruner) gone(o types.Object) (gone, ok bool) {
+	ref, ok := o.(types.IndirectRef)
+	if !ok {
+		return false, false
+	}
+	stays, ok := p.pages[ref.ObjectNumber.Value()]
+	return !stays, ok
+}
+
+func (p *pruner) form() error {
+	catalog, err := p.Catalog()
+	if err != nil {
+		return err
+	}
+	form, err := p.DereferenceDict(catalog["AcroForm"])
+	if form == nil || err != nil {
+		return err
+	}
+	list, err := p.DereferenceArray(form["Fields"])
+	if err != nil {
+		return err
+	}
+	left, changed, err := p.fields(list, 0)
+	if err != nil || !changed {
+		return err
+	}
+	form["Fields"] = left
+	order, err := p.DereferenceArray(form["CO"])
+	if err != nil {
+		return err
+	}
+	if order != nil {
+		form["CO"] = slices.DeleteFunc(slices.Clone(order), p.isRemoved)
+	}
+	// The same form once more in another format, with the values.
+	delete(form, "XFA")
+	if ref, ok := catalog["AcroForm"].(types.IndirectRef); ok {
+		p.rewrite(ref)
+	} else {
+		p.rewrite(*p.Root)
+	}
+	return nil
+}
+
+func (p *pruner) isRemoved(o types.Object) bool {
+	ref, ok := o.(types.IndirectRef)
+	return ok && p.removed[ref.ObjectNumber.Value()]
+}
+
+// fields returns those that still have a place on a page, or never had one. A field with a single place is often one
+// object with it.
+func (p *pruner) fields(list types.Array, depth int) (left types.Array, changed bool, err error) {
+	if depth > maxDepth {
+		return nil, false, errors.New("form fields are nested too deeply")
+	}
+	// Fields may share a list.
+	if err := p.spend(elements(list, 0)); err != nil {
+		return nil, false, err
+	}
+	for _, o := range list {
+		ref, ok := o.(types.IndirectRef)
+		if !ok {
+			left = append(left, o)
+			continue
+		}
+		number := ref.ObjectNumber.Value()
+		field, err := p.DereferenceDict(ref)
+		if err != nil {
+			return nil, false, err
+		}
+		kids, err := p.DereferenceArray(field["Kids"])
+		if err != nil {
+			return nil, false, err
+		}
+		if gone, _ := p.gone(field["P"]); gone && !p.shown[number] && len(kids) == 0 {
+			p.removed[number] = true
+		}
+		if len(kids) > 0 && !p.removed[number] && !p.seen[number] {
+			p.seen[number] = true
+			remaining, kidsChanged, err := p.fields(kids, depth+1)
+			if err != nil {
+				return nil, false, err
+			}
+			if kidsChanged {
+				changed = true
+				field["Kids"] = remaining
+				p.rewrite(ref)
+				if len(remaining) == 0 {
+					p.removed[number] = true
+				}
+			}
+		}
+		if p.removed[number] {
+			changed = true
+			continue
+		}
+		left = append(left, o)
+	}
+	return left, changed, nil
+}
+
+// structure removes the text that elements of a tagged file have for content on a page that goes.
+func (p *pruner) structure() error {
+	catalog, err := p.Catalog()
+	if err != nil {
+		return err
+	}
+	root, err := p.DereferenceDict(catalog["StructTreeRoot"])
+	if root == nil || err != nil {
+		return err
+	}
+	holder := *p.Root
+	if ref, ok := catalog["StructTreeRoot"].(types.IndirectRef); ok {
+		holder = ref
+	}
+	_, err = p.tags(root["K"], nil, holder, 0)
+	return err
+}
+
+type places struct{ gone, stays bool }
+
+func (a places) and(b places) places { return places{a.gone || b.gone, a.stays || b.stays} }
+
+// o is one entry or a list, and holder the object it is written in. page is the one the element names.
+func (p *pruner) tags(o, page types.Object, holder types.IndirectRef, depth int) (places, error) {
+	if depth > maxTags {
+		return places{}, errors.New("tags are nested too deeply")
+	}
+	if ref, ok := o.(types.IndirectRef); ok {
+		if p.seen[ref.ObjectNumber.Value()] {
+			return places{}, nil
+		}
+		p.seen[ref.ObjectNumber.Value()] = true
+		holder = ref
+	}
+	o, err := p.Dereference(o)
+	if err != nil {
+		return places{}, err
+	}
+	switch o := o.(type) {
+	case types.Integer:
+		return p.place(page), nil
+	case types.Array:
+		var all places
+		for _, entry := range o {
+			found, err := p.tags(entry, page, holder, depth+1)
+			if err != nil {
+				return places{}, err
+			}
+			all = all.and(found)
+		}
+		return all, nil
+	case types.Dict:
+		own := o["Pg"]
+		if kind := o.Type(); kind != nil && (*kind == "MCR" || *kind == "OBJR") {
+			if own == nil {
+				own = page
+			}
+			return p.place(own), nil
+		}
+		return p.element(o, holder, depth)
+	}
+	return places{}, nil
+}
+
+func (p *pruner) element(d types.Dict, holder types.IndirectRef, depth int) (places, error) {
+	all, err := p.tags(d["K"], d["Pg"], holder, depth+1)
+	if err != nil {
+		return places{}, err
+	}
+	all = all.and(p.place(d["Pg"]))
+	if all.stays || !all.gone {
+		return all, nil
+	}
+	for _, key := range []string{"ActualText", "Alt", "E", "T"} {
+		if d[key] != nil {
+			delete(d, key)
+			p.rewrite(holder)
+		}
+	}
+	return all, nil
+}
+
+func (p *pruner) place(page types.Object) places {
+	gone, ok := p.gone(page)
+	return places{gone: ok && gone, stays: ok && !gone}
+}

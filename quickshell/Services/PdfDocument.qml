@@ -1,0 +1,320 @@
+pragma ComponentBehavior: Bound
+
+import QtQuick
+
+// Everything about the document comes from the backend's answers and "doc" events and is never changed here.
+QtObject {
+    id: root
+
+    // "loading", "password", "failed" or "ready"; the fields below hold once it is ready
+    property string stage: "loading"
+    property string errorCode: ""
+    property bool passwordWrong: false
+    property bool unlocking: false
+
+    property string docId: ""
+    property string path: ""
+    property string title: ""
+    property string mode: "browse"
+    property int rev: 0
+    property int savedRev: 0
+    property bool dirty: false
+    // for the current mode, so browse mode allows only what it may take back
+    property bool canUndo: false
+    property bool canRedo: false
+    property bool canEdit: false
+    property string editBlock: ""
+    property bool needsPassword: false
+    property bool signed: false
+    property int tilePx: 1024
+    // [id, width, height, rev] each, in points as displayed
+    property var pages: []
+
+    property int saves: 0
+    readonly property bool saving: saves > 0
+    property var place: null
+    property bool closed: false
+    // Answers can outlive this object, and nothing of it can be read by then.
+    readonly property var life: ({
+            "over": false
+        })
+
+    readonly property var log: Log.scoped("document")
+    readonly property bool ready: stage === "ready"
+    readonly property bool editing: mode === "edit"
+
+    property var queue: []
+    property bool busy: false
+    // null while no question about the signature is open
+    property var signatureWaiters: null
+
+    signal annotationsChanged(var pages)
+    signal propertiesChanged
+    // Whoever holds text that is still being typed hands it over now. Comes before anything that must include it.
+    signal finishRequested
+    signal annotsFound(var event)
+    signal searchFound(var event)
+    signal copyRequested
+    signal selectAllRequested
+
+    // For everything that changes nothing. No answer comes after the document was closed.
+    function request(method: string, params: var, callback: var): void {
+        Documents.call(life, method, Object.assign({
+            "docId": docId
+        }, params), callback);
+    }
+
+    function load(password: string): void {
+        stage = "loading";
+        unlocking = password !== "";
+        passwordWrong = false;
+        Documents.openFile(life, path, password, answer => finishLoading(answer, password !== ""));
+    }
+
+    function create(): void {
+        Documents.call(life, "doc.new", null, answer => finishLoading(answer, false));
+    }
+
+    function finishLoading(answer: var, triedPassword: bool): void {
+        unlocking = false;
+        if (answer.ok) {
+            if (answer.existing && Documents.showOpen(answer.docId, root))
+                return;
+            fill(answer);
+        } else {
+            passwordWrong = answer.code === "PASSWORD" && triedPassword;
+            errorCode = answer.code;
+            stage = answer.code === "PASSWORD" ? "password" : "failed";
+        }
+        Documents.dropOrphans();
+    }
+
+    function fill(answer: var): void {
+        stage = "loading";
+        docId = answer.docId;
+        needsPassword = answer.protected ?? false;
+        signed = answer.signed ?? false;
+        canEdit = answer.canEdit ?? false;
+        editBlock = answer.editBlock ?? "";
+        tilePx = answer.tilePx;
+        pages = answer.pages;
+        applyState(answer);
+        const position = answer.position;
+        const page = position ? pages.findIndex(entry => entry[0] === position.page) : -1;
+        if (page >= 0)
+            place = {
+                "page": page,
+                "y": position.y,
+                "zoom": position.zoom,
+                "fit": ""
+            };
+        stage = "ready";
+    }
+
+    function applyState(data: var): void {
+        if (data.pages)
+            pages = data.pages;
+        path = data.path ?? path;
+        title = data.title ?? title;
+        mode = data.mode;
+        savedRev = data.savedRev;
+        rev = data.rev;
+        dirty = data.dirty;
+        canUndo = data.canUndo;
+        canRedo = data.canRedo;
+    }
+
+    function applyEvent(data: var): void {
+        applyState(data);
+        if (data.annotPages?.length > 0)
+            annotationsChanged(data.annotPages);
+        if (data.metaChanged)
+            propertiesChanged();
+    }
+
+    // code is CANCELED when the user said no. only: the one annotation op changes, without it reading allows no op.
+    function edit(op: var, callback: var, only: var): void {
+        enqueue({
+            "method": "doc.edit",
+            "params": {
+                "op": op,
+                "only": only ?? ""
+            },
+            "callback": callback
+        });
+    }
+
+    function markup(kind: string, selection: var, color: string, callback: var): void {
+        if (!canEdit) {
+            Documents.restrictionQuestion(root);
+            callback?.(canceled());
+            return;
+        }
+        enqueue({
+            "method": "text.markup",
+            "params": {
+                "kind": kind,
+                "from": selection.from,
+                "to": selection.to,
+                "unit": selection.unit,
+                "color": color
+            },
+            "callback": callback
+        });
+    }
+
+    function undo(): void {
+        finishRequested();
+        enqueue({
+            "method": "doc.undo",
+            "allowed": () => canUndo
+        });
+    }
+
+    // Does nothing once another change came after the step. Text still being typed stays open.
+    function undoStep(step: int): void {
+        enqueue({
+            "method": "doc.undo",
+            "allowed": () => canUndo && rev === step
+        });
+    }
+
+    function redo(): void {
+        finishRequested();
+        enqueue({
+            "method": "doc.redo",
+            "allowed": () => canRedo
+        });
+    }
+
+    function setMode(mode: string): void {
+        if (mode === "edit" && !canEdit) {
+            Documents.restrictionQuestion(root);
+            return;
+        }
+        finishRequested();
+        enqueue({
+            "method": "doc.setMode",
+            "params": {
+                "mode": mode
+            }
+        });
+    }
+
+    // Edits made before the call are in the file, later ones don't wait for it.
+    function save(options: var, callback: var): void {
+        finishRequested();
+        enqueue({
+            "method": "doc.save",
+            "params": options ?? {},
+            "detached": true,
+            "callback": callback
+        });
+    }
+
+    // as: "copy" or "same". A copy opens in a tab of its own at the same place, "same" stays in this one.
+    function unlock(as: string, options: var, callback: var): void {
+        finishRequested();
+        enqueue({
+            "method": "doc.unlock",
+            "params": Object.assign({
+                "as": as
+            }, options),
+            "callback": answer => {
+                if (answer.ok && answer.replaces === docId) {
+                    const at = place;
+                    fill(answer);
+                    place = at;
+                    Documents.replaced(root);
+                } else if (answer.ok) {
+                    Documents.adopt(answer, place);
+                }
+                callback?.(answer);
+            }
+        });
+    }
+
+    function enqueue(entry: var): void {
+        queue.push(entry);
+        sendNext();
+    }
+
+    function sendNext(): void {
+        while (!busy && !life.over && queue.length > 0) {
+            const entry = queue.shift();
+            if (entry.allowed && !entry.allowed())
+                continue;
+            if (entry.detached)
+                saves++;
+            else
+                busy = true;
+            send(entry, false, false);
+        }
+    }
+
+    function send(entry: var, confirmed: bool, again: bool): void {
+        const params = Object.assign({
+            "docId": docId,
+            "baseRev": rev
+        }, entry.params);
+        if (confirmed)
+            params.confirmSigned = true;
+        Documents.call(life, entry.method, params, answer => {
+            if (answer.code === "SIGNED" && !confirmed) {
+                askAboutSignature(entry, answer);
+                return;
+            }
+            // Something else changed the document in between. Its event came first, so the revision is right now.
+            if (answer.code === "STALE" && !again) {
+                send(entry, confirmed, true);
+                return;
+            }
+            finish(entry, answer);
+        });
+    }
+
+    function finish(entry: var, answer: var): void {
+        if (entry.detached)
+            saves--;
+        else
+            busy = false;
+        try {
+            entry.callback?.(answer);
+        } catch (error) {
+            log.error(`${entry.method}: ${error}\n${error.stack}`);
+        }
+        sendNext();
+    }
+
+    function askAboutSignature(entry: var, answer: var): void {
+        const waiter = agreed => agreed ? send(entry, true, false) : finish(entry, canceled());
+        if (signatureWaiters) {
+            signatureWaiters.push(waiter);
+            return;
+        }
+        signatureWaiters = [waiter];
+        const life = root.life;
+        const settle = agreed => {
+            if (life.over)
+                return;
+            const waiters = signatureWaiters ?? [];
+            signatureWaiters = null;
+            for (const settled of waiters)
+                settled(agreed);
+        };
+        Documents.signatureQuestion({
+            "document": root,
+            "effect": answer.effect ?? "file",
+            "method": entry.method,
+            "proceed": () => settle(true),
+            "cancel": () => settle(false)
+        });
+    }
+
+    function canceled(): var {
+        return {
+            "ok": false,
+            "code": "CANCELED"
+        };
+    }
+}

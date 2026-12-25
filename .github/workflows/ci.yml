@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+    branches: [master, main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    # Arch has current quickshell and Qt 6 packages, which lint-qml needs (qs builds the tooling VFS, qmllint reads it).
+    container: archlinux:base
+    timeout-minutes: 30
+    env:
+      XDG_RUNTIME_DIR: /tmp/runtime
+    steps:
+      # gcc is for the race detector only, the build stays CGO_ENABLED=0. Without Poppler, dbus
+      # and the fonts, the tests that need them fail here.
+      - name: Install dependencies
+        run: |
+          pacman-key --init
+          pacman -Syu --noconfirm --needed git make diffutils go gcc nodejs python quickshell qt6-declarative \
+            dbus poppler noto-fonts noto-fonts-cjk noto-fonts-emoji desktop-file-utils appstream
+          useradd --create-home builder
+          install -d -m 700 -o builder "$XDG_RUNTIME_DIR"
+
+      - name: Record versions
+        run: pacman -Q go gcc quickshell qt6-declarative nodejs poppler
+
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      # Root ignores file permissions, so everything runs as a normal user, as on a
+      # developer's machine; owning the checkout also keeps git from refusing it.
+      - name: Hand the checkout to the build user
+        run: chown -R builder "$GITHUB_WORKSPACE"
+
+      - name: Check
+        run: runuser -u builder -- make check
+
+      - name: Third-party licenses
+        run: runuser -u builder -- scripts/third-party-licenses.sh --check
+
+      - name: Desktop entry and metainfo
+        run: |
+          desktop-file-validate assets/*.desktop
+          appstreamcli validate --no-net assets/*.metainfo.xml

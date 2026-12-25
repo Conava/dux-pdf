@@ -1,0 +1,35 @@
+const { test } = require("node:test");
+const assert = require("node:assert");
+const { spawnSync } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+const ui = path.join(__dirname, "..");
+const missing = spawnSync("qs", ["--version"]).error ? "qs (quickshell) isn't installed" : false;
+
+test("tabs and their edit queue", { skip: missing }, async t => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dpdf-documents."));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const tree = path.join(dir, "tree");
+    fs.mkdirSync(path.join(tree, "Services"), { recursive: true });
+    fs.mkdirSync(path.join(dir, "run"), { mode: 0o700 });
+    for (const name of ["Common", "DCommon", "Modules", "Widgets"])
+        fs.symlinkSync(path.join(ui, name), path.join(tree, name));
+    for (const name of fs.readdirSync(path.join(ui, "Services")))
+        fs.symlinkSync(path.join(ui, "Services", name), path.join(tree, "Services", name));
+    fs.rmSync(path.join(tree, "Services", "Backend.qml"));
+    fs.copyFileSync(path.join(__dirname, "documents", "Backend.qml"), path.join(tree, "Services", "Backend.qml"));
+    fs.copyFileSync(path.join(__dirname, "documents", "shell.qml"), path.join(tree, "shell.qml"));
+
+    const env = { PATH: process.env.PATH, LANG: "C.UTF-8", HOME: dir, XDG_RUNTIME_DIR: path.join(dir, "run"),
+        QT_QPA_PLATFORM: "offscreen", QT_QPA_PLATFORMTHEME: "none", QML_DISABLE_DISK_CACHE: "1", NO_COLOR: "1" };
+    const run = spawnSync("qs", ["-p", tree], { env, encoding: "utf8", timeout: 30000 });
+    const output = run.stdout + run.stderr;
+    const lines = output.split("\n").map(line => line.match(/(pass|fail) (.*)$|\bdone$/)).filter(Boolean);
+    assert.ok(lines.some(line => line[0] === "done"), output);
+    for (const [, result, what] of lines) {
+        if (result)
+            await t.test(what.split(": ")[0], () => assert.equal(result, "pass", what));
+    }
+});

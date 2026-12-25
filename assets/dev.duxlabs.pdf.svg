@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="body" x1="12" y1="5" x2="52" y2="59" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#F5F0FF"/>
+      <stop offset="1" stop-color="#D0BCFF"/>
+    </linearGradient>
+    <!-- A mask, not a clip-path: QtSvg ignores clip-path. It keeps the inner half of the rim stroke. -->
+    <mask id="inside" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+      <path d="M17 5H37.8q1.7 0 2.9 1.2L50.8 16.3q1.2 1.2 1.2 2.9V54a5 5 0 0 1 -5 5H17a5 5 0 0 1 -5 -5V10a5 5 0 0 1 5 -5Z" fill="#fff"/>
+    </mask>
+  </defs>
+  <g mask="url(#inside)">
+    <path d="M17 5H37.8q1.7 0 2.9 1.2L50.8 16.3q1.2 1.2 1.2 2.9V54a5 5 0 0 1 -5 5H17a5 5 0 0 1 -5 -5V10a5 5 0 0 1 5 -5Z" fill="url(#body)" stroke="#9F7AEA" stroke-width="6" stroke-linejoin="round"/>
+    <path d="M36 5.5V16a5 5 0 0 0 5 5H51.5V19.2q0-1.7-1.2-2.9L40.7 6.2q-1.2-1.2-2.9-1.2Z" fill="#9F7AEA"/>
+  </g>
+  <rect x="6" y="26.5" width="52" height="24" rx="6" fill="#6B4FB8"/>
+  <path transform="translate(0 -3.5)" d="M15.2 47.5V36.5H19.2a3.6 3.6 0 0 1 0 7.2H15.2M28.2 36.5V47.5H31a5.5 5.5 0 0 0 0-11ZM42.3 47.5V36.5H49M42.3 42.2H47.6" fill="none" stroke="#F5F0FF" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

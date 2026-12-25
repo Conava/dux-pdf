@@ -1,0 +1,464 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/Conava/dux-pdf/core/internal/backend"
+	"github.com/Conava/dux-pdf/core/internal/filelock"
+	"github.com/Conava/dux-pdf/core/internal/pdftest"
+	"github.com/Conava/dux-pdf/core/internal/settings"
+	"github.com/Conava/dux-pdf/core/internal/windows"
+)
+
+const windowEnv = "DPDF_TEST_WINDOW"
+
+// Nothing in here may reach the app the developer has open.
+func TestMain(m *testing.M) {
+	if os.Getenv(windowEnv) != "" {
+		os.Exit(serve())
+	}
+	os.Exit(inPrivate(m.Run))
+}
+
+func inPrivate(run func() int) int {
+	// a socket's path has to be short
+	root, err := os.MkdirTemp("/tmp", "dpc")
+	if err != nil {
+		panic(err)
+	}
+	defer os.RemoveAll(root)
+	setFolders(os.Setenv, root)
+	return run()
+}
+
+func setFolders(set func(name, value string) error, root string) {
+	for _, name := range []string{"XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "HOME"} {
+		_ = set(name, root)
+	}
+	// What the running app hands on to the processes it starts, and what leads to its window.
+	for _, name := range []string{envPrefix + "_SOCKET", backend.OpenEnv, envPrefix + "_SHELL_DIR", envPrefix + "_LOG_FILE", "WAYLAND_DISPLAY", "DISPLAY"} {
+		_ = set(name, "")
+	}
+	_ = set("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+}
+
+func serve() int {
+	b, err := backend.Start(context.Background(), appID, "test")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	b.Close()
+	return 0
+}
+
+type desk struct {
+	t       *testing.T
+	started atomic.Int32
+}
+
+func newDesk(t *testing.T, openIn string) *desk {
+	t.Helper()
+	root, err := os.MkdirTemp("/tmp", "dpc")
+	require.NoError(t, err)
+	t.Cleanup(func() { os.RemoveAll(root) })
+	setFolders(func(name, value string) error { t.Setenv(name, value); return nil }, root)
+	require.NoError(t, settings.New().Set(map[string]any{"openIn": openIn}))
+	d := &desk{t: t}
+	usual := start
+	start = d.start
+	t.Cleanup(func() { start = usual })
+	t.Setenv(backend.OpenEnv, "")
+	return d
+}
+
+func (d *desk) start() error {
+	d.started.Add(1)
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(self)
+	cmd.Env = append(os.Environ(), windowEnv+"=1")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	ended := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(ended)
+	}()
+	d.t.Cleanup(func() {
+		stdin.Close()
+		<-ended
+	})
+	return nil
+}
+
+// open is what `dpdf PATH...` does, also from several goroutines at once, which run can't.
+func (d *desk) open(paths ...string) {
+	d.t.Helper()
+	assert.NoError(d.t, rootCmd.RunE(rootCmd, paths))
+}
+
+// call is a request that the window has to grant.
+func (d *desk) call(socket, method string, params map[string]any) {
+	d.t.Helper()
+	answer, err := windows.Call(socket, method, params)
+	require.NoError(d.t, err)
+	require.Empty(d.t, answer.Error)
+	require.Equal(d.t, true, (*answer.Result).(map[string]any)["ok"], method)
+}
+
+func (d *desk) window(count int) string {
+	d.t.Helper()
+	require.Eventually(d.t, func() bool { return len(windows.Sockets()) == count }, limit, tick)
+	return windows.Sockets()[0]
+}
+
+func (d *desk) hang(socket string) {
+	d.t.Helper()
+	var pid int
+	_, err := fmt.Sscanf(filepath.Base(socket), appID+"-%d.sock", &pid)
+	require.NoError(d.t, err)
+	require.NoError(d.t, syscall.Kill(pid, syscall.SIGSTOP))
+	d.t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGCONT) })
+}
+
+func (d *desk) ui(socket string, act func(conn net.Conn, request map[string]any)) {
+	d.t.Helper()
+	conn, err := net.Dial("unix", socket)
+	require.NoError(d.t, err)
+	d.t.Cleanup(func() { conn.Close() })
+	require.NoError(d.t, conn.SetDeadline(time.Now().Add(limit)))
+	_, err = fmt.Fprintln(conn, `{"id":1,"method":"subscribe","params":{"topics":["ui"]}}`)
+	require.NoError(d.t, err)
+	lines := bufio.NewScanner(conn)
+	require.True(d.t, lines.Scan(), "capabilities")
+	require.True(d.t, lines.Scan(), "answer")
+	require.NoError(d.t, conn.SetDeadline(time.Time{}))
+	go func() {
+		for lines.Scan() {
+			var event struct{ Data map[string]any }
+			if json.Unmarshal(lines.Bytes(), &event) == nil && event.Data != nil {
+				act(conn, event.Data)
+			}
+		}
+	}()
+}
+
+func (d *desk) files(socket string, count int) string {
+	d.t.Helper()
+	asked := make(chan string, 100)
+	d.ui(socket, func(_ net.Conn, request map[string]any) {
+		paths, _ := request["paths"].([]any)
+		for _, path := range paths {
+			asked <- path.(string)
+		}
+	})
+	var got []string
+	for range count {
+		select {
+		case path := <-asked:
+			got = append(got, path)
+		case <-time.After(limit):
+			d.t.Fatalf("only %v", got)
+		}
+	}
+	slices.Sort(got)
+	return strings.Join(got, " ")
+}
+
+// run is one call of the command line, with what it prints.
+func run(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	out, err := os.CreateTemp(t.TempDir(), "stdout")
+	require.NoError(t, err)
+	defer out.Close()
+	usual := os.Stdout
+	os.Stdout = out
+	defer func() {
+		os.Stdout = usual
+		resetFlags(rootCmd)
+	}()
+	// cobra reads os.Args in place of a nil list
+	rootCmd.SetArgs(append([]string{}, args...))
+	err = rootCmd.Execute()
+	printed, readErr := os.ReadFile(out.Name())
+	require.NoError(t, readErr)
+	return string(printed), err
+}
+
+// cobra keeps the flags of one call for the next.
+func resetFlags(cmd *cobra.Command) {
+	for _, flags := range []*pflag.FlagSet{cmd.Flags(), cmd.PersistentFlags()} {
+		flags.Visit(func(flag *pflag.Flag) {
+			_ = flag.Value.Set(flag.DefValue)
+			flag.Changed = false
+		})
+	}
+	for _, sub := range cmd.Commands() {
+		resetFlags(sub)
+	}
+}
+
+func (d *desk) requests(socket string) func() map[string]any {
+	d.t.Helper()
+	asked := make(chan map[string]any, 100)
+	d.ui(socket, func(_ net.Conn, request map[string]any) { asked <- request })
+	return func() map[string]any {
+		d.t.Helper()
+		select {
+		case request := <-asked:
+			return request
+		case <-time.After(limit):
+			d.t.Fatal("the window was not asked")
+			return nil
+		}
+	}
+}
+
+func TestTheCommandReachesTheWindow(t *testing.T) {
+	d := newDesk(t, settings.Tab)
+	_, err := run(t, "ipc", "ping")
+	require.ErrorContains(t, err, "not running")
+	version, err := run(t, "version")
+	require.NoError(t, err)
+	assert.Contains(t, version, "dpdf dev (commit unknown")
+
+	_, err = run(t)
+	require.NoError(t, err)
+	socket := d.window(1)
+	asked := d.requests(socket)
+	assert.Equal(t, map[string]any{"action": "show"}, asked(), "without a file the window comes forward")
+
+	_, err = run(t, "--new")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"action": "open", "paths": []any{}, "new": true}, asked())
+
+	printed, err := run(t, "ipc", "ui.open", "paths=/a.pdf")
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"ok":true}`, printed)
+	assert.Equal(t, map[string]any{"action": "open", "paths": []any{"/a.pdf"}, "new": false}, asked())
+	_, err = run(t, "ipc", "nope")
+	assert.ErrorContains(t, err, "unknown method")
+
+	t.Setenv(envPrefix+"_SOCKET", "/nonexistent.sock")
+	_, err = run(t, "ipc", "ping")
+	assert.Error(t, err, "the socket named in the environment counts")
+	assert.EqualValues(t, 1, d.started.Load())
+}
+
+func TestFilesGoToTabsOfTheWindowUsedLast(t *testing.T) {
+	d := newDesk(t, settings.Tab)
+	d.open("/a.pdf")
+	first := d.window(1)
+	require.NoError(t, d.start())
+	require.NotEqual(t, first, d.window(2), "a new window is used last")
+	d.call(first, "ui.focused", nil)
+
+	d.open("/b.pdf", "/c.pdf")
+
+	assert.Equal(t, "/a.pdf /b.pdf /c.pdf", d.files(first, 3))
+	assert.EqualValues(t, 2, d.started.Load())
+}
+
+func TestEachFileGetsAWindow(t *testing.T) {
+	d := newDesk(t, settings.Window)
+	_, err := run(t, "--new", "/a.pdf", "/b.pdf")
+	require.NoError(t, err)
+	d.window(3)
+	var all []string
+	for _, socket := range windows.Sockets() {
+		request := d.requests(socket)()
+		all = append(all, fmt.Sprint(request["paths"], request["new"]))
+	}
+	assert.ElementsMatch(t, []string{"[/a.pdf] false", "[/b.pdf] false", "[] true"}, all)
+}
+
+func TestLaunchesAtTheSameMomentShareAWindow(t *testing.T) {
+	d := newDesk(t, settings.Tab)
+	var all sync.WaitGroup
+	for i := range 4 {
+		all.Go(func() { d.open(fmt.Sprintf("/%d.pdf", i)) })
+	}
+	all.Go(func() { d.open() })
+	all.Wait()
+	assert.Equal(t, "/0.pdf /1.pdf /2.pdf /3.pdf", d.files(d.window(1), 4))
+	assert.EqualValues(t, 1, d.started.Load())
+}
+
+func TestAWindowThatHangsHoldsNothingUp(t *testing.T) {
+	d := newDesk(t, settings.Tab)
+	d.open("/a.pdf")
+	d.hang(d.window(1))
+	found := make(chan error, 1)
+	go func() { _, err := run(t, "ipc", "ping"); found <- err }()
+	select {
+	case err := <-found:
+		assert.ErrorContains(t, err, "not running")
+	case <-time.After(limit):
+		t.Fatal("still waiting for the window")
+	}
+
+	d.open("/b.pdf")
+
+	assert.Equal(t, "/b.pdf", d.files(d.window(2), 1))
+}
+
+func TestAFileThatIsOpenComesForwardWhereItIs(t *testing.T) {
+	d := newDesk(t, settings.Tab)
+	require.NoError(t, d.start())
+	holder := d.window(1)
+	dir := t.TempDir()
+	path, link, other := filepath.Join(dir, "a.pdf"), filepath.Join(dir, "link.pdf"), filepath.Join(dir, "b.pdf")
+	require.NoError(t, os.WriteFile(path, pdftest.Text(1), 0o600))
+	require.NoError(t, os.WriteFile(other, pdftest.Links(), 0o600))
+	require.NoError(t, os.Symlink(path, link))
+	d.call(holder, "doc.open", map[string]any{"path": path})
+	require.NoError(t, d.start())
+	used := d.window(2)
+
+	d.open(path)
+	d.open(link, other)
+	require.NoError(t, settings.New().Set(map[string]any{"openIn": settings.Window}))
+	d.open(link)
+
+	assert.Equal(t, strings.Join([]string{path, path, path}, " "), d.files(holder, 3))
+	assert.Equal(t, other, d.files(used, 1), "in tabs, what nobody has goes to the window used last")
+	assert.EqualValues(t, 2, d.started.Load())
+}
+
+func TestAWindowThatHangsCostsItsLimitOnce(t *testing.T) {
+	d := newDesk(t, settings.Tab)
+	require.NoError(t, d.start())
+	ready := d.window(1)
+	require.NoError(t, d.start())
+	d.hang(d.window(2))
+	began := time.Now()
+
+	d.open("/a.pdf", "/b.pdf", "/c.pdf")
+
+	assert.Less(t, time.Since(began), windows.AnswerLimit*3/2)
+	assert.Equal(t, "/a.pdf /b.pdf /c.pdf", d.files(ready, 3))
+}
+
+func TestAFileOpensAlthoughTheLaunchesBeforeItTakeTooLong(t *testing.T) {
+	d := newDesk(t, settings.Tab)
+	usual := launchPatience
+	launchPatience = 100 * time.Millisecond
+	t.Cleanup(func() { launchPatience = usual })
+	require.NoError(t, filelock.Do("launch", limit, func() error {
+		d.open("/a.pdf")
+		return nil
+	}))
+	assert.Equal(t, "/a.pdf", d.files(d.window(1), 1))
+}
+
+func TestKillAndRestartAskEveryWindowAndStopAtANo(t *testing.T) {
+	d := newDesk(t, settings.Window)
+	ui := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(ui, "shell.qml"), nil, 0o600))
+	d.open("/a.pdf", "/b.pdf")
+	d.window(2)
+	kept := windows.Sockets()[1]
+	var agreed atomic.Bool
+	answer := func(socket string) {
+		d.ui(socket, func(conn net.Conn, request map[string]any) {
+			switch {
+			case request["action"] != "quit":
+			case socket == kept && !agreed.Load():
+				fmt.Fprintln(conn, `{"method":"ui.stay"}`)
+			default:
+				fmt.Fprintln(conn, `{"method":"ui.quit","params":{"confirmed":true}}`)
+			}
+		})
+	}
+	for _, socket := range windows.Sockets() {
+		answer(socket)
+	}
+
+	_, err := run(t, "kill")
+	assert.ErrorContains(t, err, "stays open")
+	assert.Equal(t, []string{kept}, windows.Sockets())
+	_, err = run(t, "restart", "-c", ui)
+	assert.ErrorContains(t, err, "stays open")
+	assert.EqualValues(t, 2, d.started.Load(), "nothing starts while a window stays")
+
+	agreed.Store(true)
+	for i, args := range [][]string{{"restart", "-c", ui}, {"restart-detached", "999999999"}} {
+		before := windows.Sockets()
+		_, err = run(t, args...)
+		require.NoError(t, err, args)
+		require.Eventually(t, func() bool {
+			now := windows.Sockets()
+			return len(now) == 1 && !slices.Contains(before, now[0])
+		}, limit, tick, "%v closes the window and starts another", args)
+		assert.EqualValues(t, 3+i, d.started.Load())
+		answer(windows.Sockets()[0])
+	}
+	_, err = run(t, "kill")
+	require.NoError(t, err)
+	assert.Empty(t, windows.Sockets())
+
+	// --force asks nobody and ends what the pid files name.
+	stuck := exec.Command("sleep", "60")
+	stuck.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
+	require.NoError(t, stuck.Start())
+	t.Cleanup(func() { _ = stuck.Process.Kill() })
+	ended := make(chan error, 1)
+	go func() { ended <- stuck.Wait() }()
+	pidFile := filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), appID+"-999999999.pid")
+	require.NoError(t, os.WriteFile(pidFile, fmt.Append(nil, stuck.Process.Pid), 0o600))
+	_, err = run(t, "kill", "--force")
+	require.NoError(t, err)
+	select {
+	case <-ended:
+	case <-time.After(limit):
+		t.Fatal("kill --force left it running")
+	}
+}
+
+func TestASocketLeftBehindCountsForNothing(t *testing.T) {
+	d := newDesk(t, settings.Tab)
+	listener, err := net.Listen("unix", filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), appID+"-999999999.sock"))
+	require.NoError(t, err)
+	listener.(*net.UnixListener).SetUnlinkOnClose(false)
+	listener.Close()
+
+	_, err = run(t, "kill")
+	assert.NoError(t, err)
+	d.open("/a.pdf")
+	assert.EqualValues(t, 1, d.started.Load())
+}
+
+const (
+	limit = 10 * time.Second
+	tick  = 10 * time.Millisecond
+)

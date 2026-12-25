@@ -1,0 +1,359 @@
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import Quickshell
+import qs.Common
+import qs.DCommon.Common
+import qs.DCommon.Widgets
+import qs.Services
+import "SidebarLogic.js" as Logic
+
+Item {
+    id: root
+
+    property PdfDocument document: null
+    property bool active: false
+
+    readonly property string docId: document?.docId ?? ""
+    readonly property var order: (document?.pages ?? []).map(page => page[0])
+    // above this many changed pages one scan is cheaper than asking for each
+    readonly property int rescanAbove: 20
+    readonly property real badgeTint: 0.45
+
+    property var byPage: ({})
+    // null before the first scan
+    property var known: null
+    property var changed: ({})
+    // the last request for each page, so a late answer doesn't win
+    property var asked: ({})
+    property int lastRequest: 0
+    property int scanId: 0
+    property bool done: false
+    property bool failed: false
+    property string chosen: ""
+    property var quotes: ({})
+
+    readonly property var rows: Logic.annotationRows(order, byPage, document?.editing ?? false)
+    readonly property var rowsByKey: {
+        const found = {};
+        for (const row of rows)
+            found[row.key] = row;
+        return found;
+    }
+
+    signal annotationActivated(string page, string id)
+
+    function reset(): void {
+        byPage = ({});
+        known = null;
+        changed = ({});
+        asked = ({});
+        quotes = ({});
+        chosen = "";
+        done = false;
+        failed = false;
+        // answers and events still on their way don't count
+        scanId++;
+    }
+
+    function update(): void {
+        if (!active || docId === "")
+            return;
+        if (known === null) {
+            scan();
+            return;
+        }
+        const pages = Object.keys(changed);
+        if (pages.length > rescanAbove) {
+            scan();
+            return;
+        }
+        changed = ({});
+        for (const page of pages)
+            read(page);
+    }
+
+    function scan(): void {
+        const id = ++scanId;
+        const seen = {};
+        for (const page of order)
+            seen[page] = true;
+        known = seen;
+        changed = ({});
+        asked = ({});
+        done = false;
+        failed = false;
+        byPage = ({});
+        document.request("annots.scan", {
+            "scanId": id
+        }, answer => {
+            if (id === root.scanId && !answer.ok) {
+                root.failed = true;
+                root.known = null;
+            }
+        });
+    }
+
+    function read(page: string): void {
+        const number = ++lastRequest;
+        asked[page] = number;
+        const id = scanId;
+        document.request("page.info", {
+            "page": page
+        }, answer => {
+            if (answer.ok && id === root.scanId && root.asked[page] === number) {
+                const next = Object.assign({}, root.byPage);
+                next[page] = answer.annots;
+                root.byPage = next;
+            }
+        });
+    }
+
+    function found(event: var): void {
+        if (event.scanId !== scanId)
+            return;
+        const batch = {};
+        for (const annot of event.items)
+            (batch[annot.page] = batch[annot.page] ?? []).push(annot);
+        byPage = Object.assign({}, byPage, batch);
+        done = event.done;
+    }
+
+    function quoteKey(annot: var): string {
+        return `${annot.id} ${annot.quads?.[0]} ${annot.quads?.length}`;
+    }
+
+    function fetchQuote(annot: var): void {
+        const key = quoteKey(annot);
+        const span = ["highlight", "underline", "strikeout"].includes(annot.kind) ? Logic.textSpan(annot.page, annot.quads) : null;
+        if (!active || !span || quotes[key] !== undefined)
+            return;
+        quotes[key] = "";
+        document.request("text.copy", {
+            "from": span.from,
+            "to": span.to,
+            "unit": "char"
+        }, answer => {
+            if (!answer.ok)
+                return;
+            const next = Object.assign({}, root.quotes);
+            next[key] = answer.text.slice(0, 300).replace(/\s+/g, " ").trim();
+            root.quotes = next;
+        });
+    }
+
+    onDocIdChanged: {
+        reset();
+        update();
+    }
+    onActiveChanged: update()
+    // Pages that come back through undo or an insert aren't announced as changed.
+    onOrderChanged: {
+        if (known === null)
+            return;
+        const changes = Logic.pageChanges(known, order);
+        for (const page of changes.removed) {
+            delete known[page];
+            delete changed[page];
+            delete asked[page];
+        }
+        for (const page of changes.added) {
+            known[page] = true;
+            changed[page] = true;
+        }
+        update();
+    }
+    Component.onCompleted: update()
+
+    Connections {
+        target: root.document
+        function onAnnotsFound(event) {
+            root.found(event);
+        }
+        function onAnnotationsChanged(pages) {
+            if (root.known === null)
+                return;
+            for (const page of pages)
+                root.changed[page] = true;
+            root.update();
+        }
+    }
+
+    SidebarList {
+        id: list
+
+        anchors.fill: parent
+        anchors.leftMargin: Style.spacingM
+        anchors.rightMargin: Style.spacingM
+        label: I18n.tr("Annotations", "sidebar view")
+        selectable: index => root.rows[index]?.annot !== undefined
+        model: ScriptModel {
+            values: root.rows.map(row => row.key)
+        }
+        header: Item {
+            height: Style.spacingXS
+        }
+        footer: Item {
+            height: Style.spacingXL
+        }
+
+        onActivated: index => {
+            const annot = root.rows[index].annot;
+            root.chosen = annot.id;
+            root.annotationActivated(annot.page, annot.id);
+        }
+
+        delegate: Item {
+            id: row
+
+            required property string modelData
+            required property int index
+
+            readonly property var entry: root.rowsByKey[modelData] ?? null
+            readonly property var annot: entry?.annot ?? null
+
+            width: ListView.view?.width ?? 0
+            height: content.item?.implicitHeight ?? 0
+
+            Loader {
+                id: content
+
+                width: parent.width
+                sourceComponent: row.annot ? card : heading
+            }
+
+            Component {
+                id: heading
+
+                Item {
+                    implicitHeight: text.implicitHeight + (row.index === 0 ? Style.spacingS : Style.spacingL + Style.spacingS)
+
+                    StyledText {
+                        id: text
+
+                        anchors.left: parent.left
+                        anchors.leftMargin: Style.spacingM
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: Style.spacingXS
+                        text: I18n.tr("Page %1", "sidebar heading").arg(row.entry?.number ?? "")
+                        font.pixelSize: Style.fontSizeMedium
+                        font.weight: Style.fontWeightMedium
+                        color: Style.onSurfaceVariant
+                        Accessible.role: Accessible.Heading
+                        Accessible.name: this.text
+                    }
+                }
+            }
+
+            Component {
+                id: card
+
+                DListItem {
+                    id: item
+
+                    readonly property var annot: row.annot
+                    readonly property string key: root.quoteKey(annot)
+                    readonly property string quote: root.quotes[key] ?? ""
+                    readonly property string comment: annot.text.trim()
+                    readonly property string main: quote || comment || AnnotationKinds.title(annot)
+                    readonly property string footer: annot.author ? I18n.tr("%1, %2", "annotation kind and author").arg(AnnotationKinds.title(annot)).arg(annot.author) : AnnotationKinds.title(annot)
+                    readonly property color mark: annot.color || Style.secondaryContainer
+
+                    implicitHeight: texts.implicitHeight + 2 * Style.spacingM
+                    focusPolicy: Qt.NoFocus
+                    surfaceColor: Style.foregroundColor(Style.chipSurface, true)
+                    firstInGroup: row.entry?.first ?? true
+                    lastInGroup: row.entry?.last ?? true
+                    isSelected: annot.id === root.chosen
+                    Accessible.name: `${main}, ${footer}`
+
+                    onClicked: list.activate(row.index)
+                    onKeyChanged: root.fetchQuote(annot)
+                    Component.onCompleted: root.fetchQuote(annot)
+
+                    Connections {
+                        target: root
+                        function onActiveChanged() {
+                            root.fetchQuote(item.annot);
+                        }
+                    }
+
+                    Rectangle {
+                        id: badge
+
+                        anchors.left: parent.left
+                        anchors.leftMargin: Style.spacingM
+                        anchors.top: parent.top
+                        anchors.topMargin: Style.spacingM
+                        width: Style.buttonHeightXS
+                        height: width
+                        radius: Style.fullRadius(width, height)
+                        color: Qt.tint(Style.surface, Style.withAlpha(item.mark, root.badgeTint))
+
+                        DIcon {
+                            anchors.centerIn: parent
+                            name: AnnotationKinds.icon(item.annot.kind)
+                            size: Style.iconSizeSmall
+                            color: Style.surfaceText
+                        }
+                    }
+
+                    Column {
+                        id: texts
+
+                        anchors.left: badge.right
+                        anchors.leftMargin: Style.spacingM
+                        anchors.right: parent.right
+                        anchors.rightMargin: Style.spacingM
+                        anchors.top: parent.top
+                        anchors.topMargin: Style.spacingM
+
+                        StyledText {
+                            width: parent.width
+                            text: item.main
+                            maximumLineCount: 2
+                            wrapMode: Text.Wrap
+                            font.pixelSize: Style.fontSizeMedium
+                            color: item.contentColor
+                        }
+
+                        StyledText {
+                            width: parent.width
+                            visible: text !== "" && text !== item.main
+                            text: item.comment
+                            maximumLineCount: 2
+                            wrapMode: Text.Wrap
+                            font.pixelSize: Style.fontSizeSmall
+                            color: item.supportingContentColor
+                        }
+
+                        StyledText {
+                            width: parent.width
+                            text: item.footer
+                            maximumLineCount: 1
+                            wrapMode: Text.NoWrap
+                            font.pixelSize: Style.fontSizeSmall
+                            color: item.supportingContentColor
+                        }
+                    }
+                }
+            }
+
+            RowFocus {
+                readonly property DListItem card: content.item as DListItem
+
+                radius: card?.radius ?? 0
+                topLeftRadius: card?.topLeftRadius ?? 0
+                topRightRadius: card?.topRightRadius ?? 0
+                bottomLeftRadius: card?.bottomLeftRadius ?? 0
+                bottomRightRadius: card?.bottomRightRadius ?? 0
+                visible: card !== null && row.ListView.isCurrentItem && list.activeFocus
+            }
+        }
+    }
+
+    EmptyNote {
+        visible: (root.done && root.rows.length === 0) || root.failed
+        text: root.failed ? I18n.tr("Couldn't load annotations", "sidebar") : I18n.tr("No annotations", "sidebar")
+    }
+}

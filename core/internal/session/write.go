@@ -1,0 +1,461 @@
+package session
+
+import (
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/duxlabs-dev/dux-go/atomicfile"
+	"github.com/duxlabs-dev/dux-go/log"
+	"github.com/duxlabs-dev/dux-go/paths"
+	"golang.org/x/sys/unix"
+
+	"github.com/Conava/dux-pdf/core/internal/appname"
+	"github.com/Conava/dux-pdf/core/internal/engine"
+	"github.com/Conava/dux-pdf/core/internal/filelock"
+)
+
+// Tests replace these.
+var (
+	identityOf = atomicfile.Stat // tells files and their contents apart
+	syncFile   = (*os.File).Sync
+	patience   = filelock.Patience // with another window that saves the same file
+	renameNew  = unix.Renameat2
+	lockFile   = unix.Flock
+	closeFile  = (*os.File).Close
+
+	saveInPlace = atomicfile.Save
+)
+
+type onDisk int
+
+const (
+	same onDisk = iota
+	differs
+	missing
+)
+
+func changedOnDisk(snap Snapshot) (onDisk, error) {
+	identity, err := identityOf(snap.Path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return missing, nil
+	case err != nil:
+		return same, diskError(err)
+	case identity != snap.Identity:
+		return differs, nil
+	}
+	return same, nil
+}
+
+func unchanged(snap Snapshot) error {
+	current, err := changedOnDisk(snap)
+	if err == nil && current == differs {
+		return errChanged
+	}
+	return err
+}
+
+func always() error { return nil }
+
+// allowed is asked at the last moment before an existing file changes. A new file gets the mode of original. The app
+// doesn't end meanwhile.
+func (s *Session) write(path string, data []byte, original string, allowed func() error) (identity string, err error) {
+	s.store.running.Add(1)
+	defer s.store.running.Done()
+	write := func() (err error) {
+		identity, err = s.writeLocked(path, data, original, allowed)
+		return err
+	}
+	// Two windows must not both pass the last look at the file before either of them writes.
+	err = filelock.Do(lockName(path), patience, write)
+	switch {
+	case errors.Is(err, filelock.ErrBusy):
+		return "", newError(CodeChanged, "another window is saving the file")
+	case errors.Is(err, filelock.ErrUnavailable):
+		log.Warnf("%s is saved without a lock: %v", s.ID, err)
+		err = write()
+	}
+	return identity, err
+}
+
+// lockName is the same for every name of a file. One with hard links keeps its inode when it is saved, any other gets a
+// new one each time.
+func lockName(path string) string {
+	if target, err := atomicfile.Resolve(path); err == nil {
+		path = target
+	}
+	if info, err := os.Stat(path); err == nil {
+		if file, ok := info.Sys().(*syscall.Stat_t); ok && file.Nlink > 1 {
+			return fmt.Sprintf("save-%d-%d", file.Dev, file.Ino)
+		}
+	}
+	return fmt.Sprintf("save-%x", sha256.Sum256([]byte(path)))
+}
+
+func (s *Session) writeLocked(path string, data []byte, original string, allowed func() error) (string, error) {
+	info, err := os.Stat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return s.replace(path, data, modeOf(original), nil, allowed)
+	case err != nil:
+		return "", diskError(err)
+	case !info.Mode().IsRegular():
+		// Opening a pipe would wait for somebody to read from it.
+		return "", newError(CodeInvalid, "%s is not a regular file", path)
+	case !atomicfile.Writable(path):
+		// Its folder may still allow a new file in its place, but the user protected it.
+		return "", newError(CodeAccess, "%s is write-protected", path)
+	case replaceable(path, info):
+		return s.replace(path, data, 0o600, info, allowed)
+	}
+	if err := s.store.protectSources(info); err != nil {
+		return "", err
+	}
+	return s.overwrite(path, data, allowed)
+}
+
+// atomicfile.Save can keep a copy too, but drops it before it closes the file, and some drives only store it then.
+func (s *Session) overwrite(path string, data []byte, allowed func() error) (string, error) {
+	backup, err := copyAside(path)
+	if err != nil {
+		return "", diskError(err)
+	}
+	before, err := identityOf(path)
+	if err = diskError(err); err == nil {
+		err = allowed()
+	}
+	if err != nil {
+		_ = os.Remove(backup)
+		return "", err
+	}
+	identity, err := saveInPlace(path, data, atomicfile.Options{})
+	if err != nil {
+		if restoreErr := restore(path, backup); restoreErr != nil {
+			var damaged *Error
+			errors.As(diskError(fmt.Errorf("%w (the original is kept in %s)", err, backup)), &damaged)
+			damaged.Kept = backup
+			return "", damaged
+		}
+		s.putBack(path, backup, before)
+	}
+	_ = os.Remove(backup)
+	return identity, diskError(err)
+}
+
+// Even an attempt that a full disk stops at once changes the file's time, and the next save must not take that for a
+// change by another program. A real one shows in the content.
+func (s *Session) putBack(path, backup, before string) {
+	// Some drives report the old time until the file is read.
+	for range 2 {
+		now, err := identityOf(path)
+		if err != nil || !unharmed(path, backup) {
+			return
+		}
+		if after, err := identityOf(path); err != nil || after != now {
+			continue
+		}
+		s.mu.Lock()
+		if s.identity == before {
+			s.identity = now
+		}
+		s.mu.Unlock()
+		return
+	}
+}
+
+func copyAside(path string) (string, error) {
+	dir := filepath.Join(paths.XDGStateHome(), appname.Name, "backup")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	backup, err := os.CreateTemp(dir, ".inplace-*.orig")
+	if err != nil {
+		return "", err
+	}
+	if err := copyInto(backup, path); err != nil {
+		_ = os.Remove(backup.Name())
+		return "", err
+	}
+	return backup.Name(), nil
+}
+
+func restore(path, backup string) error {
+	if unharmed(path, backup) {
+		return nil
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	return copyInto(file, backup)
+}
+
+func unharmed(path, backup string) bool {
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	original, err := os.Open(backup)
+	if err != nil {
+		return false
+	}
+	defer original.Close()
+	return sameBytes(file, original)
+}
+
+// copyInto closes the file.
+func copyInto(file *os.File, from string) error {
+	err := func() error {
+		original, err := os.Open(from)
+		if err != nil {
+			return err
+		}
+		defer original.Close()
+		size, err := io.Copy(file, original)
+		if err != nil {
+			return err
+		}
+		if err := file.Truncate(size); err != nil {
+			return err
+		}
+		return syncFile(file)
+	}()
+	return errors.Join(err, closeFile(file))
+}
+
+// The user's mask still applies. A document isn't executable.
+func modeOf(original string) os.FileMode {
+	info, err := os.Stat(original)
+	if err != nil {
+		return 0o666
+	}
+	return info.Mode().Perm()&^0o111 | 0o600
+}
+
+// Where a new file in its place would break a hard link or change the owner, the file is written in place.
+func replaceable(path string, info os.FileInfo) bool {
+	owner, ok := info.Sys().(*syscall.Stat_t)
+	return ok && owner.Nlink == 1 && int(owner.Uid) == os.Geteuid() && atomicfile.Writable(directory(path))
+}
+
+// A link's own folder doesn't count, only that of the file.
+func directory(path string) string {
+	if target, err := atomicfile.Resolve(path); err == nil {
+		path = target
+	}
+	return filepath.Dir(path)
+}
+
+// dux-go's atomicfile.Save does the same, but it can't ask allowed between writing the file, which takes a while, and
+// moving it. It also names the new file after the old one, which fails for a long name.
+func (s *Session) replace(path string, data []byte, mode os.FileMode, original os.FileInfo, allowed func() error) (string, error) {
+	target, err := atomicfile.Resolve(path)
+	if err != nil {
+		return "", diskError(err)
+	}
+	dir := filepath.Dir(target)
+	file, err := createLocked(dir, mode)
+	if err != nil {
+		return "", diskError(err)
+	}
+	// The lock has to last until the file is in its place, but some drives only store the file when it is closed, and
+	// report then that they couldn't.
+	lock, lockErr := unix.FcntlInt(file.Fd(), unix.F_DUPFD_CLOEXEC, 0)
+	written, err := fill(file, data, target, original)
+	if closeErr := closeFile(file); err == nil {
+		err = closeErr
+	}
+	if err = diskError(err); err == nil {
+		err = allowed()
+	}
+	if err == nil {
+		err = move(file.Name(), target, original == nil)
+	}
+	if lockErr == nil {
+		_ = unix.Close(lock)
+	}
+	if err != nil {
+		_ = os.Remove(file.Name())
+		return "", err
+	}
+
+	// The file is saved. Whatever fails from here on doesn't change that.
+	identity, own := atomicfile.Identity(written), ""
+	if own, err = identityOf(target); err != nil {
+		log.Warnf("%s is saved, but can't be looked at: %v", s.ID, err)
+	} else if identityPart(own, sizePart) == identityPart(identity, sizePart) {
+		// Some network drives set the time only when the file is closed. Any other difference means that the file is
+		// somebody else's by now.
+		identity = own
+	}
+	if err := syncDirectory(dir); err != nil {
+		log.Warnf("%s is saved, but its folder can't be synced: %v", s.ID, err)
+	}
+	s.store.running.Go(func() { removeLeftovers(dir) })
+	return identity, nil
+}
+
+// A new file doesn't replace what appeared there meanwhile, where the file system can tell.
+func move(from, to string, isNew bool) error {
+	if !isNew {
+		return diskError(os.Rename(from, to))
+	}
+	err := renameNew(unix.AT_FDCWD, from, unix.AT_FDCWD, to, unix.RENAME_NOREPLACE)
+	switch {
+	case errors.Is(err, unix.EEXIST):
+		return errChanged
+	case errors.Is(err, unix.EINVAL), errors.Is(err, unix.ENOSYS), errors.Is(err, unix.ENOTSUP):
+		err = os.Rename(from, to)
+	}
+	return diskError(err)
+}
+
+// removeLeftovers of another window leaves the file alone until it is closed.
+func createLocked(dir string, mode os.FileMode) (*os.File, error) {
+	for range 3 {
+		name := fmt.Sprintf(".%s-%016x.tmp", appname.Name, rand.Uint64())
+		file, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+		if err != nil {
+			return nil, err
+		}
+		// Where files can't be locked, nobody deletes them either. Before the lock somebody may have, if the clock of
+		// the drive is wrong.
+		if !errors.Is(lockFile(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB), unix.EWOULDBLOCK) {
+			if _, err := os.Lstat(file.Name()); err == nil {
+				return file, nil
+			}
+		}
+		_ = file.Close()
+		_ = os.Remove(file.Name())
+	}
+	return nil, errors.New("another program deletes the new file")
+}
+
+func fill(file *os.File, data []byte, target string, original os.FileInfo) (os.FileInfo, error) {
+	if _, err := file.Write(data); err != nil {
+		return nil, err
+	}
+	if original != nil {
+		if owner, ok := original.Sys().(*syscall.Stat_t); ok {
+			_ = file.Chown(int(owner.Uid), int(owner.Gid))
+		}
+		if err := file.Chmod(original.Mode() & (os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky)); err != nil {
+			return nil, err
+		}
+		// The access list goes after the mode, which would change its mask.
+		copyAttributes(file, target)
+	}
+	if err := syncFile(file); err != nil {
+		return nil, err
+	}
+	return file.Stat()
+}
+
+// A file system without extended attributes, or a label we may not set, is no reason to fail.
+func copyAttributes(file *os.File, from string) {
+	const most = 64 << 10 // Linux allows no longer value or list of names
+	names, value := atomicfile.KeptXattrs(), make([]byte, most)
+	if size, err := unix.Llistxattr(from, value); err == nil {
+		for name := range strings.SplitSeq(string(value[:size]), "\x00") {
+			if strings.HasPrefix(name, "user.") {
+				names = append(names, name)
+			}
+		}
+	}
+	for _, name := range names {
+		if size, err := unix.Lgetxattr(from, name, value); err == nil {
+			_ = unix.Fsetxattr(int(file.Fd()), name, value[:size], 0)
+		}
+	}
+}
+
+// syncDirectory makes a rename last. Some file systems can't, and a folder may forbid reading it.
+func syncDirectory(path string) error {
+	directory, err := os.Open(path)
+	if err == nil {
+		defer directory.Close()
+		err = syncFile(directory)
+	}
+	if errors.Is(err, fs.ErrPermission) || errors.Is(err, unix.EINVAL) || errors.Is(err, unix.ENOTSUP) {
+		return nil
+	}
+	return err
+}
+
+var temporary = regexp.MustCompile(`^\.` + appname.Name + `-[0-9a-f]{16}\.tmp$`)
+
+// A file that is young or locked may belong to a save that still runs.
+func removeLeftovers(dir string) {
+	entries, _ := os.ReadDir(dir)
+	for _, entry := range entries {
+		if !temporary.MatchString(entry.Name()) || !entry.Type().IsRegular() {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || time.Since(info.ModTime()) < 24*time.Hour {
+			continue
+		}
+		if owner, ok := info.Sys().(*syscall.Stat_t); ok && int(owner.Uid) == os.Geteuid() {
+			removeUnused(filepath.Join(dir, entry.Name()))
+		}
+	}
+}
+
+func removeUnused(path string) {
+	file, err := os.OpenFile(path, os.O_RDWR|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return
+	}
+	defer file.Close()
+	if lockFile(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB) == nil {
+		_ = os.Remove(path)
+	}
+}
+
+// An open document may still read its pages from the file.
+func (st *Store) protectSources(info os.FileInfo) error {
+	for _, s := range st.all() {
+		if s.reads(info) {
+			return newError(CodeAccess, "a file this large can only be written to another place here")
+		}
+	}
+	return nil
+}
+
+func (s *Session) reads(info os.FileInfo) bool {
+	s.mu.Lock()
+	sources := make([]*engine.Source, 0, len(s.sources))
+	for _, src := range s.sources {
+		sources = append(sources, src.file)
+	}
+	s.mu.Unlock()
+	for _, file := range sources {
+		if file.ReadsFrom(info) {
+			return true
+		}
+	}
+	return false
+}
+
+func diskError(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, syscall.ENOSPC), errors.Is(err, syscall.EDQUOT), errors.Is(err, syscall.EFBIG):
+		return newError(CodeSpace, "%v", err)
+	case errors.Is(err, fs.ErrPermission), errors.Is(err, syscall.EROFS):
+		return newError(CodeAccess, "%v", err)
+	}
+	return newError(CodeIO, "%v", err)
+}

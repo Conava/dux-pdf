@@ -1,0 +1,406 @@
+package backend
+
+import (
+	"bytes"
+	"encoding/json"
+	"maps"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/duxlabs-dev/dux-go/log"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/Conava/dux-pdf/core/internal/pdftest"
+)
+
+func writeFixture(t *testing.T, name string, data []byte) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	require.NoError(t, os.WriteFile(path, data, 0o600))
+	return path
+}
+
+func openFixture(t *testing.T, b *Backend, data []byte) map[string]any {
+	t.Helper()
+	answer := call(t, b, "doc.open", map[string]any{"path": writeFixture(t, "test.pdf", data)})
+	require.Equal(t, true, answer["ok"], answer)
+	return answer
+}
+
+func pageID(answer map[string]any, index int) string {
+	return answer["pages"].([]any)[index].([]any)[0].(string)
+}
+
+func next(t *testing.T, from <-chan map[string]any) map[string]any {
+	t.Helper()
+	select {
+	case event := <-from:
+		return event
+	case <-time.After(20 * time.Second):
+		t.Fatal("no event")
+		return nil
+	}
+}
+
+// Every backend compiles PDFium anew, so these share one.
+func TestDocuments(t *testing.T) {
+	b := startBackend(t)
+	for name, test := range map[string]func(*testing.T, *Backend){
+		"aPasswordIsAskedForAndNeverRepeated":     aPasswordIsAskedForAndNeverRepeated,
+		"modeSwitchesAnswerAfterTheirEvent":       modeSwitchesAnswerAfterTheirEvent,
+		"outlineLeadsToPagesAndEnds":              outlineLeadsToPagesAndEnds,
+		"aPageListsItsSafeLinksAndItsAnnotations": aPageListsItsSafeLinksAndItsAnnotations,
+		"aScanFindsTheAnnotationsOfAllPages":      aScanFindsTheAnnotationsOfAllPages,
+		"propertiesDescribeTheDocumentAndItsFile": propertiesDescribeTheDocumentAndItsFile,
+		"readingGoesOnWhereItStopped":             readingGoesOnWhereItStopped,
+		"aNewDocumentIsEmptyAndCanBeClosedAtOnce": aNewDocumentIsEmptyAndCanBeClosedAtOnce,
+		"selectingCopyingAndSearching":            selectingCopyingAndSearching,
+		"settingsAreReadAndChanged":               settingsAreReadAndChanged,
+		"everySettingIsCheckedAndStored":          everySettingIsCheckedAndStored,
+		"closingEndsScanAndDrawing":               closingEndsScanAndDrawing,
+		"aLongDocumentOpensAtOnce":                aLongDocumentOpensAtOnce,
+	} {
+		t.Run(name, func(t *testing.T) { test(t, b) })
+	}
+}
+
+func aPasswordIsAskedForAndNeverRepeated(t *testing.T, b *Backend) {
+	logFile := filepath.Join(t.TempDir(), "log")
+	require.NoError(t, log.SetLogFile(logFile))
+	log.SetLevel("debug")
+	t.Cleanup(func() {
+		log.SetLevel("info")
+		_ = log.SetLogFile("")
+	})
+	docs := events(t, b, "doc")
+	path := writeFixture(t, "secret.pdf", pdftest.Password())
+	const wrong = "wr0ng-passw0rd"
+
+	missing := call(t, b, "doc.open", map[string]any{"path": path})
+	assert.Equal(t, "PASSWORD", missing["code"])
+	refused := call(t, b, "doc.open", map[string]any{"path": path, "password": wrong})
+	assert.Equal(t, "PASSWORD", refused["code"])
+	opened := call(t, b, "doc.open", map[string]any{"path": path, "password": pdftest.UserPassword})
+	require.Equal(t, true, opened["ok"])
+	assert.Equal(t, true, opened["encrypted"])
+	assert.Equal(t, true, opened["canEdit"])
+	call(t, b, "doc.setMode", map[string]any{"docId": opened["docId"], "mode": "edit"})
+	event := next(t, docs)
+
+	logged, err := os.ReadFile(logFile)
+	require.NoError(t, err)
+	require.Contains(t, string(logged), "PASSWORD")
+	seen, err := json.Marshal([]any{missing, refused, opened, event, string(logged)})
+	require.NoError(t, err)
+	assert.NotContains(t, string(seen), wrong)
+	assert.NotContains(t, string(seen), pdftest.UserPassword)
+}
+
+func modeSwitchesAnswerAfterTheirEvent(t *testing.T, b *Backend) {
+	docs := events(t, b, "doc")
+	opened := openFixture(t, b, pdftest.Text(3))
+	assert.Equal(t, "browse", opened["mode"])
+	assert.Equal(t, true, opened["canEdit"])
+
+	set := func(mode string) map[string]any {
+		return call(t, b, "doc.setMode", map[string]any{"docId": opened["docId"], "mode": mode})
+	}
+	assert.Equal(t, true, set("edit")["ok"])
+	event := next(t, docs)
+	assert.Equal(t, "edit", event["mode"])
+	assert.Equal(t, opened["docId"], event["docId"])
+	assert.NotContains(t, event, "pages")
+	assert.Equal(t, "INVALID", set("draw")["code"])
+
+	broken := openFixture(t, b, pdftest.BadXref())
+	assert.Len(t, broken["pages"], 3)
+	assert.Equal(t, true, call(t, b, "doc.setMode", map[string]any{"docId": broken["docId"], "mode": "edit"})["ok"], "a broken table is no hindrance")
+
+	locked := openFixture(t, b, pdftest.Locked())
+	assert.Equal(t, false, locked["canEdit"])
+	assert.Equal(t, "permissions", locked["editBlock"])
+	assert.Equal(t, "NOPERM", call(t, b, "doc.setMode", map[string]any{"docId": locked["docId"], "mode": "edit"})["code"])
+}
+
+func outlineLeadsToPagesAndEnds(t *testing.T, b *Backend) {
+	opened := openFixture(t, b, pdftest.Links())
+	items := call(t, b, "doc.outline", map[string]any{"docId": opened["docId"]})["items"].([]any)
+	require.Len(t, items, 4)
+	third := items[2].(map[string]any)
+	assert.Equal(t, "Section 3", third["title"])
+	assert.Equal(t, pageID(opened, 2), third["page"])
+	assert.InDelta(t, 842-780, third["y"], 0.01)
+	assert.Equal(t, 1.0, items[1].(map[string]any)["level"])
+}
+
+func aPageListsItsSafeLinksAndItsAnnotations(t *testing.T, b *Backend) {
+	opened := openFixture(t, b, pdftest.Links())
+	info := call(t, b, "page.info", map[string]any{"docId": opened["docId"], "page": pageID(opened, 0)})
+	assert.Equal(t, 1.0, info["rev"])
+	assert.Empty(t, info["annots"])
+	links := info["links"].([]any)
+	require.Len(t, links, 2, "neither the local file nor the program")
+	inner := links[0].(map[string]any)
+	assert.Equal(t, pageID(opened, 2), inner["page"])
+	assert.InDelta(t, 62, inner["y"], 0.01)
+	assert.Equal(t, []any{56.0, 128.0, 124.0, 18.0}, inner["rect"])
+	assert.Equal(t, "https://example.org/page", links[1].(map[string]any)["uri"])
+
+	reviewed := openFixture(t, b, pdftest.Annotations())
+	annots := call(t, b, "page.info", map[string]any{"docId": reviewed["docId"], "page": pageID(reviewed, 0)})["annots"].([]any)
+	var kinds []any
+	for _, annot := range annots {
+		kinds = append(kinds, annot.(map[string]any)["kind"])
+	}
+	assert.Equal(t, []any{"highlight", "note", "other", "other", "note"}, kinds, "the popup is no annotation of its own")
+	note := annots[1].(map[string]any)
+	assert.Equal(t, "A remark in the margin\nwith a second line", note["text"])
+	assert.Equal(t, true, note["foreign"])
+	assert.Equal(t, "2026-02-03T04:05:06Z", note["modified"])
+	assert.Equal(t, []any{400.0, 132.0, 20.0, 20.0}, note["rect"])
+	assert.Equal(t, "NOTFOUND", call(t, b, "page.info", map[string]any{"docId": reviewed["docId"], "page": "p0"})["code"])
+
+	odd := openFixture(t, b, bytes.ReplaceAll(pdftest.Annotations(), []byte("/M(D:20260203040506Z)"), []byte("/M(D:99991231235959-01)")))
+	annots = call(t, b, "page.info", map[string]any{"docId": odd["docId"], "page": pageID(odd, 0)})["annots"].([]any)
+	require.Len(t, annots, 5)
+	assert.NotContains(t, annots[0], "modified", "an odd date is left out")
+}
+
+func aScanFindsTheAnnotationsOfAllPages(t *testing.T, b *Backend) {
+	found := events(t, b, "annots")
+	opened := openFixture(t, b, pdftest.Annotations())
+	assert.Equal(t, "INVALID", call(t, b, "annots.scan", map[string]any{"docId": opened["docId"]})["code"])
+	call(t, b, "annots.scan", map[string]any{"docId": opened["docId"], "scanId": 7})
+	count := 0
+	for {
+		event := next(t, found)
+		assert.Equal(t, 7.0, event["scanId"])
+		count += len(event["items"].([]any))
+		if event["done"] == true {
+			break
+		}
+	}
+	assert.Equal(t, 5, count)
+}
+
+func propertiesDescribeTheDocumentAndItsFile(t *testing.T, b *Backend) {
+	opened := openFixture(t, b, pdftest.Text(3))
+	answer := call(t, b, "doc.properties", map[string]any{"docId": opened["docId"]})
+	assert.Equal(t, map[string]any{"title": "Test document", "author": "Test Author", "subject": "", "keywords": ""}, answer["meta"])
+	file := answer["file"].(map[string]any)
+	assert.Equal(t, "1.7", file["version"])
+	assert.Equal(t, 3.0, file["pages"])
+	assert.Equal(t, float64(len(pdftest.Text(3))), file["size"])
+	assert.Equal(t, "2026-01-02T03:04:05Z", file["created"])
+	assert.Equal(t, true, file["permissions"].(map[string]any)["print"])
+}
+
+func readingGoesOnWhereItStopped(t *testing.T, b *Backend) {
+	path := writeFixture(t, "long.pdf", pdftest.Text(5))
+	opened := call(t, b, "doc.open", map[string]any{"path": path})
+	assert.NotContains(t, opened, "position")
+	at := map[string]any{"docId": opened["docId"], "page": pageID(opened, 3), "y": 120.5, "zoom": 1.25}
+	require.Equal(t, true, call(t, b, "position.set", at)["ok"])
+	nowhere := map[string]any{"docId": opened["docId"], "page": "p0", "y": 1.0, "zoom": 1.0}
+	assert.Equal(t, "NOTFOUND", call(t, b, "position.set", nowhere)["code"], "a page the document does not have")
+	require.Equal(t, true, call(t, b, "doc.close", map[string]any{"docId": opened["docId"]})["ok"])
+
+	again := call(t, b, "doc.open", map[string]any{"path": path})
+	assert.NotEqual(t, opened["docId"], again["docId"])
+	assert.Equal(t, map[string]any{"page": pageID(again, 3), "y": 120.5, "zoom": 1.25}, again["position"])
+	assert.Eventually(t, func() bool {
+		for _, item := range call(t, b, "recent.list", nil)["items"].([]any) {
+			if item.(map[string]any)["path"] == path {
+				return true
+			}
+		}
+		return false
+	}, 5*time.Second, 20*time.Millisecond)
+}
+
+func aNewDocumentIsEmptyAndCanBeClosedAtOnce(t *testing.T, b *Backend) {
+	require.Equal(t, true, call(t, b, "settings.set", map[string]any{"author": "Ada\nLovelace"})["ok"])
+	created := call(t, b, "doc.new", nil)
+	assert.Equal(t, "edit", created["mode"])
+	assert.Equal(t, "", created["path"])
+	require.Len(t, created["pages"], 1)
+	assert.InDelta(t, 595.28, created["pages"].([]any)[0].([]any)[1], 0.01)
+	id := map[string]any{"docId": created["docId"]}
+	assert.Equal(t, "AdaLovelace", call(t, b, "doc.properties", id)["meta"].(map[string]any)["author"])
+	assert.Equal(t, true, call(t, b, "doc.close", id)["ok"])
+}
+
+func closingEndsScanAndDrawing(t *testing.T, b *Backend) {
+	scanned, drawn := events(t, b, "annots"), events(t, b, "tiles")
+	path := writeFixture(t, "long.pdf", pdftest.Text(500))
+	// The first round starts what stays for the life of the process.
+	round := func() {
+		opened := call(t, b, "doc.open", map[string]any{"path": path})
+		call(t, b, "annots.scan", map[string]any{"docId": opened["docId"], "scanId": "s"})
+		pages := make([]any, 40)
+		for i := range pages {
+			pages[i] = map[string]any{"page": pageID(opened, i), "rev": 1, "fit": 320, "tiles": [][]int{{0, 0}}}
+		}
+		call(t, b, "view.set", map[string]any{"docId": opened["docId"], "channel": "pages", "seq": 1, "scale": 2.0, "pages": pages})
+		next(t, drawn)
+		require.Equal(t, true, call(t, b, "doc.close", map[string]any{"docId": opened["docId"]})["ok"])
+	}
+	round()
+	settled := func() string {
+		stacks := make([]byte, 1<<20)
+		return string(stacks[:runtime.Stack(stacks, true)])
+	}
+	busy := func() bool {
+		now := settled()
+		return strings.Contains(now, "session.(*Session).scan") || strings.Contains(now, "engine.(*pool).run")
+	}
+	for range 3 {
+		round()
+		// Sending an event and answering use different connections here, so what was on its way may arrive.
+		time.Sleep(50 * time.Millisecond)
+		for len(scanned)+len(drawn) > 0 {
+			select {
+			case <-scanned:
+			case <-drawn:
+			}
+		}
+		assert.Eventually(t, func() bool { return !busy() }, 10*time.Second, 10*time.Millisecond)
+		time.Sleep(200 * time.Millisecond)
+		assert.Zero(t, len(scanned)+len(drawn), "an event after the close")
+	}
+}
+
+func aLongDocumentOpensAtOnce(t *testing.T, b *Backend) {
+	openFixture(t, b, pdftest.Text(1)) // so PDFium has started
+	path := writeFixture(t, "long.pdf", pdftest.Text(500))
+	start := time.Now()
+	opened := call(t, b, "doc.open", map[string]any{"path": path})
+	took := time.Since(start)
+	require.Len(t, opened["pages"], 500)
+	t.Logf("opened 500 pages in %v", took)
+	// 100 ms on an idle machine; the rest is for a busy one.
+	assert.Less(t, took, 500*time.Millisecond)
+}
+
+func selectingCopyingAndSearching(t *testing.T, b *Backend) {
+	opened := openFixture(t, b, pdftest.Text(1))
+	id, page := opened["docId"], pageID(opened, 0)
+	// "Chapter 1" begins at x 56 on the baseline y 770 of an A4 page.
+	heading := func(x float64) map[string]any { return map[string]any{"page": page, "x": x, "y": 65} }
+	selection := map[string]any{"docId": id, "from": heading(56), "to": heading(60), "unit": "word", "seq": 7}
+
+	selected := call(t, b, "text.select", selection)
+	assert.Equal(t, true, selected["ok"])
+	assert.EqualValues(t, 7, selected["seq"])
+	assert.Equal(t, false, selected["empty"])
+	pages := selected["pages"].([]any)
+	require.Len(t, pages, 1)
+	assert.Equal(t, page, pages[0].(map[string]any)["page"])
+	assert.Len(t, pages[0].(map[string]any)["quads"].([]any)[0], 8)
+
+	// page.info has the box of each line, the heading's among them.
+	var atHeading [][]any
+	for _, line := range call(t, b, "page.info", map[string]any{"docId": id, "page": page})["lines"].([]any) {
+		box := line.([]any)
+		if y := box[1].(float64); y <= 65 && 65 <= y+box[3].(float64) {
+			atHeading = append(atHeading, box)
+		}
+	}
+	require.Len(t, atHeading, 1)
+	assert.InDelta(t, 56, atHeading[0][0], 0.5, "x")
+	assert.InDelta(t, 83.1, atHeading[0][2], 25, "width")
+	assert.InDelta(t, 22, atHeading[0][3], 8, "height")
+
+	assert.Equal(t, "Chapter", call(t, b, "text.copy", selection)["text"])
+	assert.Contains(t, call(t, b, "text.copy", map[string]any{"docId": id, "all": true})["text"], "Page 1 of 1")
+
+	nothing := call(t, b, "text.select", map[string]any{"docId": id, "from": heading(56), "to": heading(56), "unit": "char", "seq": 8})
+	assert.Equal(t, true, nothing["empty"])
+	assert.Equal(t, []any{}, nothing["pages"])
+
+	assert.Equal(t, "NODOC", call(t, b, "text.copy", map[string]any{"docId": "d999", "all": true})["code"])
+	assert.Equal(t, "INVALID", call(t, b, "text.select", map[string]any{"docId": id, "from": 1})["code"])
+	assert.Equal(t, "NODOC", call(t, b, "search.start", map[string]any{"docId": "d999", "query": "a", "searchId": 1})["code"])
+
+	found := events(t, b, "search")
+	started := call(t, b, "search.start", map[string]any{"docId": id, "query": "chapter", "searchId": 3, "fromPage": page})
+	assert.Equal(t, true, started["ok"])
+	var items []any
+	for done := false; !done; {
+		select {
+		case event := <-found:
+			assert.Equal(t, id, event["docId"])
+			assert.EqualValues(t, 3, event["searchId"])
+			items = append(items, event["items"].([]any)...)
+			done = event["done"].(bool)
+		case <-time.After(30 * time.Second):
+			t.Fatal("search never finished")
+		}
+	}
+	assert.Len(t, items, 1)
+	assert.Equal(t, true, call(t, b, "search.stop", map[string]any{"docId": id})["ok"])
+}
+
+func settingsAreReadAndChanged(t *testing.T, b *Backend) {
+	assert.Equal(t, "tab", call(t, b, "settings.get", nil)["openIn"])
+	require.Equal(t, true, call(t, b, "settings.set", map[string]any{"openIn": "window"})["ok"])
+	answer := call(t, b, "settings.set", map[string]any{"author": "Ada"})
+	assert.Equal(t, []any{"Ada", "window"}, []any{answer["author"], answer["openIn"]})
+	assert.Contains(t, answer, "authorDefault")
+	assert.Equal(t, "window", call(t, b, "settings.get", nil)["openIn"])
+}
+
+func everySettingIsCheckedAndStored(t *testing.T, b *Backend) {
+	defaults := map[string]any{
+		"openIn": "tab", "theme": "auto", "colorSource": "auto", "preset": "purple", "font": "auto", "fontWeight": 400.0, "fontScale": 1.0,
+		"corners": "auto", "radius": 50.0, "motion": "auto", "reduceMotion": false, "duration": 2.0, "spring": 1.0, "ripple": true,
+	}
+	file := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "dpdf", "config.json")
+	stored := func() string {
+		data, err := os.ReadFile(file)
+		require.NoError(t, err)
+		return string(data)
+	}
+	shown := func() map[string]any {
+		answer := call(t, b, "settings.get", nil)
+		for _, other := range []string{"ok", "author", "authorDefault"} {
+			require.Contains(t, answer, other)
+			delete(answer, other)
+		}
+		return answer
+	}
+	author := call(t, b, "settings.get", nil)["authorDefault"]
+	reset := maps.Clone(defaults)
+	reset["author"] = author
+	require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o700))
+	require.NoError(t, os.WriteFile(file, []byte(`{"future":[1],"theme":7,"radius":"9","fontWeight":450.5,"ripple":null,"preset":"mauve"}`), 0o600))
+	assert.Equal(t, defaults, shown(), "what can't be used counts as not set")
+	require.Equal(t, true, call(t, b, "settings.set", reset)["ok"])
+	assert.JSONEq(t, `{"future":[1]}`, stored(), "a default isn't stored")
+
+	chosen := map[string]any{
+		"openIn": "window", "theme": "dark", "colorSource": "preset", "preset": "monochrome", "font": "builtin", "fontWeight": 900.0, "fontScale": 0.75,
+		"corners": "custom", "radius": 0.0, "motion": "custom", "reduceMotion": true, "duration": -1.0, "spring": 2.0, "ripple": false,
+	}
+	require.Equal(t, true, call(t, b, "settings.set", chosen)["ok"])
+	assert.Equal(t, chosen, shown())
+	before := stored()
+
+	for name, wrong := range map[string][]any{
+		"author": {3, nil, []any{"Ada"}}, "openIn": {3, "elsewhere"}, "theme": {"", "Dark", true}, "colorSource": {"shell"}, "preset": {"mauve", nil},
+		"font": {"custom"}, "fontWeight": {99, 901, 450.5, "400"}, "fontScale": {0.74, 1.51, "1"}, "corners": {true}, "radius": {-1, 101, 0.5, "50"},
+		"motion": {"off"}, "reduceMotion": {0, "true", nil}, "duration": {-2, 5, 1.5}, "spring": {-1, 3}, "ripple": {1}, "opacity": {1},
+	} {
+		for _, value := range wrong {
+			answer := call(t, b, "settings.set", map[string]any{"theme": "light", "radius": 20, name: value})
+			assert.Equal(t, []any{"INVALID", name}, []any{answer["code"], answer["setting"]}, "%s: %v", name, value)
+		}
+	}
+	assert.Equal(t, before, stored(), "a change with one wrong value stores nothing")
+	require.Equal(t, true, call(t, b, "settings.set", reset)["ok"])
+}

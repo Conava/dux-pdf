@@ -1,0 +1,1062 @@
+pragma ComponentBehavior: Bound
+
+import QtQuick
+import Quickshell
+import qs.Common
+import qs.DCommon.Common
+import qs.DCommon.Widgets
+import qs.Modules.Comments
+import qs.Modules.Dialogs
+import qs.Modules.Edit
+import qs.Modules.Pages
+import qs.Modules.Sidebar
+import qs.Modules.View
+import qs.Services
+import qs.Widgets
+
+FloatingWindow {
+    id: window
+
+    readonly property PdfDocument current: Documents.current
+    readonly property PdfDocument readyDocument: current?.ready ? current : null
+    property PdfDocument shownDocument: null
+    property bool switching: false
+
+    readonly property var runtimeWindow: window
+    readonly property bool suspended: !visible || runtimeWindow.minimized === true || settingsLoader.covering
+    readonly property bool compact: root.width < compactBelow
+    readonly property real compactBelow: 720
+    readonly property real dropAlpha: 0.9
+    readonly property bool dialogOpen: propertiesDialog.opened || saveFlow.opened || signatureDialog.opened || restrictedDialog.opened
+    // these need the window, even after the compositor closed it
+    readonly property bool asking: saveFlow.question !== null || signatureDialog.visible
+    property bool quitting: false
+    // a wait that began before the latest request to close, or before staying, no longer counts
+    property int closeRound: 0
+    // makes the title differ from that of another window while this one looks for itself among them
+    property string titleMark: ""
+    readonly property bool typing: root.Window.activeFocusItem instanceof TextInput || root.Window.activeFocusItem instanceof TextEdit
+
+    property bool sidebarWanted: true
+    property bool sidebarOverlaid: false
+    readonly property bool sidebarOpen: (compact ? sidebarOverlaid : sidebarWanted) && !gridOpen
+    property bool searchOpen: false
+    property bool gridOpen: false
+
+    property bool settingsOpen: false
+    property string settingsPage: "general"
+    property Item focusBeforeSettings: null
+    readonly property var settings: settingsLoader.item
+
+    function openSettings(): void {
+        if (settingsOpen)
+            return;
+        focusBeforeSettings = root.Window.activeFocusItem;
+        settingsLoader.setSource("Settings/SettingsView.qml", {
+            "controls": windowControls,
+            "page": settingsPage
+        });
+        settingsOpen = true;
+        settings.start();
+    }
+
+    function closeSettings(): void {
+        if (!settingsOpen)
+            return;
+        // A field stores its text when it loses the focus, and without motion the page is gone with the next line.
+        settings.takeFocus();
+        settingsOpen = false;
+        (focusBeforeSettings?.visible ? focusBeforeSettings : root).forceActiveFocus();
+        focusBeforeSettings = null;
+    }
+
+    function showDocument(): void {
+        if (shownDocument === readyDocument)
+            return;
+        // also a move that isn't over yet belongs to the document it began in
+        shownDocument?.finishRequested();
+        travel.stop();
+        rememberPlace();
+        gridOpen = false;
+        searchOpen = false;
+        sidebarOverlaid = false;
+        commentCard.close();
+        switching = true;
+        shownDocument = readyDocument;
+        restorePlace();
+        switching = false;
+        // a new document starts with choosing its pages
+        if (shownDocument?.editing && shownDocument.path === "")
+            gridOpen = true;
+        if (shownDocument) {
+            if (!dialogOpen && !settingsOpen)
+                root.forceActiveFocus();
+            coverFade.restart();
+        }
+    }
+
+    function rememberPlace(): void {
+        const document = shownDocument;
+        placeTimer.stop();
+        if (!document || document.closed || pageView.pages.length === 0 || pageView.viewHeight < 1)
+            return;
+        const top = pageView.mapToPage(pageView.currentPageId, Qt.point(0, pageView.pageGap / pageView.pixelRatio));
+        document.place = {
+            "page": pageView.currentPage,
+            "y": top.y,
+            "zoom": pageView.zoom,
+            "fit": pageView.fitMode
+        };
+        document.request("position.set", {
+            "page": pageView.currentPageId,
+            "y": top.y,
+            "zoom": pageView.zoom
+        }, null);
+    }
+
+    function restorePlace(): void {
+        pageView.fitMode = "width";
+        const place = shownDocument?.place;
+        if (!place)
+            return;
+        // Files only remember a zoom. One as good as the full width goes on following the window.
+        const nearFit = Math.abs(place.zoom / pageView.zoom - 1) < 0.01;
+        if (place.fit !== "")
+            pageView.fitMode = place.fit;
+        else if (!nearFit)
+            pageView.zoomTo(place.zoom);
+        const page = pageView.pages[place.page];
+        if (page)
+            pageView.scrollToPage(page[0], place.y);
+    }
+
+    function closeDocument(document: PdfDocument): void {
+        if (!document)
+            return;
+        if (document === shownDocument)
+            rememberPlace();
+        if (quitting)
+            stay();
+        finishTyping();
+        saveFlow.confirm([document], () => Documents.close(document));
+    }
+
+    function closeOthers(document: PdfDocument): void {
+        const others = Documents.tabs.filter(tab => tab !== document);
+        if (quitting)
+            stay();
+        finishTyping();
+        saveFlow.confirm(others, () => {
+            for (const other of others)
+                Documents.close(other);
+        });
+    }
+
+    // Closing asks about unsent text and drawings as they are: sending them could ask about a signature first.
+    function finishTyping(): void {
+        commentCard.close();
+        if (settingsOpen)
+            settings.takeFocus();
+        else
+            root.forceActiveFocus();
+        if (shownDocument && !EditState.unsent(shownDocument))
+            shownDocument.finishRequested();
+    }
+
+    // When the compositor asks, it takes the window away first.
+    function requestClose(): void {
+        quitting = true;
+        const round = ++closeRound;
+        finishTyping();
+        propertiesDialog.finish();
+        saveFlow.confirm(Documents.tabs, dropped => OwnSettings.whenStored(stored => {
+                if (round !== closeRound)
+                    return;
+                if (quitting && stored)
+                    quit(dropped);
+                else
+                    stay();
+            }));
+        if (asking)
+            reveal();
+    }
+
+    function stay(): void {
+        quitting = false;
+        closeRound++;
+        reveal();
+        // whoever asked from outside waits for an answer
+        Backend.call("ui.stay", null, null);
+    }
+
+    function reveal(): void {
+        if (visible)
+            return;
+        // The window counts as wanted although the compositor closed it.
+        visible = false;
+        visible = true;
+    }
+
+    function comeBack(): void {
+        saveFlow.cancelClosing();
+        stay();
+    }
+
+    function quit(dropped: var): void {
+        rememberPlace();
+        visible = false;
+        SessionData.flush();
+        Documents.quit(dropped);
+    }
+
+    function toggleSidebar(): void {
+        if (gridOpen || !shownDocument)
+            return;
+        if (compact)
+            sidebarOverlaid = !sidebarOverlaid;
+        else
+            sidebarWanted = !sidebarWanted;
+    }
+
+    // "" for a place that is no file, or a name that isn't UTF-8
+    function localPath(url: string): string {
+        if (!url.startsWith("file:///"))
+            return "";
+        try {
+            return decodeURIComponent(url.slice(7));
+        } catch (error) {
+            return "";
+        }
+    }
+
+    function openSearch(): void {
+        if (!shownDocument || gridOpen)
+            return;
+        shownDocument.finishRequested();
+        searchOpen = true;
+        toolbar.searchBar.open();
+    }
+
+    function closeSearch(): void {
+        searchOpen = false;
+        root.forceActiveFocus();
+    }
+
+    function toggleMode(): void {
+        if (!shownDocument)
+            return;
+        travel.stop();
+        shownDocument.setMode(shownDocument.editing ? "browse" : "edit");
+    }
+
+    function dismiss(): void {
+        if (EditState.typing || EditState.held)
+            EditState.dismiss();
+        else if (sidebarOverlaid && compact)
+            sidebarOverlaid = false;
+        else if (commentCard.opened)
+            commentCard.close();
+        else if (!gridOpen && pageView.selection.dismiss())
+            return;
+        else if (searchOpen)
+            closeSearch();
+        else if (gridOpen)
+            (gridLoader.item as PageGrid)?.dismiss() || closeGrid();
+        else if (!EditState.dismiss() && fullscreen)
+            fullscreen = false;
+    }
+
+    function closeGrid(): void {
+        gridOpen = false;
+        root.forceActiveFocus();
+    }
+
+    function run(id: string): void {
+        if (id.startsWith("tab")) {
+            Documents.activate(parseInt(id.slice(3), 10) - 1);
+            return;
+        }
+        switch (id) {
+        case "open":
+            Documents.openWithDialog();
+            return;
+        case "new":
+            Documents.create();
+            return;
+        case "close":
+            closeDocument(current);
+            return;
+        case "nextTab":
+            Documents.cycle(1);
+            return;
+        case "previousTab":
+            Documents.cycle(-1);
+            return;
+        case "settings":
+            openSettings();
+            return;
+        case "quit":
+            requestClose();
+            return;
+        case "fullscreen":
+            fullscreen = !fullscreen;
+            return;
+        case "dismiss":
+            dismiss();
+            return;
+        }
+        if (shownDocument)
+            runOnDocument(id);
+    }
+
+    function runOnDocument(id: string): void {
+        switch (id) {
+        case "save":
+            saveFlow.save(shownDocument);
+            return;
+        case "saveAs":
+            saveFlow.saveAs(shownDocument);
+            return;
+        case "properties":
+            propertiesDialog.openFor(shownDocument);
+            return;
+        case "edit":
+            toggleMode();
+            return;
+        case "undo":
+            if (!EditState.takeBack())
+                shownDocument.undo();
+            return;
+        case "redo":
+            if (!EditState.putBack())
+                shownDocument.redo();
+            return;
+        case "selectAll":
+            if (gridOpen)
+                (gridLoader.item as PageGrid)?.selectAll();
+            else
+                shownDocument.selectAllRequested();
+            return;
+        }
+        if (!gridOpen)
+            runOnPages(id);
+    }
+
+    function runOnPages(id: string): void {
+        switch (id) {
+        case "copy":
+            shownDocument.copyRequested();
+            return;
+        case "search":
+            openSearch();
+            return;
+        case "nextMatch":
+        case "previousMatch":
+            if (!searchOpen)
+                openSearch();
+            else if (id === "nextMatch")
+                toolbar.searchBar.next();
+            else
+                toolbar.searchBar.previous();
+            return;
+        case "sidebar":
+            toggleSidebar();
+            return;
+        case "selectTool":
+            if (EditState.active)
+                EditState.pick("select");
+            Documents.pointerTool = "select";
+            return;
+        case "handTool":
+            Documents.pointerTool = "hand";
+            return;
+        case "zoomIn":
+            travel.zoomStep(1);
+            return;
+        case "zoomOut":
+            travel.zoomStep(-1);
+            return;
+        case "zoomFull":
+            travel.zoomTo(1);
+            return;
+        case "fitWidth":
+            travel.fit("width");
+            return;
+        case "fitPage":
+            travel.fit("page");
+            return;
+        case "pageNumber":
+            toolbar.focusPageNumber();
+            return;
+        }
+    }
+
+    function movePages(event: var): void {
+        const shift = (event.modifiers & Qt.ShiftModifier) !== 0;
+        if ((event.modifiers & ~(Qt.ShiftModifier | Qt.KeypadModifier)) !== 0)
+            return;
+        switch (event.key) {
+        case Qt.Key_PageDown:
+            travel.scrollScreens(1);
+            break;
+        case Qt.Key_PageUp:
+            travel.scrollScreens(-1);
+            break;
+        case Qt.Key_Space:
+            travel.scrollScreens(shift ? -1 : 1);
+            break;
+        case Qt.Key_Down:
+            travel.scrollBy(travel.overlap);
+            break;
+        case Qt.Key_Up:
+            travel.scrollBy(-travel.overlap);
+            break;
+        case Qt.Key_Left:
+        case Qt.Key_Right:
+            // a field lets the arrow through when its cursor is already at the end
+            if (typing)
+                return;
+            const direction = event.key === Qt.Key_Left ? -1 : 1;
+            if (shift)
+                pageView.scrollTo(pageView.scrollX + direction * travel.overlap * pageView.pixelRatio, pageView.scrollY);
+            else
+                travel.turn(direction);
+            break;
+        case Qt.Key_Home:
+            travel.toPage(0);
+            break;
+        case Qt.Key_End:
+            travel.toEnd();
+            break;
+        default:
+            return;
+        }
+        event.accepted = true;
+    }
+
+    title: (current ? current.title || I18n.tr("Untitled", "name of a new document") : I18n.tr("PDF Viewer", "application name")) + titleMark
+    implicitWidth: SessionData.windowWidth
+    implicitHeight: SessionData.windowHeight
+    minimumSize: Qt.size(420, 320)
+    color: Style.hostSurface
+
+    onReadyDocumentChanged: showDocument()
+    onAskingChanged: {
+        if (asking)
+            reveal();
+    }
+    onWidthChanged: {
+        if (visible && width > 0 && !fullscreen && runtimeWindow.maximized !== true)
+            SessionData.windowWidth = Math.round(width);
+    }
+    onHeightChanged: {
+        if (visible && height > 0 && !fullscreen && runtimeWindow.maximized !== true)
+            SessionData.windowHeight = Math.round(height);
+    }
+    // later, because Qt is still hiding the window here and would undo bringing it back
+    onClosed: Qt.callLater(requestClose)
+    Component.onCompleted: showDocument()
+
+    Binding {
+        target: Documents
+        property: "windowActive"
+        value: root.Window.active
+    }
+
+    Timer {
+        id: placeTimer
+
+        interval: Timing.settleLong
+        onTriggered: window.rememberPlace()
+    }
+
+    Connections {
+        target: Backend
+        function onQuitRequested() {
+            window.requestClose();
+        }
+        function onQuitRefused() {
+            window.stay();
+        }
+    }
+
+    Connections {
+        target: Documents
+        function onSignatureQuestion(request) {
+            signatureDialog.ask(request);
+        }
+        function onRestrictionQuestion(document) {
+            restrictedDialog.openFor(document);
+        }
+        function onOpened() {
+            window.closeSettings();
+        }
+        function onReplaced(document) {
+            if (document === window.shownDocument)
+                window.restorePlace();
+        }
+    }
+
+    Connections {
+        target: window.shownDocument
+        function onEditingChanged() {
+            if (!window.shownDocument.editing)
+                window.gridOpen = false;
+        }
+    }
+
+    Instantiator {
+        model: Shortcuts.list
+
+        Shortcut {
+            required property var modelData
+
+            sequences: modelData.keys
+            enabled: !window.dialogOpen && (!window.settingsOpen || modelData.inSettings === true) && !(modelData.fieldKey && window.typing)
+            onActivated: window.run(modelData.id)
+        }
+    }
+
+    Item {
+        id: root
+
+        anchors.fill: parent
+        focus: true
+        LayoutMirroring.enabled: I18n.isRtl
+        LayoutMirroring.childrenInherit: true
+
+        Keys.onPressed: event => {
+            if (window.settingsOpen && event.key === Qt.Key_Escape) {
+                window.settings.dismiss();
+                event.accepted = true;
+            } else if (window.shownDocument && !window.gridOpen && !window.dialogOpen && !window.settingsOpen)
+                window.movePages(event);
+        }
+
+        DropArea {
+            id: dropArea
+
+            anchors.fill: parent
+            keys: ["text/uri-list"]
+            enabled: !window.dialogOpen
+            onDropped: drop => {
+                drop.accept(Qt.CopyAction);
+                const paths = drop.urls.map(url => window.localPath(url.toString()));
+                if (paths.length === 0 || paths.includes(""))
+                    ToastService.show(I18n.tr("Couldn't open the file", "toast"));
+                Documents.openHere(paths.filter(path => path !== ""));
+            }
+        }
+
+        Item {
+            anchors.fill: parent
+            visible: !settingsLoader.covering
+
+            Item {
+                id: titleBand
+
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.right: parent.right
+                height: Style.windowChromeHeight
+
+                DWindowDragArea {
+                    anchors.fill: parent
+                    controls: header.compositorDecorated ? null : windowControls
+                }
+
+                StyledText {
+                    anchors.left: parent.left
+                    anchors.leftMargin: Style.windowChromeGap
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: Documents.tabs.length === 0
+                    text: I18n.tr("PDF Viewer", "application name")
+                    font.pixelSize: Style.fontSizeLarge
+                    font.weight: Style.fontWeightMedium
+                    color: Style.onSurface
+                }
+
+                DTabStrip {
+                    anchors.left: parent.left
+                    anchors.leftMargin: Style.spacingS
+                    anchors.right: parent.right
+                    anchors.rightMargin: header.compositorDecorated ? Style.spacingS : header.rowReserve
+                    anchors.bottom: parent.bottom
+                    height: implicitHeight
+                    visible: Documents.tabs.length > 0
+                    tabMinWidth: Style.minimumTouchTargetSize * 2
+                    tabMaxWidth: Style.sidebarWidth
+                    addTooltip: I18n.tr("New tab", "tooltip")
+                    model: Documents.tabModel
+                    currentIndex: Documents.currentIndex
+                    tabInfo: index => {
+                        const tab = Documents.tabs[index];
+                        return {
+                            "title": tab?.title || I18n.tr("Untitled", "name of a new document"),
+                            "tooltip": tab?.path ? AppPaths.shortenHome(tab.path) : "",
+                            "icon": tab?.stage === "password" || tab?.unlocking ? "lock" : "",
+                            "marked": tab?.dirty ?? false
+                        };
+                    }
+                    onActivated: index => Documents.activate(index)
+                    onCloseRequested: index => window.closeDocument(Documents.tabs[index])
+                    onAddRequested: Documents.showStart()
+                    onMoveRequested: (from, to) => Documents.move(from, to)
+                    onContextMenuRequested: (index, item, at) => {
+                        tabMenu.document = Documents.tabs[index];
+                        const point = item.mapToItem(root, at.x, at.y);
+                        tabMenu.openAt(point.x, point.y);
+                    }
+                }
+
+                DWindowHeader {
+                    id: header
+
+                    anchors.top: parent.top
+                    anchors.right: parent.right
+                    height: parent.height
+                    buttonsOnly: true
+                    controls: windowControls
+                    onCloseRequested: window.requestClose()
+                }
+            }
+
+            StartPage {
+                anchors.top: titleBand.bottom
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                visible: !window.current
+                onNewRequested: window.run("new")
+                onOpenRequested: window.run("open")
+                onSettingsRequested: window.run("settings")
+            }
+
+            Toolbar {
+                id: toolbar
+
+                anchors.top: titleBand.bottom
+                anchors.left: parent.left
+                anchors.right: parent.right
+                height: implicitHeight
+                visible: window.current !== null
+                z: 1
+                document: window.current
+                view: pageView
+                travel: travel
+                compact: window.compact
+                sidebarOpen: window.sidebarOpen
+                gridOpen: window.gridOpen
+                searchOpen: window.searchOpen
+                onSidebarToggled: window.toggleSidebar()
+                onGridToggled: {
+                    if (window.gridOpen)
+                        window.closeGrid();
+                    else
+                        window.gridOpen = true;
+                }
+                onSearchToggled: {
+                    if (window.searchOpen)
+                        window.closeSearch();
+                    else
+                        window.openSearch();
+                }
+                onEditToggled: window.toggleMode()
+                onSaveRequested: window.run("save")
+                onSelectAllRequested: window.run("selectAll")
+                onMoreRequested: {
+                    const corner = moreButton.mapToItem(root, moreButton.width, moreButton.height + Style.spacingXS);
+                    moreMenu.openAt(I18n.isRtl ? corner.x - moreButton.width : corner.x - moreMenu.width, corner.y);
+                }
+                onFinished: root.forceActiveFocus()
+            }
+
+            Item {
+                anchors.top: toolbar.bottom
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                visible: window.current !== null
+                clip: true
+
+                Rectangle {
+                    id: stage
+
+                    readonly property real reserve: Math.max((editLoader.item as EditDock)?.reserve ?? 0, (boxLoader.item as EditDock)?.reserve ?? 0)
+
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    anchors.left: parent.left
+                    anchors.leftMargin: window.compact ? 0 : sidebarPanel.taken
+                    anchors.right: parent.right
+                    visible: window.shownDocument !== null || waiting.running || loading.visible
+                    color: Style.lightSurfaces ? Style.surfaceContainerHigh : Style.surfaceContainerLowest
+
+                    PageTravel {
+                        id: travel
+
+                        view: pageView
+                    }
+
+                    PageView {
+                        id: pageView
+
+                        objectName: "pageView"
+                        bottomReserve: stage.reserve
+                        anchors.fill: parent
+                        visible: !window.gridOpen
+                        document: window.shownDocument
+                        suspended: window.suspended || window.switching || window.gridOpen
+                        onScrollYChanged: placeTimer.restart()
+                        onZoomChanged: placeTimer.restart()
+                        // let go of while it still has its document, or the bindings warn when the window closes
+                        Component.onDestruction: EditState.view = null
+                    }
+
+                    CommentCard {
+                        id: commentCard
+
+                        anchors.fill: parent
+                        anchors.bottomMargin: stage.reserve
+                        visible: !window.gridOpen
+                        document: window.shownDocument
+                        view: pageView
+                        editable: EditState.active || annotation !== null && EditState.only === annotation.id
+                        aside: EditState.only !== "" && EditState.held !== null && !EditState.nudging
+                        Component.onCompleted: EditState.card = commentCard
+                        Component.onDestruction: EditState.card = null
+                    }
+
+                    AnnotationKeys {}
+
+                    Loader {
+                        id: boxLoader
+
+                        readonly property bool wanted: EditState.only !== "" && EditState.typing !== null
+
+                        anchors.fill: parent
+                        active: false
+                        onWantedChanged: {
+                            if (wanted)
+                                active = true;
+                        }
+
+                        sourceComponent: BoxBar {
+                            view: pageView
+                            shown: boxLoader.wanted
+                            onGone: boxLoader.active = boxLoader.wanted
+                        }
+                    }
+
+                    Loader {
+                        id: editLoader
+
+                        readonly property bool wanted: (window.shownDocument?.editing ?? false) && !window.gridOpen
+
+                        anchors.fill: parent
+                        active: false
+                        onWantedChanged: {
+                            if (wanted)
+                                active = true;
+                        }
+
+                        sourceComponent: EditBar {
+                            view: pageView
+                            compact: window.compact
+                            shown: editLoader.wanted
+                            onGone: editLoader.active = editLoader.wanted
+                        }
+                    }
+
+                    Loader {
+                        id: gridLoader
+
+                        anchors.fill: parent
+                        active: window.gridOpen && window.shownDocument !== null
+
+                        sourceComponent: PageGrid {
+                            document: window.shownDocument
+                            currentPage: pageView.currentPage
+                            compact: window.compact
+                            suspended: window.suspended
+                            onPageActivated: page => {
+                                window.closeGrid();
+                                pageView.scrollToPage(page, 0);
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        anchors.fill: parent
+                        color: stage.color
+                        opacity: 0
+                        visible: opacity > 0
+
+                        DAnim on opacity {
+                            id: coverFade
+
+                            running: false
+                            from: Style.reduceMotion ? 0 : 1
+                            to: 0
+                            duration: Style.expressiveDurations.expressiveEffects
+                            easing.bezierCurve: Style.expressiveCurves.expressiveEffects
+                        }
+                    }
+
+                    Timer {
+                        id: waiting
+
+                        interval: Timing.settle
+                        running: window.current?.stage === "loading" && !window.current.unlocking
+                    }
+
+                    DLoadingIndicator {
+                        id: loading
+
+                        anchors.centerIn: parent
+                        visible: window.current?.stage === "loading" && !window.current.unlocking && !waiting.running
+                    }
+                }
+
+                PasswordPage {
+                    anchors.fill: parent
+                    visible: window.current?.stage === "password" || (window.current?.unlocking ?? false)
+                    document: window.current
+                }
+
+                FailedPage {
+                    anchors.fill: parent
+                    visible: window.current?.stage === "failed"
+                    document: window.current
+                }
+
+                Rectangle {
+                    anchors.fill: parent
+                    color: Style.withAlpha(Style.scrimColor, Style.scrimAlpha)
+                    visible: opacity > 0
+                    opacity: window.compact ? sidebarPanel.shown : 0
+
+                    TapHandler {
+                        onTapped: window.sidebarOverlaid = false
+                    }
+                    HoverHandler {
+                        blocking: true
+                        cursorShape: Qt.ArrowCursor
+                    }
+                    WheelHandler {
+                        onWheel: {}
+                    }
+                }
+
+                Rectangle {
+                    id: sidebarPanel
+
+                    readonly property bool open: window.sidebarOpen && window.shownDocument !== null
+                    property real shown: open ? 1 : 0
+                    readonly property real taken: Math.round(width * shown)
+                    readonly property real pageRadius: window.compact ? Style.cornerRadiusL : 0
+
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    anchors.left: parent.left
+                    anchors.leftMargin: taken - width
+                    width: sidebarSplitter.sidebarWidth
+                    visible: shown > 0
+                    topLeftRadius: I18n.isRtl ? pageRadius : 0
+                    bottomLeftRadius: topLeftRadius
+                    topRightRadius: I18n.isRtl ? 0 : pageRadius
+                    bottomRightRadius: topRightRadius
+                    color: toolbar.color
+
+                    Behavior on shown {
+                        enabled: !Style.reduceMotion && window.shownDocument !== null && !window.switching
+                        DAnim {
+                            duration: Style.expressiveDurations.normal
+                            easing.bezierCurve: Style.expressiveCurves.emphasizedDecel
+                        }
+                    }
+
+                    // keeps the pages below from taking clicks
+                    TapHandler {}
+
+                    Sidebar {
+                        anchors.fill: parent
+                        document: window.shownDocument
+                        currentPage: pageView.currentPage
+                        suspended: window.suspended || !sidebarPanel.open
+                        onPageActivated: (page, y) => {
+                            travel.stop();
+                            pageView.scrollToPage(page, y);
+                            window.sidebarOverlaid = false;
+                        }
+                        onAnnotationActivated: (page, id) => {
+                            window.sidebarOverlaid = false;
+                            commentCard.openFor(page, id);
+                        }
+                    }
+
+                    DSidebarSplitter {
+                        id: sidebarSplitter
+
+                        anchors.right: parent.right
+                        anchors.rightMargin: -width / 2
+                        height: parent.height
+                        visible: !window.compact && sidebarPanel.open
+                        cacheKey: "window"
+                        defaultWidth: SessionData.defaultSidebarWidth
+                        minimumWidth: SessionData.minSidebarWidth
+                        maximumWidth: SessionData.maxSidebarWidth
+                    }
+                }
+            }
+        }
+
+        Loader {
+            id: settingsLoader
+
+            // Loaded by its file, or the window would compile all of the settings at every start.
+            property real shown: window.settingsOpen ? 1 : 0
+            readonly property bool covering: window.settingsOpen && shown === 1
+
+            anchors.fill: parent
+            active: window.settingsOpen || shown > 0
+            opacity: shown
+            // one picture while it fades, or what lies below its rows would shine through them
+            layer.enabled: shown > 0 && shown < 1
+
+            transform: Translate {
+                y: Style.spacingL * (1 - settingsLoader.shown)
+            }
+
+            Behavior on shown {
+                enabled: !Style.reduceMotion
+                DAnim {
+                    duration: window.settingsOpen ? Style.mediumDuration : Style.shortDuration
+                    easing.bezierCurve: window.settingsOpen ? Style.expressiveCurves.emphasizedDecel : Style.expressiveCurves.emphasizedAccel
+                }
+            }
+        }
+
+        Connections {
+            target: window.settings
+            function onPageChanged() {
+                window.settingsPage = window.settings.page;
+            }
+            function onCloseRequested() {
+                window.closeSettings();
+            }
+            function onWindowCloseRequested() {
+                window.requestClose();
+            }
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: Style.spacingS
+            visible: dropArea.containsDrag
+            radius: Style.cornerRadiusL
+            color: Style.withAlpha(Style.primaryContainer, window.dropAlpha)
+            border.width: Style.focusRingWidth
+            border.color: Style.primary
+
+            Column {
+                anchors.centerIn: parent
+                spacing: Style.spacingM
+
+                DIcon {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    name: "file_open"
+                    size: Style.iconSizeLarge
+                    color: Style.onPrimaryContainer
+                }
+
+                StyledText {
+                    text: I18n.tr("Drop to open", "shown while files are dragged over the window")
+                    font.pixelSize: Style.fontSizeXLarge
+                    color: Style.onPrimaryContainer
+                }
+            }
+        }
+
+        Toast {
+            readonly property real center: window.shownDocument && stage.visible && !window.settingsOpen ? stage.x + stage.width / 2 : root.width / 2
+
+            x: Math.round(center - width / 2)
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: Style.buttonHeightM + Style.spacingXL * 2
+            maximumWidth: (window.shownDocument && !window.settingsOpen ? stage.width : root.width) - Style.spacingL * 2
+            message: ToastService.message
+            // the action may change the document, which the settings hide
+            actionLabel: window.settingsOpen ? "" : ToastService.actionLabel
+            // a dialog shows it above itself
+            shown: ToastService.active && !window.dialogOpen
+            onActionTriggered: ToastService.runAction()
+        }
+
+        MoreMenu {
+            id: moreMenu
+
+            parent: root
+            document: window.current
+            compact: window.compact
+            gridOpen: window.gridOpen
+            onChosen: id => window.run(id)
+        }
+
+        DMenu {
+            id: tabMenu
+
+            property PdfDocument document: null
+
+            parent: root
+
+            DMenuItem {
+                iconName: "close"
+                text: I18n.tr("Close tab", "action")
+                onClicked: {
+                    tabMenu.close();
+                    window.closeDocument(tabMenu.document);
+                }
+            }
+
+            DMenuItem {
+                visible: Documents.tabs.length > 1
+                iconName: "tab_close"
+                text: I18n.tr("Close other tabs", "action")
+                onClicked: {
+                    tabMenu.close();
+                    window.closeOthers(tabMenu.document);
+                }
+            }
+        }
+
+        PropertiesDialog {
+            id: propertiesDialog
+        }
+
+        RestrictedDialog {
+            id: restrictedDialog
+        }
+
+        SaveFlow {
+            id: saveFlow
+
+            properties: propertiesDialog
+            card: commentCard
+            onCanceled: window.stay()
+            onGridNeeded: {
+                window.closeSettings();
+                window.gridOpen = true;
+            }
+        }
+
+        SignatureDialog {
+            id: signatureDialog
+        }
+    }
+
+    FloatingWindowControls {
+        id: windowControls
+        targetWindow: window
+    }
+}
