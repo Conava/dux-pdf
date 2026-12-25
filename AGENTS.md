@@ -4,21 +4,27 @@ A PDF viewer and light editor: a Go backend and CLI in `core/`, a QML interface 
 
 The two sides talk over a unix socket, one JSON object per line. Changing one side means checking the other.
 
+## Working on this project
+
+- **Build what was asked.** No extra features, settings or interface. If a request has a problem or needs something more, say so first.
+- **Never use `sudo`.** Give root commands to the developer.
+- **Never post an issue, pull request or comment.** People write those themselves.
+
 ## Rules
 
-- **Sources never change.** An opened file is immutable. A document is a state: an ordered list of pages, each pointing to a page of a source, plus rotation, annotation changes and metadata. PDFium's copies are never changed in a lasting way.
+- **Sources never change.** An opened file is immutable. A document is a state: an ordered list of pages, each pointing to a page of a source, plus rotation, annotation changes and metadata. PDFium's copy of a file is only changed for a moment, for example to hide an annotation while drawing, and put back right away.
 - **One path for edits.** Every change is an operation that takes a state and returns a new one, so undo and redo only move between states. A new kind of change is a new operation, never a second path. QML never changes document state itself. Keep operations storable, so they can be replayed.
 - **Browse mode changes nothing,** except highlighting a selection, and editing or deleting one annotation from its card. Such a `doc.edit` names that annotation in `only`. The backend enforces it.
 - **A signature is never broken without a question,** and a failed save leaves the original as it was.
 - **Ids, not indexes.** Documents, pages and annotations have opaque ids. Page numbers are never used to address a page across an operation.
 - **Page coordinates** are points (1/72 inch) with the origin at the top left of the page as displayed, crop box and rotation applied, y down. Go stores PDF user space and converts at the border.
 - **Scale** is device pixels per point: `zoom * 96/72 * devicePixelRatio`. A page is `round(width * scale)` by `round(height * scale)` device pixels, cut into tiles of at most 1024.
-- **Revisions.** A document's `rev` grows with every change, undo included, and an edit names the one it is based on. A page's `rev` names its look and returns with undo.
+- **Revisions.** A document's `rev` goes up with every change, also with an undo. An edit says which `rev` it is based on. A page's `rev` stands for how the page looks, so after an undo it has its old value again.
 - Files are hostile input: bound sizes and time, and report an error instead of crashing.
 - `CGO_ENABLED=0` and no GPL-3 or AGPL dependencies. A new or updated dependency means running `scripts/third-party-licenses.sh --write`.
 - The default PDF app is never changed without the user asking.
 - A shared widget is fixed in dux-qml-common, not patched here.
-- **Every window is a process pair of its own.** Before a file opens, the other windows are asked once whether they have it, without a lock. The same file can still end up in several, so saving compares it with the file on disk. What else they share there is read again before each write, under `filelock.Do` in Go.
+- **Every window has its own backend and interface process.** Before a file opens, the other windows are asked once whether they have it. Two windows can still end up with the same file, so saving first checks whether the file on disk has changed. Files that all windows share, such as the settings, are read again before each write, under `filelock.Do` in Go.
 - UI strings go through `I18n.tr`. Colors, sizes and durations come from the theme tokens, and every animation is off under reduced motion.
 
 ## Tests
@@ -36,4 +42,6 @@ Never test against the live desktop: no `make run`, `make install` or `xdg-mime 
 
 ## Comments and commits
 
-Comment only what the code can't say, in a line or two, and never point to something a reader of the public repository can't open. Commit messages are Conventional Commits: `feat|fix|refactor(area): what and why`, short.
+Comment only what the code can't say, in a line or two, and never point to something a reader of the public repository can't open.
+
+Commit messages are Conventional Commits: `kind(area): what and why`, short, and clear to someone who has never seen the code and has little programming experience. A description only for something important, in a few plain sentences. A breaking change has a `!` before the colon and a `BREAKING CHANGE:` footer that explains it. Example: `fix(tests): wait until a frozen window has stopped, so checks pass on slow machines`.
