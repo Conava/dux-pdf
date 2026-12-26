@@ -1289,7 +1289,7 @@ func peakOf(do func()) uint64 {
 
 func TestASmallFileThatUnfoldsInMemoryIsNotSaved(t *testing.T) {
 	for name, data := range map[string][]byte{
-		"objects": pdftest.Unfolding(1_000_000), "streams": pdftest.UnfoldingStreams(2_000, 50_000),
+		"objects": pdftest.Unfolding(900_000), "streams": pdftest.UnfoldingStreams(2_000, 50_000),
 	} {
 		for _, op := range []string{addHighlight, rotateFirst} {
 			t.Run(name+op[:20], func(t *testing.T) {

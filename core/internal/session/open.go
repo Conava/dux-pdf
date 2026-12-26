@@ -94,7 +94,7 @@ func (st *Store) load(ctx context.Context, path, password string) (*Session, pla
 	if err != nil {
 		return nil, at, err
 	}
-	file, err := engine.OpenSource(path, password)
+	file, err := openSource(ctx, path, password)
 	if err != nil {
 		return nil, at, err
 	}

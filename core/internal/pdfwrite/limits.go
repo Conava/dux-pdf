@@ -1,7 +1,10 @@
 package pdfwrite
 
 import (
+	"bufio"
 	"bytes"
+	"cmp"
+	"compress/zlib"
 	"context"
 	"errors"
 	"fmt"
@@ -39,6 +42,14 @@ const (
 	elementSize = 16 // bytes of a string that count like one more element
 
 	heapPeriod = 20 * time.Millisecond
+
+	maxFilters = 4 // in a row, of a stream that is read here
+
+	// Cross-references are read row by row. Only Flate unpacks that way, other filters hold all of it.
+	mostFiltered   = 8 << 20
+	maxDictionary  = maxTable
+	maxCountedDict = 4 << 20 // so that counting stays small
+	longestWord    = 32
 
 	// The lines of cross-references are a few bytes wide.
 	maxColumns, maxColors = 1 << 12, 4
@@ -151,11 +162,65 @@ func heapSize() uint64 {
 // another error when they can't be followed.
 func CheckSize(ctx context.Context, data source) error {
 	data = &metered{source: data, ctx: ctx, left: fewRead + 8*data.Size()}
-	limit := objectLimit(data.Size())
-	listed := table{limit: limit, byNumber: map[int]entry{}}
-	first, err := lastTrailer(data)
+	listed := sized(objectLimit(data.Size()))
+	header, err := listed.follow(data)
 	if err != nil {
 		return err
+	}
+	if err := listed.check(data, header); err != nil {
+		return err
+	}
+	return listed.checkFilters(data, header)
+}
+
+const (
+	manyEntries = 1_000_000
+	// PDFium skips objects numbered above 4 million, so counting further tells nothing.
+	mostCounted = 8 << 20
+)
+
+// CheckEntries fails with ErrTooLarge when a file that says it has very many objects lists more than one for every 4
+// bytes: PDFium takes memory for each. A file whose cross-references can't be read is left to PDFium. It holds little
+// more than a bit for each number, however long the table is.
+func CheckEntries(ctx context.Context, data source) (err error) {
+	ctx, cancel := context.WithTimeout(ctx, parseLimit)
+	defer cancel()
+	defer func() {
+		switch {
+		case recover() != nil:
+			err = nil
+		case errors.Is(err, context.DeadlineExceeded):
+			err = fmt.Errorf("%w: not counted after %v", ErrTooLarge, parseLimit)
+		case !errors.Is(err, ErrTooLarge) && !errors.Is(err, context.Canceled):
+			err = nil
+		}
+	}()
+	data = &metered{source: data, ctx: ctx, left: fewRead + 8*data.Size()}
+	last, err := startOf(data)
+	if err != nil {
+		return err
+	}
+	first := table{dictionary: maxCountedDict}
+	if err := first.section(data, &last); err != nil {
+		return err
+	}
+	if size, err := strconv.Atoi(string(last.entries["Size"])); err != nil || size <= manyEntries {
+		return err
+	}
+	most := data.Size() / 4
+	listed := table{
+		limit: int(min(most, mostCounted)), rows: int(min(most, 2*mostCounted)),
+		counted: make([]uint64, mostCounted/64), dictionary: maxCountedDict,
+	}
+	_, err = listed.follow(data)
+	return err
+}
+
+// follow reads the table from the last part of the file back to the first, and returns where the header is.
+func (t *table) follow(data source) (int64, error) {
+	first, err := startOf(data)
+	if err != nil {
+		return 0, err
 	}
 	seen := map[int64]bool{}
 	for next := []int64{first.offset}; len(next) > 0; next = next[1:] {
@@ -164,33 +229,67 @@ func CheckSize(ctx context.Context, data source) error {
 		}
 		seen[next[0]] = true
 		if len(seen) > maxSections {
-			return fmt.Errorf("%w: more than %d parts", ErrTooLarge, maxSections)
+			return 0, fmt.Errorf("%w: more than %d parts", ErrTooLarge, maxSections)
 		}
 		section := trailer{header: first.header, offset: next[0]}
-		text, err := section.load(data, maxTable)
-		if err != nil {
-			return err
-		}
-		if section.stream {
-			err = listed.addStream(data, &section)
-		} else {
-			err = listed.addTable(text)
-		}
-		if err != nil {
-			return err
+		if err := t.section(data, &section); err != nil {
+			return 0, err
 		}
 		// A newer entry goes before an older one, and a stream before the older parts.
 		for _, key := range []string{"XRefStm", "Prev"} {
 			if value, ok := section.entries[key]; ok {
 				at, err := strconv.ParseInt(string(value), 10, 64)
 				if err != nil {
-					return fmt.Errorf("trailer entry %s: %w", key, err)
+					return 0, fmt.Errorf("trailer entry %s: %w", key, err)
 				}
 				next = append(next, at)
 			}
 		}
 	}
-	return listed.check(data, first.header)
+	return first.header, nil
+}
+
+// section adds the entries of one part and reads its dictionary. A table without limits only reads.
+func (t *table) section(data source, section *trailer) error {
+	start := section.header + section.offset
+	if start < 0 {
+		return errors.New("place before the start of the file")
+	}
+	text := &words{r: bufio.NewReader(io.NewSectionReader(data, start, data.Size()-start))}
+	text.skipSpace()
+	if word, _ := text.r.Peek(len("xref")); string(word) != "xref" {
+		if _, err := section.load(data, t.dictionary); err != nil {
+			return err
+		}
+		if !section.stream {
+			return errors.New("no cross-references where the file says")
+		}
+		if t.rows == 0 {
+			return nil
+		}
+		return t.addStream(data, section)
+	}
+	text.discard(len("xref"))
+	if err := t.addTable(text); err != nil {
+		return err
+	}
+	at := start + text.read
+	for size := int64(1 << 10); ; size *= 4 {
+		found, err := part(data, at, size)
+		if err != nil {
+			return err
+		}
+		if found = trimSpace(found); bytes.HasPrefix(found, []byte("<<")) {
+			if _, err = section.dictionary(found); err == nil {
+				return nil
+			}
+		} else {
+			err = errors.New("no trailer dictionary")
+		}
+		if size >= t.dictionary || at+size >= data.Size() {
+			return err
+		}
+	}
 }
 
 // metered limits how much of a file is read in total, since its parts may lie inside of each other.
@@ -211,68 +310,155 @@ func (m *metered) ReadAt(p []byte, at int64) (int, error) {
 	return n, err
 }
 
-// A packed object is in the stream with the number at, any other at that place in the file.
+// A packed object is in the stream with the number at, as the one at index. Any other is at that place in the file.
 type entry struct {
 	used, packed bool
-	at           int64
+	at, index    int64
 }
 
+// table keeps the first entry of each number, or with counted only counts the numbers.
 type table struct {
-	limit    int
-	read     int
-	byNumber map[int]entry
+	limit      int // of objects
+	rows, read int // of entries, with those that replace others
+	dictionary int64
+	byNumber   map[int]entry
+	counted    []uint64 // a bit for each number below mostCounted
+	count      int
+}
+
+func sized(limit int) table {
+	return table{limit: limit, rows: maxVersions * limit, dictionary: maxDictionary, byNumber: map[int]entry{}}
 }
 
 func (t *table) add(number int64, found entry) error {
 	// An entry that is replaced later has to be read as well.
-	if t.read++; t.read > maxVersions*t.limit {
-		return fmt.Errorf("%w: more than %d cross-references", ErrTooLarge, maxVersions*t.limit)
+	if t.read++; t.rows > 0 && t.read > t.rows {
+		return fmt.Errorf("%w: more than %d cross-references", ErrTooLarge, t.rows)
 	}
-	if _, ok := t.byNumber[int(number)]; ok {
+	switch {
+	case t.rows == 0:
 		return nil
+	case t.counted != nil:
+		if number < 0 || number >= mostCounted || t.counted[number/64]&(1<<(number%64)) != 0 {
+			return nil
+		}
+		t.counted[number/64] |= 1 << (number % 64)
+		t.count++
+	default:
+		if _, ok := t.byNumber[int(number)]; ok {
+			return nil
+		}
+		t.byNumber[int(number)] = found
+		t.count = len(t.byNumber)
 	}
-	if len(t.byNumber) >= t.limit {
+	if t.count > t.limit {
 		return fmt.Errorf("%w: more than %d objects", ErrTooLarge, t.limit)
 	}
-	t.byNumber[int(number)] = found
 	return nil
 }
 
-func (t *table) addTable(text []byte) error {
-	text = trimSpace(text)[len("xref"):]
-	word := func() []byte {
-		text = trimSpace(text)
-		end := bytes.IndexAny(text, spaces)
-		if end < 0 {
-			end = len(text)
-		}
-		found := text[:end]
-		text = text[end:]
-		return found
+// words reads a classic table without holding more than a word of it.
+type words struct {
+	r    *bufio.Reader
+	read int64
+	word [longestWord]byte
+}
+
+func (w *words) discard(n int) {
+	done, _ := w.r.Discard(n)
+	w.read += int64(done)
+}
+
+func (w *words) next() (byte, error) {
+	c, err := w.r.ReadByte()
+	if err == nil {
+		w.read++
 	}
-	number := func() (int64, error) { return strconv.ParseInt(string(word()), 10, 64) }
+	return c, err
+}
+
+func (w *words) back() {
+	_ = w.r.UnreadByte()
+	w.read--
+}
+
+// Comments go as well.
+func (w *words) skipSpace() {
+	comment := false
 	for {
-		text = trimSpace(text)
-		if len(text) == 0 || bytes.HasPrefix(text, []byte("trailer")) {
+		c, err := w.next()
+		switch {
+		case err != nil:
+			return
+		case c == '\r' || c == '\n':
+			comment = false
+		case comment || strings.IndexByte(spaces, c) >= 0:
+		case c == '%':
+			comment = true
+		default:
+			w.back()
+			return
+		}
+	}
+}
+
+// take returns the next word, which is valid until the one after it.
+func (w *words) take() ([]byte, error) {
+	w.skipSpace()
+	for size := 0; ; size++ {
+		c, err := w.next()
+		switch {
+		case errors.Is(err, io.EOF):
+			return w.word[:size], nil
+		case err != nil:
+			return nil, err
+		case strings.IndexByte(spaces, c) >= 0:
+			w.back()
+			return w.word[:size], nil
+		case size == len(w.word):
+			return nil, errors.New("cross-reference table with a word that is too long")
+		}
+		w.word[size] = c
+	}
+}
+
+func (w *words) number() (int64, error) {
+	word, err := w.take()
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseInt(string(word), 10, 64)
+}
+
+// addTable reads up to the dictionary behind the table.
+func (t *table) addTable(text *words) error {
+	for {
+		text.skipSpace()
+		if word, _ := text.r.Peek(len("trailer")); string(word) == "trailer" {
+			text.discard(len(word))
 			return nil
 		}
-		first, err := number()
+		first, err := text.number()
 		if err != nil {
 			return err
 		}
-		count, err := number()
+		count, err := text.number()
 		if err != nil {
 			return err
 		}
 		for i := range count {
-			at, err := number()
+			at, err := text.number()
 			if err != nil {
 				return err
 			}
-			if _, err := number(); err != nil {
+			if _, err := text.number(); err != nil {
 				return err
 			}
-			if err := t.add(first+i, entry{used: string(word()) == "n", at: at}); err != nil {
+			kind, err := text.take()
+			if err != nil {
+				return err
+			}
+			if err := t.add(first+i, entry{used: string(kind) == "n", at: at}); err != nil {
 				return err
 			}
 		}
@@ -311,24 +497,27 @@ func (t *table) addStream(data source, section *trailer) error {
 	count := 0
 	for i := 1; i < len(index); i += 2 {
 		// One more than allowed is enough to notice.
-		count = min(count+min(max(index[i], 0), maxVersions*t.limit), maxVersions*t.limit-t.read+1)
+		count = min(count+min(max(index[i], 0), t.rows+1), t.rows-t.read+1)
 	}
-	rows, err := section.content(data, row, count)
+	unpacked, err := section.unpacking(data, row, count)
 	if err != nil {
 		return err
 	}
+	lines, buffer := bufio.NewReader(unpacked), make([]byte, row)
 	for ; len(index) > 1; index = index[2:] {
 		for i := range index[1] {
-			if len(rows) < row {
+			if _, err := io.ReadFull(lines, buffer); errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 				return nil
+			} else if err != nil {
+				return err
 			}
-			kind, at := int64(1), int64(0)
+			kind := int64(1)
 			if widths[0] > 0 {
-				kind = bigEndian(rows[:widths[0]])
+				kind = bigEndian(buffer[:widths[0]])
 			}
-			at = bigEndian(rows[widths[0] : widths[0]+widths[1]])
-			rows = rows[row:]
-			if err := t.add(int64(index[0])+int64(i), entry{used: kind == 1 || kind == 2, packed: kind == 2, at: at}); err != nil {
+			at := bigEndian(buffer[widths[0] : widths[0]+widths[1]])
+			found := entry{used: kind == 1 || kind == 2, packed: kind == 2, at: at, index: bigEndian(buffer[widths[0]+widths[1]:])}
+			if err := t.add(int64(index[0])+int64(i), found); err != nil {
 				return err
 			}
 		}
@@ -415,48 +604,197 @@ func (t *trailer) streamStart(data io.ReaderAt) (int64, error) {
 	return at, nil
 }
 
-// It returns fewer than count rows when the stream ends before.
-func (t *trailer) content(data source, row, count int) ([]byte, error) {
-	length, err := strconv.ParseInt(string(t.entries["Length"]), 10, 64)
-	if err != nil {
-		return nil, err
-	}
+// packing is where the data of a stream is, and how to unpack it.
+type packing struct {
+	at, length int64
+	names      []string
+	parms      map[string]int
+}
+
+func (t *trailer) packing(data source) (packing, error) {
+	var found packing
 	at, err := t.streamStart(data)
 	if err != nil {
-		return nil, err
+		return found, err
 	}
-	length, wanted := max(length, 0), int64(row)*int64(count)
-	name := bytes.Trim(t.entries["Filter"], "[]"+spaces)
-	if len(name) == 0 {
-		return part(data, at, min(length, wanted))
+	length, err := strconv.ParseInt(string(t.entries["Length"]), 10, 64)
+	// A length that is another object isn't followed. The data says itself where it ends.
+	if err != nil && reference.Match(t.entries["Length"]) {
+		length, err = data.Size()-at, nil
 	}
-	parms := map[string]int{}
-	if list := bytes.Trim(t.entries["DecodeParms"], "[]"+spaces); bytes.HasPrefix(list, []byte("<<")) {
+	if err != nil {
+		return found, err
+	}
+	found = packing{at: at, length: max(length, 0), names: filterList(t.entries["Filter"]), parms: map[string]int{}}
+	if list := bytes.Trim(t.entries["DecodeParms"], "[]"+spaces); bytes.HasPrefix(list, []byte("<<")) && len(found.names) == 1 {
 		var d trailer
 		if _, err := d.dictionary(list); err != nil {
-			return nil, err
+			return found, err
 		}
 		for key, value := range d.entries {
-			if parms[key], err = strconv.Atoi(string(value)); err != nil {
-				return nil, err
+			if found.parms[key], err = strconv.Atoi(string(value)); err != nil {
+				return found, err
 			}
 		}
 	}
 	// The filter takes memory for a whole line, however short its data is.
-	if parms["Columns"] > maxColumns || parms["Colors"] > maxColors {
-		return nil, errors.New("cross-reference stream with lines that are too wide")
+	if found.parms["Columns"] > maxColumns || found.parms["Colors"] > maxColors {
+		return found, errors.New("cross-reference stream with lines that are too wide")
 	}
-	f, err := filter.NewFilter(string(name[1:]), parms, max(wanted, fewDecoded))
+	return found, nil
+}
+
+// It returns fewer than count rows when the stream ends before.
+func (t *trailer) content(data source, row, count int) ([]byte, error) {
+	s, err := t.packing(data)
 	if err != nil {
 		return nil, err
 	}
-	unpacked, err := f.DecodeLength(io.NewSectionReader(data, at, length), wanted)
-	// At the end of the data it returns both.
-	if unpacked == nil || err != nil && !errors.Is(err, io.EOF) {
+	return s.all(data, int64(row)*int64(count))
+}
+
+// all returns the first wanted bytes.
+func (s packing) all(data source, wanted int64) ([]byte, error) {
+	if len(s.names) == 0 {
+		return part(data, s.at, min(s.length, wanted))
+	}
+	var next io.Reader = io.NewSectionReader(data, s.at, s.length)
+	for _, name := range s.names {
+		f, err := filter.NewFilter(name, s.parms, max(wanted, fewDecoded))
+		if err != nil {
+			return nil, err
+		}
+		unpacked, err := f.DecodeLength(next, wanted)
+		// At the end of the data it returns both.
+		if unpacked == nil || err != nil && !errors.Is(err, io.EOF) {
+			return nil, err
+		}
+		next = unpacked
+	}
+	return io.ReadAll(next)
+}
+
+// unpacking reads the first count rows of a stream, without holding them where it can.
+func (t *trailer) unpacking(data source, row, count int) (io.Reader, error) {
+	s, err := t.packing(data)
+	if err != nil {
 		return nil, err
 	}
-	return io.ReadAll(unpacked)
+	wanted := int64(row) * int64(count)
+	predictor := s.parms["Predictor"]
+	switch {
+	case len(s.names) == 0:
+		return io.NewSectionReader(data, s.at, min(s.length, wanted)), nil
+	case len(s.names) == 1 && s.names[0] == filter.Flate && (predictor <= filter.PredictorNo ||
+		predictor >= filter.PredictorNone && predictor <= filter.PredictorOptimum):
+		unzipped, err := zlib.NewReader(io.NewSectionReader(data, s.at, s.length))
+		if err != nil {
+			return nil, err
+		}
+		if predictor <= filter.PredictorNo {
+			return io.LimitReader(unzipped, wanted), nil
+		}
+		lines, err := newPNGLines(unzipped, s.parms)
+		if err != nil {
+			return nil, err
+		}
+		return io.LimitReader(lines, wanted), nil
+	}
+	s.length = min(s.length, 2*mostFiltered)
+	rows, err := s.all(data, min(wanted, mostFiltered+1))
+	if err == nil && len(rows) > mostFiltered {
+		err = fmt.Errorf("%w: its cross-references are too long", ErrTooLarge)
+	}
+	return bytes.NewReader(rows), err
 }
+
+// pngLines undoes the PNG predictors line by line, which pdfcpu only does for a whole stream.
+type pngLines struct {
+	data                    io.Reader
+	line, previous, pending []byte // line and previous start with the byte that names the filter
+	pixel                   int
+}
+
+func newPNGLines(data io.Reader, parms map[string]int) (*pngLines, error) {
+	value := func(name string, otherwise int) int {
+		if found, ok := parms[name]; ok {
+			return found
+		}
+		return otherwise
+	}
+	colors, bits, columns := value("Colors", 1), value("BitsPerComponent", 8), value("Columns", 1)
+	if colors < 1 || columns < 1 || bits != 1 && bits != 2 && bits != 4 && bits != 8 && bits != 16 {
+		return nil, errors.New("cross-reference stream with a wrong predictor")
+	}
+	size := (colors*bits*columns+7)/8 + 1
+	return &pngLines{data: data, line: make([]byte, size), previous: make([]byte, size), pixel: (colors*bits + 7) / 8}, nil
+}
+
+func (p *pngLines) Read(to []byte) (int, error) {
+	if len(p.pending) == 0 {
+		if _, err := io.ReadFull(p.data, p.line); err != nil {
+			return 0, err
+		}
+		line, above := p.line[1:], p.previous[1:]
+		for i := range line {
+			var left, corner byte
+			if i >= p.pixel {
+				left, corner = line[i-p.pixel], above[i-p.pixel]
+			}
+			switch p.line[0] {
+			case filter.PNGNone:
+			case filter.PNGSub:
+				line[i] += left
+			case filter.PNGUp:
+				line[i] += above[i]
+			case filter.PNGAverage:
+				line[i] += byte((int(left) + int(above[i])) / 2)
+			case filter.PNGPaeth:
+				line[i] += paeth(left, above[i], corner)
+			default:
+				return 0, fmt.Errorf("unknown PNG filter %d", p.line[0])
+			}
+		}
+		p.pending = line
+		p.line, p.previous = p.previous, p.line
+	}
+	n := copy(to, p.pending)
+	p.pending = p.pending[n:]
+	return n, nil
+}
+
+// paeth picks the neighbor that is closest to left + above - corner.
+func paeth(left, above, corner byte) byte {
+	distance := func(a, b int) int { return max(a-b, b-a) }
+	estimate := int(left) + int(above) - int(corner)
+	a, b, c := distance(estimate, int(left)), distance(estimate, int(above)), distance(estimate, int(corner))
+	switch {
+	case a <= b && a <= c:
+		return left
+	case b <= c:
+		return above
+	}
+	return corner
+}
+
+// filterList splits the value of a Filter entry into its names.
+func filterList(value []byte) []string {
+	var names []string
+	for _, word := range bytes.Split(value, []byte("/")) {
+		name := string(bytes.Trim(word, "[]"+spaces))
+		if decoded, err := types.DecodeName(name); err == nil {
+			name = decoded
+		}
+		if name != "" {
+			names = append(names, cmp.Or(filterAliases[name], name))
+		}
+	}
+	// More than a few in a row is nothing a real file does.
+	return names[:min(len(names), maxFilters)]
+}
+
+// pdfcpu accepts these as well.
+var filterAliases = map[string]string{"Fl": filter.Flate, "AHx": filter.ASCIIHex, "A85": filter.ASCII85}
 
 // Packed objects unfold only here, so this is where their size counts.
 func (f *file) Dereference(o types.Object) (types.Object, error) {

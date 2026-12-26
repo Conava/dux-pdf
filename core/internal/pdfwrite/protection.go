@@ -219,6 +219,15 @@ const (
 )
 
 func lastTrailer(data source) (trailer, error) {
+	t, err := startOf(data)
+	if err == nil {
+		_, err = t.load(data, maxTable)
+	}
+	return t, err
+}
+
+// startOf finds the header, and where the newest cross-references are.
+func startOf(data source) (trailer, error) {
 	var t trailer
 	head, err := part(data, 0, headerSearch)
 	if err != nil {
@@ -240,8 +249,7 @@ func lastTrailer(data source) (trailer, error) {
 	if t.offset, err = strconv.ParseInt(string(fields[0]), 10, 64); err != nil || t.offset < 0 {
 		return t, errors.New("startxref has no usable offset")
 	}
-	_, err = t.load(data, maxTable)
-	return t, err
+	return t, nil
 }
 
 // load returns the text from the offset to the end of the dictionary or further, but no more than limit.

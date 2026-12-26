@@ -5,12 +5,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"io"
 	"runtime/debug"
 
 	"github.com/Conava/dux-pdf/core/internal/doc"
 	"github.com/Conava/dux-pdf/core/internal/engine"
 	"github.com/Conava/dux-pdf/core/internal/pathname"
+	"github.com/Conava/dux-pdf/core/internal/pdfwrite"
 )
 
 type Inspection struct {
@@ -28,7 +30,7 @@ func (st *Store) Inspect(ctx context.Context, path, password string) (Inspection
 	if img != nil {
 		return Inspection{Kind: "image", Pages: len(img.frames)}, nil
 	}
-	file, err := engine.OpenSource(path, password)
+	file, err := openSource(ctx, path, password)
 	if err != nil {
 		return Inspection{}, err
 	}
@@ -49,6 +51,22 @@ func (st *Store) Inspect(ctx context.Context, path, password string) (Inspection
 	found := <-read
 	found.Protected = found.Protected && password != "" && st.needsPassword(ctx, file)
 	return found, nil
+}
+
+// openSource refuses a file that PDFium would take too much memory for, before PDFium gets it.
+func openSource(ctx context.Context, path, password string) (*engine.Source, error) {
+	file, err := engine.OpenSource(path, password)
+	if err != nil {
+		return nil, err
+	}
+	if err := pdfwrite.CheckEntries(ctx, file.Reader()); err != nil {
+		file.Close()
+		if errors.Is(err, pdfwrite.ErrTooLarge) {
+			err = tooLarge(err)
+		}
+		return nil, err
+	}
+	return file, nil
 }
 
 // The password may only be for the restrictions of the file.
@@ -171,7 +189,7 @@ func (st *Store) openInsertion(ctx context.Context, from doc.InsertFrom) (*engin
 		file, err := engine.NewSource(made, made.size, "")
 		return file, origin, err
 	}
-	file, err := engine.OpenSource(from.Path, from.Password)
+	file, err := openSource(ctx, from.Path, from.Password)
 	if err != nil {
 		return nil, origin, err
 	}

@@ -157,3 +157,66 @@ func LongList(annots int) []byte {
 	c.entry(2, 4, 0)
 	return c.finish()
 }
+
+// List says how the shared filter list of SharedFilters is written.
+type List int
+
+const (
+	Plain   List = iota
+	Packed       // in a stream of objects
+	Escaped      // plain, with an escape in the name of the key and a comment behind it
+)
+
+// SharedFilters is a file in which many streams use one list of this many filters.
+func SharedFilters(streams, filters int, list List) []byte {
+	c := newCompressed()
+	content := "[" + strings.Repeat("/FlateDecode ", filters) + "]"
+	number, key := c.count, "/Filter"
+	switch list {
+	case Packed:
+		number++
+		holder := c.count
+		c.objects(number, []string{content})
+		c.entry(2, holder, 0)
+	case Escaped:
+		c.object(content)
+		key = "/F#69lter%a comment\n"
+	default:
+		c.object(content)
+	}
+	for range streams {
+		c.object(fmt.Sprintf("<<%s %d 0 R/Length 0>>\nstream\n\nendstream", key, number))
+	}
+	return c.finish()
+}
+
+// FreeEntries is a tiny file whose table lists this many free objects.
+func FreeEntries(count int) []byte {
+	c := newCompressed()
+	for range count {
+		c.entry(0, 0, 0)
+	}
+	return c.finish()
+}
+
+// WideRows is a file of pad bytes whose stream of cross-references unfolds into rows of 24 bytes for the numbers below
+// listed, all of them zero, repeats times.
+func WideRows(pad, listed, repeats int) []byte {
+	var f, packed bytes.Buffer
+	f.WriteString("%PDF-1.7\n1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n2 0 obj\n<</Type/Pages/Count 0/Kids[]>>\nendobj\n")
+	for f.Len() < pad {
+		f.WriteString("%" + strings.Repeat("x", 1<<20) + "\n")
+	}
+	start := f.Len()
+	w := zlib.NewWriter(&packed)
+	block := make([]byte, 1<<20)
+	for left := 24 * listed * repeats; left > 0; left -= len(block) {
+		_, _ = w.Write(block[:min(left, len(block))])
+	}
+	_ = w.Close()
+	fmt.Fprintf(&f, "3 0 obj\n<</Type/XRef/W[8 8 8]/Index[%s]/Size %d/Root 1 0 R/Length %d/Filter/FlateDecode>>\nstream\n",
+		strings.Repeat(fmt.Sprintf("0 %d ", listed), repeats), listed, packed.Len())
+	f.Write(packed.Bytes())
+	fmt.Fprintf(&f, "\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n", start)
+	return f.Bytes()
+}
