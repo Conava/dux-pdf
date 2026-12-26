@@ -492,7 +492,8 @@ func (s *Session) Document() map[string]any {
 	return answer
 }
 
-// Scan sends the annotations of all pages as "annots" events. It ends the scan before it.
+// Scan sends the annotations of all pages as "annots" events, and ends the document's scan before it. Requests may
+// overtake each other, so one with a lower number than the running scan came late and does nothing.
 func (s *Session) Scan(scanID any) error {
 	// No event of the old scan may follow the answer to this request.
 	s.changing.Lock()
@@ -501,6 +502,9 @@ func (s *Session) Scan(scanID any) error {
 	defer s.mu.Unlock()
 	if s.closed {
 		return noDocument(s.ID)
+	}
+	if older(scanID, s.scanID) {
+		return nil
 	}
 	if s.stopScan != nil {
 		s.stopScan()
@@ -515,6 +519,12 @@ func (s *Session) Scan(scanID any) error {
 	return nil
 }
 
+func older(id, than any) bool {
+	a, isNumber := id.(float64)
+	b, alsoNumber := than.(float64)
+	return isNumber && alsoNumber && a < b
+}
+
 // No event of the scan follows once StopScan has returned. Another scan goes on: requests can overtake each other.
 func (s *Session) StopScan(scanID any) {
 	s.changing.Lock()
@@ -524,6 +534,7 @@ func (s *Session) StopScan(scanID any) {
 	// The ids may be lists or objects, which == can't compare.
 	if s.stopScan != nil && reflect.DeepEqual(s.scanID, scanID) {
 		s.stopScan()
+		s.scanID = nil
 	}
 }
 
@@ -606,6 +617,7 @@ func (s *Session) sendScanned(ctx context.Context, scanID any, read map[string]*
 	event := map[string]any{"docId": s.ID, "scanId": scanID, "items": items, "done": failed != nil}
 	if failed != nil {
 		event["failed"] = *failed
+		s.scanID = nil
 	}
 	s.store.Publish("annots", event)
 }

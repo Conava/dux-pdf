@@ -15,12 +15,16 @@ Item {
     property bool active: false
 
     readonly property string docId: document?.docId ?? ""
-    readonly property var order: (document?.pages ?? []).map(page => page[0])
+    // The pages are a new list after every edit. As text it only changes with their order, and the rows with it.
+    readonly property string orderText: (document?.pages ?? []).map(page => page[0]).join("\n")
+    readonly property var order: orderText === "" ? [] : orderText.split("\n")
     // above this many changed pages one scan is cheaper than asking for each
     readonly property int rescanAbove: 20
     readonly property real badgeTint: 0.45
 
     property var byPage: ({})
+    // what was found since byPage was set, which rebuilds every row
+    property var fresh: ({})
     // null before the first scan
     property var known: null
     property var changed: ({})
@@ -48,7 +52,7 @@ Item {
     signal annotationActivated(string page, string id)
 
     function reset(): void {
-        byPage = ({});
+        clear();
         known = null;
         changed = ({});
         asked = ({});
@@ -59,6 +63,24 @@ Item {
         unread = 0;
         // answers and events still on their way don't count
         scanId++;
+    }
+
+    function clear(): void {
+        gathering.stop();
+        fresh = ({});
+        byPage = ({});
+    }
+
+    function take(pages: var): void {
+        Object.assign(fresh, pages);
+        if (!gathering.running)
+            show();
+    }
+
+    function show(): void {
+        byPage = Object.assign({}, byPage, fresh);
+        fresh = ({});
+        gathering.restart();
     }
 
     function update(): void {
@@ -102,7 +124,7 @@ Item {
         done = false;
         failed = false;
         unread = 0;
-        byPage = ({});
+        clear();
         document.request("annots.scan", {
             "scanId": id
         }, answer => {
@@ -121,11 +143,10 @@ Item {
         document.request("page.info", {
             "page": page
         }, answer => {
-            if (answer.ok && id === root.scanId && root.asked[page] === number) {
-                const next = Object.assign({}, root.byPage);
-                next[page] = answer.annots;
-                root.byPage = next;
-            }
+            if (answer.ok && id === root.scanId && root.asked[page] === number)
+                root.take({
+                    [page]: answer.annots
+                });
         });
     }
 
@@ -135,11 +156,14 @@ Item {
         const batch = {};
         for (const annot of event.items)
             (batch[annot.page] = batch[annot.page] ?? []).push(annot);
-        byPage = Object.assign({}, byPage, batch);
         done = event.done;
         if (done) {
+            Object.assign(fresh, batch);
+            show();
             unread = event.failed ?? 0;
             scanned = null;
+        } else {
+            take(batch);
         }
     }
 
@@ -189,6 +213,16 @@ Item {
         update();
     }
     Component.onCompleted: update()
+
+    Timer {
+        id: gathering
+
+        interval: Timing.settle
+        onTriggered: {
+            if (Object.keys(root.fresh).length > 0)
+                root.show();
+        }
+    }
 
     Connections {
         target: root.document
@@ -246,7 +280,7 @@ Item {
             readonly property var annot: entry?.annot ?? null
 
             width: ListView.view?.width ?? 0
-            height: content.item?.implicitHeight ?? 0
+            height: (content.item as Item)?.implicitHeight ?? 0
 
             Loader {
                 id: content
@@ -373,14 +407,14 @@ Item {
             }
 
             RowFocus {
-                readonly property DListItem card: content.item as DListItem
+                readonly property DListItem shape: content.item as DListItem
 
-                radius: card?.radius ?? 0
-                topLeftRadius: card?.topLeftRadius ?? 0
-                topRightRadius: card?.topRightRadius ?? 0
-                bottomLeftRadius: card?.bottomLeftRadius ?? 0
-                bottomRightRadius: card?.bottomRightRadius ?? 0
-                visible: card !== null && row.ListView.isCurrentItem && list.activeFocus
+                radius: shape?.radius ?? 0
+                topLeftRadius: shape?.topLeftRadius ?? 0
+                topRightRadius: shape?.topRightRadius ?? 0
+                bottomLeftRadius: shape?.bottomLeftRadius ?? 0
+                bottomRightRadius: shape?.bottomRightRadius ?? 0
+                visible: shape !== null && row.ListView.isCurrentItem && list.activeFocus
             }
         }
     }

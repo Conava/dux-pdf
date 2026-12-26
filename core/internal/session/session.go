@@ -96,9 +96,9 @@ type Session struct {
 	lastSource int
 	position   *desktop.Position
 	stopScan   context.CancelFunc
-	scanID     any // of the scan that stopScan ends, as the client sent it
 
-	kept kept // guarded by changing
+	scanID any  // of the running scan as the client sent it, nil when there is none; guarded by changing
+	kept   kept // guarded by changing
 
 	// damaged has the folders with the copies of files that failed saves damaged, by path. Guarded by mu.
 	damaged map[string][]string

@@ -849,6 +849,44 @@ ShellRoot {
                     eq("a finished one stays", [sent("annots.stop").length, sent("annots.scan").length], [2, 3]);
                     SessionData.sidebarView = "thumbs";
                 }],
+            "a long list of annotations isn't put together anew for each part of it": [() => {
+                    SessionData.sidebarView = "annots";
+                    Documents.open(["/a.pdf"]);
+                    reply("doc.open", sized(1, {
+                        "pages": Array.from({
+                            "length": 100
+                        }, (_, i) => [`p${i + 1}`, 600, 800, 1])
+                    }));
+                }, () => sent("annots.scan").length > 0, () => {
+                    const list = sidebarList();
+                    let made = 0;
+                    list.rowsChanged.connect(() => made++);
+                    partsMade = () => made;
+                    foundOn(1, "first", false);
+                    eq("the start is shown at once", listedNotes(), ["first"]);
+                    for (let page = 2; page <= 100; page++)
+                        foundOn(page, `on ${page}`, false);
+                }, () => listedNotes().length === 100, () => {
+                    eq("few steps", partsMade() <= 3 ? "few" : partsMade(), "few");
+                    // what is known of a page by its own answer is newer than a part of the scan before it
+                    foundOn(1, "old", false);
+                    Backend.handlers.doc(sized(2, {
+                        "pages": Documents.current.pages,
+                        "annotPages": ["p1"]
+                    }));
+                    for (const call of Backend.calls.filter(call => call.method === "page.info" && call.params.page === "p1" && !call.answered)) {
+                        call.answered = true;
+                        call.callback({
+                            "ok": true,
+                            "links": [],
+                            "annots": [noteOn(1, "new")]
+                        });
+                    }
+                }, () => listedNotes()[0] === "new", () => {
+                    foundOn(100, "last", true);
+                    eq("the end is shown at once", [listedNotes().length, listedNotes()[0], listedNotes()[99], sidebarList().done], [100, "new", "last", true]);
+                    SessionData.sidebarView = "thumbs";
+                }],
             "a press in the middle of a tiny text box reaches it": [() => {
                     open("/a.pdf");
                     Documents.current.setMode("edit");
@@ -1275,6 +1313,7 @@ ShellRoot {
         })
     property var steps: []
     property int tries: 0
+    property var partsMade: () => 0
 
     LazyLoader {
         id: windowLoader
@@ -1383,6 +1422,31 @@ ShellRoot {
         reply("doc.open", sized(1, {
             "path": path
         }));
+    }
+
+    function sidebarList(): Item {
+        return find(item => item instanceof AnnotationList);
+    }
+
+    function listedNotes(): var {
+        return sidebarList().rows.filter(row => row.annot).map(row => row.annot.text);
+    }
+
+    function noteOn(page: int, text: string): var {
+        return Object.assign({}, note, {
+            "id": `n${page}`,
+            "page": `p${page}`,
+            "text": text
+        });
+    }
+
+    function foundOn(page: int, text: string, last: bool): void {
+        Backend.handlers.annots({
+            "docId": "d1",
+            "scanId": sent("annots.scan")[0].scanId,
+            "items": [noteOn(page, text)],
+            "done": last
+        });
     }
 
     function answerPages(): void {

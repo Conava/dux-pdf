@@ -402,6 +402,36 @@ func TestNothingIsSentOrChangedAfterClosing(t *testing.T) {
 	assert.Equal(t, CodeNoDocument, code(st.Close(s.ID, true)))
 }
 
+func TestAnOlderScanThatArrivesLateDoesNotEndTheNewerOne(t *testing.T) {
+	st, sent := testStore(t)
+	s := openData(t, st, pdftest.Text(500))
+	finished := func() []any {
+		var ids []any
+		for _, event := range sent.all() {
+			if event["done"] == true {
+				ids = append(ids, event["scanId"])
+			}
+		}
+		return ids
+	}
+
+	require.NoError(t, s.Scan(2.0))
+	require.NoError(t, s.Scan(1.0))
+	st.running.Wait()
+	assert.Equal(t, []any{2.0}, finished())
+
+	// With nothing running a lower number is a new scan, as from a list made anew.
+	require.NoError(t, s.Scan(1.0))
+	st.running.Wait()
+	assert.Equal(t, []any{2.0, 1.0}, finished())
+
+	require.NoError(t, s.Scan(3.0))
+	s.StopScan(3.0)
+	require.NoError(t, s.Scan(2.0))
+	st.running.Wait()
+	assert.Equal(t, []any{2.0, 1.0, 2.0}, finished())
+}
+
 func TestAFileOpensAnewWhileItsOldDocumentCloses(t *testing.T) {
 	st, _ := testStore(t)
 	old := openData(t, st, pdftest.Text(1))
