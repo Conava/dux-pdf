@@ -61,12 +61,12 @@ func TestUIRequestsWaitForTheWindowAndArriveInOrder(t *testing.T) {
 		return string(event.Data)
 	}
 
-	assert.JSONEq(t, `{"action":"open","paths":["/a.pdf","/b.pdf"],"new":false}`, next())
-	assert.JSONEq(t, `{"action":"open","paths":[],"new":true}`, next())
-	assert.JSONEq(t, `{"action":"show"}`, next())
+	assert.JSONEq(t, `{"action":"open","paths":["/a.pdf","/b.pdf"],"new":false,"n":1}`, next())
+	assert.JSONEq(t, `{"action":"open","paths":[],"new":true,"n":2}`, next())
+	assert.JSONEq(t, `{"action":"show","n":3}`, next())
 
 	call(t, b, "ui.show", nil)
-	assert.JSONEq(t, `{"action":"show"}`, next(), "nothing is delivered twice")
+	assert.JSONEq(t, `{"action":"show","n":4}`, next(), "nothing is delivered twice")
 }
 
 func TestDesktopRequestErrorsCarryTheContractCodes(t *testing.T) {
@@ -173,7 +173,7 @@ func TestAWindowStartsWithTheFilesItWasStartedFor(t *testing.T) {
 
 	select {
 	case event := <-events(t, b, "ui"):
-		assert.Equal(t, map[string]any{"action": "open", "paths": []any{"/a.pdf"}, "new": false}, event)
+		assert.Equal(t, map[string]any{"action": "open", "paths": []any{"/a.pdf"}, "new": false, "n": float64(1)}, event)
 	case <-time.After(5 * time.Second):
 		t.Fatal("no request")
 	}
@@ -262,12 +262,12 @@ func TestFilesWithLookAlikeNamesAreToldApart(t *testing.T) {
 	t.Setenv(OpenEnv, `{"paths":["file:///d/a%20b.pdf"]}`)
 	b := startBackend(t)
 	shown := events(t, b, "ui")
-	opening := func(paths ...any) map[string]any {
-		return map[string]any{"action": "open", "paths": paths, "new": false}
+	opening := func(n float64, paths ...any) map[string]any {
+		return map[string]any{"action": "open", "paths": paths, "new": false, "n": n}
 	}
-	assert.Equal(t, opening("/d/a b.pdf"), next(t, shown))
+	assert.Equal(t, opening(1, "/d/a b.pdf"), next(t, shown))
 	ok(t, b, "ui.open", map[string]any{"paths": []string{"file:///d/a%20b.pdf", "file:///d/caf%E9.pdf", "/d/caf%E9.pdf"}})
-	assert.Equal(t, opening("/d/a b.pdf", "file:///d/caf%E9.pdf", "/d/caf%E9.pdf"), next(t, shown))
+	assert.Equal(t, opening(2, "/d/a b.pdf", "file:///d/caf%E9.pdf", "/d/caf%E9.pdf"), next(t, shown))
 
 	dir, files := lookAlikes(t)
 	for _, f := range files {
@@ -283,7 +283,7 @@ func TestFilesWithLookAlikeNamesAreToldApart(t *testing.T) {
 	asked := []string{files[0].text, files[1].text, "file://localhost" + dir + "/caf%25E9.pdf", "file://" + dir + "/caf%E8.pdf"}
 	revealed := []any{asked[0], asked[2]}
 	assert.Equal(t, revealed, ok(t, b, "ui.reveal", map[string]any{"paths": asked})["revealed"], "spelled as they were asked for")
-	assert.Equal(t, opening(files[0].text, files[2].text), next(t, shown))
+	assert.Equal(t, opening(3, files[0].text, files[2].text), next(t, shown))
 	require.NoError(t, os.Symlink(b.SocketPath(), filepath.Join(filepath.Dir(b.SocketPath()), "dpdf-1.sock")))
 	others := ok(t, b, "ui.reveal", map[string]any{"paths": asked, "others": true})
 	assert.Equal(t, revealed, others["revealed"], "by what looks like another window")
@@ -342,7 +342,7 @@ func TestAnAddressThatNamesNoFileIsRefusedAndNothingChanges(t *testing.T) {
 
 	assert.Equal(t, before, contents(t, dir))
 	ok(t, b, "ui.show", nil)
-	assert.Equal(t, map[string]any{"action": "show"}, next(t, shown), "the window was asked for nothing before")
+	assert.Equal(t, map[string]any{"action": "show", "n": float64(1)}, next(t, shown), "the window was asked for nothing before")
 	assert.Equal(t, good, ok(t, b, "doc.save", map[string]any{"docId": d["docId"]})["path"])
 }
 
@@ -406,5 +406,73 @@ func TestDialogsTakeAndGiveFilesWithUnreadableNames(t *testing.T) {
 	for text, folder := range map[string]string{"file:///b%FF": "/b\xff", "/b%FF": "/b%FF"} {
 		assert.Equal(t, "file:///b%FF/caf%E9.pdf", ok(t, b, "dialog.save", map[string]any{"folder": text})["path"])
 		assert.Equal(t, append([]byte(folder), 0), <-c.folders)
+	}
+}
+
+// uiEvents is a window: it subscribes and returns the ui events as they come.
+func uiEvents(t *testing.T, b *Backend) func() map[string]any {
+	t.Helper()
+	ch := events(t, b, "ui")
+	return func() map[string]any {
+		t.Helper()
+		select {
+		case event := <-ch:
+			return event
+		case <-time.After(5 * time.Second):
+			t.Fatal("no ui event")
+			return nil
+		}
+	}
+}
+
+func TestAQuitIsRefusedWhenTheWindowHasNotSeenTheLastRequest(t *testing.T) {
+	b := startBackend(t)
+	ended := make(chan struct{}, 1)
+	desktopOf(t, b).terminate = func() { ended <- struct{}{} }
+	next := uiEvents(t, b)
+	call(t, b, "ui.show", nil)
+	first := next()["n"].(float64)
+
+	waiting := make(chan map[string]any, 1)
+	go func() { waiting <- call(t, b, "ui.quit", nil) }()
+	assert.Equal(t, "quit", next()["action"])
+	call(t, b, "ui.open", map[string]any{"paths": []string{"/a.pdf"}})
+
+	refused := call(t, b, "ui.quit", map[string]any{"confirmed": true, "seen": first})
+	assert.Equal(t, "OPENED", refused["code"])
+	opened := next()
+	assert.Equal(t, "open", opened["action"])
+	assert.Equal(t, opened["n"], refused["n"])
+	assert.Greater(t, opened["n"].(float64), first)
+	select {
+	case answer := <-waiting:
+		assert.Equal(t, "CANCELED", answer["code"], "whoever waits for the quit hears that it won't come")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the quit that waits got no answer")
+	}
+	assert.Empty(t, ended)
+	require.FileExists(t, b.SocketPath())
+
+	assert.Equal(t, true, call(t, b, "ui.quit", map[string]any{"confirmed": true, "seen": opened["n"]})["ok"])
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		t.Fatal("not terminated")
+	}
+}
+
+func TestAWindowThatAgreedToQuitTakesNothingMore(t *testing.T) {
+	b := startBackend(t)
+	desktopOf(t, b).terminate = func() {}
+	// connected before the quit, as a launch that found the socket just in time
+	client, err := ipc.Dial(b.SocketPath())
+	require.NoError(t, err)
+	defer client.Close()
+	require.Equal(t, true, call(t, b, "ui.quit", map[string]any{"confirmed": true, "seen": 0})["ok"])
+
+	for i, method := range []string{"ui.show", "ui.open", "ui.reveal"} {
+		resp, err := client.Call(ipc.Request{ID: i + 1, Method: method, Params: map[string]any{"paths": []string{"/a.pdf"}}})
+		require.NoError(t, err)
+		assert.Equal(t, false, (*resp.Result).(map[string]any)["ok"], method)
 	}
 }

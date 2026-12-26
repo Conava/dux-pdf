@@ -16,12 +16,22 @@ Singleton {
     property var pendingCalls: ({})
     property var topicHandlers: ({})
     property int lastCallId: 0
+    // number of the last request to show the window
+    property alias seen: kept.seen
 
     signal showRequested
     signal openRequested(paths: var, newDocument: bool)
     signal quitRequested
     // each document as doc.open answers it
     signal quitRefused(documents: var)
+
+    // The backend keeps counting through a hot reload, so the number has to survive one.
+    PersistentProperties {
+        id: kept
+
+        reloadableId: "backend"
+        property int seen: 0
+    }
 
     function call(method, params, callback) {
         if (!connected) {
@@ -60,12 +70,17 @@ Singleton {
         }
         call("ui.quit", {
             "confirmed": true,
-            "discard": discard
+            "discard": discard,
+            "seen": seen
         }, answer => {
             leaving.stop();
             if (answer.error)
                 Qt.quit();
-            else if (!answer.ok)
+            else if (answer.code === "OPENED") {
+                // the number counts even if its request never arrived, or the window could not close any more
+                seen = answer.n;
+                showRequested();
+            } else if (!answer.ok)
                 quitRefused(answer.documents);
         });
         leaving.start();
@@ -121,6 +136,8 @@ Singleton {
 
     Component.onCompleted: {
         subscribe("ui", data => {
+            if (data.n)
+                root.seen = data.n;
             switch (data.action) {
             case "show":
                 root.showRequested();

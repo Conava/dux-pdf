@@ -272,16 +272,16 @@ func TestTheCommandReachesTheWindow(t *testing.T) {
 	require.NoError(t, err)
 	socket := d.window(1)
 	asked := d.requests(socket)
-	assert.Equal(t, map[string]any{"action": "show"}, asked(), "without a file the window comes forward")
+	assert.Equal(t, map[string]any{"action": "show", "n": float64(1)}, asked(), "without a file the window comes forward")
 
 	_, err = run(t, "--new")
 	require.NoError(t, err)
-	assert.Equal(t, map[string]any{"action": "open", "paths": []any{}, "new": true}, asked())
+	assert.Equal(t, map[string]any{"action": "open", "paths": []any{}, "new": true, "n": float64(2)}, asked())
 
 	printed, err := run(t, "ipc", "ui.open", "paths=/a.pdf")
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"ok":true}`, printed)
-	assert.Equal(t, map[string]any{"action": "open", "paths": []any{"/a.pdf"}, "new": false}, asked())
+	assert.Equal(t, map[string]any{"action": "open", "paths": []any{"/a.pdf"}, "new": false, "n": float64(3)}, asked())
 	_, err = run(t, "ipc", "nope")
 	assert.ErrorContains(t, err, "unknown method")
 

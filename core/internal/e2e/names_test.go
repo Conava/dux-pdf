@@ -191,8 +191,8 @@ func TestAFileOpensInTheWindowThatHasItAndNotInOneWithALookAlike(t *testing.T) {
 		require.NoError(t, err, "%q: %s", args, out)
 		return string(out)
 	}
-	opens := func(i int) map[string]any {
-		return map[string]any{"action": "open", "paths": []any{f.text("", i)}, "new": false}
+	opens := func(i int, n float64) map[string]any {
+		return map[string]any{"action": "open", "paths": []any{f.text("", i)}, "new": false, "n": n}
 	}
 	revealed := func(i int) any {
 		return two.must("ui.reveal", map[string]any{"paths": []string{f.text("", i)}, "others": true})["revealed"]
@@ -201,16 +201,18 @@ func TestAFileOpensInTheWindowThatHasItAndNotInOneWithALookAlike(t *testing.T) {
 	one.must("doc.open", map[string]any{"path": f.text("", 1)})
 	assert.Empty(t, revealed(0), "the other window has only a look-alike")
 	assert.Equal(t, []any{f.text("", 1)}, revealed(1))
-	assert.Equal(t, opens(1), next(t, inOne))
+	assert.Equal(t, opens(1, 1), next(t, inOne))
 
+	told := 0.0
 	for i, file := range lookAlikes {
 		two.must("ui.focused", nil)
 		run(file.name)
 		if i == 1 {
-			assert.Equal(t, opens(i), next(t, inOne), "%q is open there", file.name)
+			assert.Equal(t, opens(i, 2), next(t, inOne), "%q is open there", file.name)
 			continue
 		}
-		assert.Equal(t, opens(i), next(t, inTwo), "%q is open nowhere", file.name)
+		told++
+		assert.Equal(t, opens(i, told), next(t, inTwo), "%q is open nowhere", file.name)
 		assert.Contains(t, run("ipc", "source.inspect", "path="+filepath.Join(f.path, file.name)), fmt.Sprintf(`"pages": %d,`, i+1))
 	}
 	assert.Empty(t, inOne)

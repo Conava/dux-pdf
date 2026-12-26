@@ -50,6 +50,11 @@ QtObject {
         function closeWindow(): void {
             root.window.requestClose();
         }
+        function closeBusy(): void {
+            const end = Date.now() + 600;
+            while (Date.now() < end) {}
+            root.window.requestClose();
+        }
         function choice(): string {
             return root.named("settings-openIn").value;
         }
@@ -401,6 +406,23 @@ for _ in 1 2 3; do
     soon "opening, ending and opening leaves no window out of sight" all_seen
     timeout 20 dpdf kill >>"$W/out/launch.log" 2>&1
     expect "and the app can be ended" [ -z "$(pids)" ]
+done
+
+# Busy, the window closes before it reads of the file that arrived meanwhile.
+for _ in 1 2 3; do
+    launch "$links"
+    soon "a window to close" owned "$links"
+    note_apps
+    in_window "$(pids)" closeBusy &
+    asking=$!
+    sleep 0.2
+    launch "$text"
+    wait "$asking"
+    sleep 0.5
+    soon "a file opened while the window closes is shown" owned "$text"
+    note_apps
+    timeout 20 dpdf kill >>"$W/out/launch.log" 2>&1
+    soon "with nothing left after" nothing
 done
 
 give_up() {

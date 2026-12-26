@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -30,6 +31,32 @@ type desktopModule struct {
 
 	mu     sync.Mutex
 	asking []chan error
+	// The window quits only when it has seen the last request, so both are under one lock.
+	sent    int // number of the last request to show the window
+	leaving bool
+}
+
+var errLeaving = codedError{"CLOSING", "the window is closing"}
+
+// tell numbers a request for the window, which has to show itself for it.
+func (m *desktopModule) tell(event map[string]any) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.leaving {
+		return errLeaving
+	}
+	m.sent++
+	event["n"] = m.sent
+	m.desk.UI(event)
+	return nil
+}
+
+// leave agrees to quit unless a request came after the one numbered seen.
+func (m *desktopModule) leave(seen int) (last int, ok bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.leaving = seen >= m.sent
+	return m.sent, m.leaving
 }
 
 func (m *desktopModule) Routes(mux *ipc.Mux) {
@@ -51,7 +78,10 @@ func (m *desktopModule) Subscribed(topics []string) { m.desk.Subscribed(topics) 
 func (m *desktopModule) Close() { m.desk.Close() }
 
 func (m *desktopModule) show(_ context.Context, w *ipc.ConnWriter, req ipc.Request, _ *ipc.Subscriber) {
-	m.desk.UI(map[string]any{"action": "show"})
+	if err := m.tell(map[string]any{"action": "show"}); err != nil {
+		respondError(w, req, err)
+		return
+	}
 	respond(w, req, nil)
 }
 
@@ -72,8 +102,7 @@ func (m *desktopModule) request(p map[string]any) error {
 	if len(paths) == 0 && !newDocument {
 		return codedError{"INVALID", "ui.open needs paths or new"}
 	}
-	m.desk.UI(map[string]any{"action": "open", "paths": pathTexts(paths), "new": newDocument})
-	return nil
+	return m.tell(map[string]any{"action": "open", "paths": pathTexts(paths), "new": newDocument})
 }
 
 // takeOpenEnv unsets the variable, or the UI and what it starts would inherit it.
@@ -101,6 +130,13 @@ func (m *desktopModule) reveal(_ context.Context, w *ipc.ConnWriter, req ipc.Req
 		respondError(w, req, err)
 		return
 	}
+	m.mu.Lock()
+	leaving := m.leaving
+	m.mu.Unlock()
+	if leaving {
+		respondError(w, req, errLeaving)
+		return
+	}
 	revealed := []string{}
 	if params.BoolOpt(req.Params, "others", false) {
 		others := slices.DeleteFunc(windows.Sockets(), func(socket string) bool { return socket == m.socket() })
@@ -113,7 +149,11 @@ func (m *desktopModule) reveal(_ context.Context, w *ipc.ConnWriter, req ipc.Req
 				revealed, files = append(revealed, asked[i]), append(files, file)
 			}
 		}
-		m.desk.UI(map[string]any{"action": "open", "paths": pathTexts(files), "new": false})
+		// the lookup takes time, and the window may have agreed to quit by now
+		if err := m.tell(map[string]any{"action": "open", "paths": pathTexts(files), "new": false}); err != nil {
+			respondError(w, req, err)
+			return
+		}
 	}
 	respond(w, req, map[string]any{"revealed": revealed})
 }
@@ -146,7 +186,8 @@ func (m *desktopModule) focused(_ context.Context, w *ipc.ConnWriter, req ipc.Re
 	respond(w, req, nil)
 }
 
-// The UI answers with confirmed, and names in discard the documents whose changes the user gives up.
+// The UI answers with confirmed, names in discard the documents whose changes the user gives up, and in seen the
+// number of the last request it got.
 func (m *desktopModule) quit(ctx context.Context, w *ipc.ConnWriter, req ipc.Request, _ *ipc.Subscriber) {
 	if !params.BoolOpt(req.Params, "confirmed", false) {
 		m.ask(ctx, w, req)
@@ -159,6 +200,13 @@ func (m *desktopModule) quit(ctx context.Context, w *ipc.ConnWriter, req ipc.Req
 	if len(left) > 0 {
 		w.Respond(req.ID, map[string]any{
 			"ok": false, "code": "UNSAVED", "message": "a document has unsaved changes", "documents": left,
+		})
+		return
+	}
+	if last, ok := m.leave(params.IntOpt(req.Params, "seen", math.MaxInt)); !ok {
+		m.decide(codedError{"CANCELED", "the window stays open"})
+		w.Respond(req.ID, map[string]any{
+			"ok": false, "code": "OPENED", "message": "something was opened meanwhile", "n": last,
 		})
 		return
 	}

@@ -30,7 +30,7 @@ var Methods = spec.Methods{
 	{Name: "ui.open", Group: "ui", Desc: "Open files as tabs", Params: []spec.Param{optList("paths", "absolute paths or file:// addresses"), opt("new", "also start a new document")}},
 	{Name: "ui.reveal", Group: "ui", Desc: "Show those of the files that the window has open, and list them in the answer", Params: []spec.Param{optList("paths", "absolute paths or file:// addresses"), opt("others", "ask the app's other windows instead")}},
 	{Name: "ui.focused", Group: "ui", Desc: "The window has the keyboard; files from outside go to the one used last"},
-	{Name: "ui.quit", Group: "ui", Desc: "Close the window after it has asked about unsaved changes; CANCELED when the user keeps it", Params: []spec.Param{opt("confirmed", "the window's yes; UNSAVED while a document has changes nobody gave up"), optList("discard", "ids of the documents whose changes the user gives up")}},
+	{Name: "ui.quit", Group: "ui", Desc: "Close the window after it has asked about unsaved changes; CANCELED when the user keeps it or something was opened meanwhile", Params: []spec.Param{opt("confirmed", "the window's yes; UNSAVED while a document has changes nobody gave up"), optList("discard", "ids of the documents whose changes the user gives up"), opt("seen", "n of the last show or open event the window got; OPENED with the latest n when there is a newer one")}},
 	{Name: "ui.stay", Group: "ui", Desc: "Answer to ui.quit: the user keeps the window"},
 
 	{Name: "doc.open", Group: "doc", Desc: "Open a file, or get the document that has it open", Params: []spec.Param{req("path", "absolute path or file:// address"), opt("password", "for a protected file, else PASSWORD")}},

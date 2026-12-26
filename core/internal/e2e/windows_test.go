@@ -81,7 +81,7 @@ func TestAWindowSendsAFileToTheOneThatHasIt(t *testing.T) {
 	}
 
 	assert.Equal(t, []any{link}, revealed(link, other), "its own file is not a matter of the others")
-	assert.Equal(t, map[string]any{"action": "open", "paths": []any{path}, "new": false}, next(t, shown))
+	assert.Equal(t, map[string]any{"action": "open", "paths": []any{path}, "new": false, "n": 1.0}, next(t, shown))
 
 	one.rotate(doc)
 	one.must("doc.save", map[string]any{"docId": doc["docId"]})
