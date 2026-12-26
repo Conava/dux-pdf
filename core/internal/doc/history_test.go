@@ -1,24 +1,41 @@
 package doc
 
 import (
+	"context"
 	"encoding/json/v2"
 	"fmt"
 	"math/rand/v2"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
 
 // Every state that shows up must still be the same at the end.
-func editAtRandom(t *testing.T, seed uint64, h *History) []Record {
+func editAtRandom(t *testing.T, seed uint64, h *History, saves bool) []Record {
 	t.Helper()
 	rng := rand.New(rand.NewPCG(seed, 0))
 	seen := map[*State]string{h.State(): snapshot(t, h.State())}
 	var journal []Record
+	// A save takes a state first and is done some changes later.
+	var saving *State
+	var savingRev int
+	kinds := 6
+	if saves {
+		kinds = 8
+	}
 	for range 25 {
 		before := h.State()
-		switch rng.IntN(6) {
+		switch rng.IntN(kinds) {
+		case 6:
+			saving, savingRev = before, h.Rev()
+		case 7:
+			if saving != nil {
+				h.MarkSaved(saving)
+				journal = append(journal, Record{Action: ActionSaved, Rev: savingRev})
+			}
 		case 0:
 			if _, ok := h.Undo(); ok {
 				journal = append(journal, Record{Action: ActionUndo})
@@ -55,7 +72,7 @@ func TestAnyHistoryUndoesAndReplays(t *testing.T) {
 			t.Run(fmt.Sprint(seed), func(t *testing.T) {
 				h := NewHistory(testState(4))
 				first := snapshot(t, h.State())
-				journal := editAtRandom(t, seed, h)
+				journal := editAtRandom(t, seed, h, false)
 				require.NotEmpty(t, journal)
 				for h.CanRedo() {
 					h.Redo()
@@ -83,19 +100,36 @@ func TestAnyHistoryUndoesAndReplays(t *testing.T) {
 		for seed := range uint64(1000) {
 			base := testState(4)
 			h := NewHistory(base)
-			journal := editAtRandom(t, seed, h)
+			journal := editAtRandom(t, seed, h, true)
 
 			raw, err := json.Marshal(journal)
 			require.NoError(t, err)
 			var read []Record
 			require.NoError(t, json.Unmarshal(raw, &read))
-			replayed, err := Replay(base, read)
+			replayed, err := Replay(t.Context(), base, read)
 			require.NoError(t, err)
 
 			require.Equal(t, h.State(), replayed.State(), "seed %d", seed)
+			require.Equal(t, h.Dirty(), replayed.Dirty(), "seed %d", seed)
 			require.Equal(t, h.Position(), replayed.Position())
 			require.Equal(t, h.Rev(), replayed.Rev())
 			require.Equal(t, h.Operations(), replayed.Operations())
+			for h.CanRedo() {
+				h.Redo()
+				_, ok := replayed.Redo()
+				require.True(t, ok)
+			}
+			require.False(t, replayed.CanRedo())
+			for {
+				require.Equal(t, h.State(), replayed.State(), "seed %d", seed)
+				require.Equal(t, h.Dirty(), replayed.Dirty(), "seed %d", seed)
+				if !h.CanUndo() {
+					break
+				}
+				h.Undo()
+				replayed.Undo()
+			}
+			require.False(t, replayed.CanUndo())
 		}
 	})
 }
@@ -124,7 +158,7 @@ func TestReplayAfterARestart(t *testing.T) {
 	reopened := testStateWith(ids, 2)
 	require.Equal(t, first, reopened)
 	require.NotContains(t, ids, testState(1).Pages[0].ID, "the ids of a reopened document are taken")
-	replayed, err := Replay(reopened, journal)
+	replayed, err := Replay(t.Context(), reopened, journal)
 	require.NoError(t, err)
 	require.Equal(t, h.State(), replayed.State())
 	created := apply(t, replayed, object{"type": "pages.insert", "after": nil, "from": object{"kind": "blank"}}).Created
@@ -137,11 +171,20 @@ func TestReplayAfterARestart(t *testing.T) {
 	}
 }
 
+func TestIdsOfTwoProcessesDiffer(t *testing.T) {
+	require.Greater(t, lastID.Load(), int64(1<<20), "the count starts at a random number")
+
+	for _, id := range []string{"p9223372036854775807", "p4611686018427387905"} {
+		testStateWith([]string{id}, 1)
+		require.Less(t, lastID.Load(), int64(1<<49), "a huge id must not use up the numbers")
+	}
+}
+
 func TestReplayOfAJournalThatDoesNotFit(t *testing.T) {
 	t.Run("keeps what worked", func(t *testing.T) {
 		op, err := decode(t, testState(1), setTitle("New title"))
 		require.NoError(t, err)
-		h, err := Replay(testState(1), []Record{{Action: ActionApply, Op: op}, {Action: ActionRedo}, {Action: ActionUndo}})
+		h, err := Replay(t.Context(), testState(1), []Record{{Action: ActionApply, Op: op}, {Action: ActionRedo}, {Action: ActionUndo}})
 		require.Error(t, err)
 		require.NotNil(t, h)
 		require.Equal(t, "New title", h.State().Meta.Title)
@@ -155,13 +198,16 @@ func TestReplayOfAJournalThatDoesNotFit(t *testing.T) {
 			"unknown field":    `{"v":1,"action":"apply","type":"pages.delete","op":{"pages":["p1"],"x":1}}`,
 			"operation absent": `{"v":1,"action":"apply","type":"meta.set"}`,
 			"undo of nothing":  `{"v":1,"action":"undo"}`,
+			"saved too early":  `{"v":1,"action":"saved","rev":1}`,
+			"saved before all": `{"v":1,"action":"saved","rev":-1}`,
+			"unknown member":   `{"v":1,"action":"saved","x":1}`,
 			"unknown page":     `{"v":1,"action":"apply","type":"pages.delete","op":{"pages":["nope"]}}`,
 		} {
 			t.Run(name, func(t *testing.T) {
 				var record Record
 				err := json.Unmarshal([]byte(line), &record)
 				if err == nil {
-					_, err = Replay(testState(2), []Record{record})
+					_, err = Replay(t.Context(), testState(2), []Record{record})
 				}
 				require.Error(t, err)
 			})
@@ -203,6 +249,131 @@ func TestOldStepsAreDroppedAndPositionKeepsCounting(t *testing.T) {
 	require.Equal(t, 50, h.Position())
 	require.Equal(t, "49", h.State().Meta.Title)
 	require.True(t, h.Dirty())
+}
+
+func marks(count int) *AnnotAdd {
+	op := &AnnotAdd{Annots: make([]PageAnnot, count)}
+	for i := range op.Annots {
+		op.Annots[i] = PageAnnot{"p1", mark(newID("a"), "")}
+	}
+	return op
+}
+
+func mark(id, text string) Annot {
+	return Annot{ID: id, Kind: Highlight, Color: "#ffee00", Rect: [4]float64{1, 1, 9, 9}, Quads: [][8]float64{{1, 9, 9, 9, 1, 1, 9, 1}}, Text: text}
+}
+
+// trail describes every state that undo and redo reach, by the first annotations of the page.
+func trail(h *History) []string {
+	for h.CanRedo() {
+		h.Redo()
+	}
+	var states []string
+	for {
+		text := fmt.Sprint(h.Position(), h.Dirty(), len(h.State().Pages[0].Added))
+		for _, annot := range h.State().Pages[0].Added[:min(200, len(h.State().Pages[0].Added))] {
+			text += " " + annot.Text
+		}
+		states = append(states, text)
+		if _, ok := h.Undo(); !ok {
+			return states
+		}
+	}
+}
+
+func TestAPageWithManyAnnotationsDoesNotFillTheMemory(t *testing.T) {
+	for name, tt := range map[string]struct {
+		annots int
+		all    bool
+	}{
+		"a full page keeps every step":      {1000, true},
+		"a hostile one keeps the last ones": {40_000, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			base := testStateWith([]string{"p1"}, 1)
+			h := NewHistory(base)
+			var journal []Record
+			var ids []string
+			do := func(op Operation) {
+				_, err := h.Apply(op)
+				require.NoError(t, err)
+				journal = append(journal, Record{Action: ActionApply, Op: op})
+			}
+			for range max(1, tt.annots/maxListed) {
+				op := marks(min(tt.annots, maxListed))
+				for i := range op.Annots {
+					ids = append(ids, op.Annots[i].ID)
+				}
+				do(op)
+			}
+			for i := range maxSteps + 10 {
+				do(&AnnotUpdate{Page: "p1", Annot: mark(ids[i%200], fmt.Sprint(i)), Look: true})
+				if i%7 == 0 {
+					h.Undo()
+					journal = append(journal, Record{Action: ActionUndo})
+				}
+				if i%14 == 0 {
+					h.Redo()
+					journal = append(journal, Record{Action: ActionRedo})
+				}
+				if i == maxSteps {
+					h.MarkSaved(h.State())
+					journal = append(journal, Record{Action: ActionSaved, Rev: h.Rev()})
+				}
+			}
+			if tt.all {
+				for i := range 20 {
+					do(&AnnotUpdate{Page: "p1", Annot: mark(ids[i], "last"), Look: true})
+				}
+				require.Len(t, h.Operations(), maxSteps)
+			} else {
+				require.Less(t, len(h.Operations()), maxSteps)
+				require.Greater(t, len(h.Operations()), minSteps)
+			}
+			position, rev, want := h.Position(), h.Rev(), trail(h)
+			h = nil
+
+			var before, after runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&before)
+			replayed, err := Replay(t.Context(), base, journal)
+			require.NoError(t, err)
+			runtime.GC()
+			runtime.ReadMemStats(&after)
+			require.Less(t, (int64(after.HeapAlloc)-int64(before.HeapAlloc))>>20, int64(300), "MB")
+			require.Equal(t, position, replayed.Position())
+			require.Equal(t, rev, replayed.Rev())
+			require.Equal(t, want, trail(replayed))
+		})
+	}
+}
+
+func TestTheLastStepsStayHoweverLargeTheyAre(t *testing.T) {
+	base := testState(1)
+	page := base.Pages[0]
+	page.Added = make([]Annot, 400_000)
+	page.Added[0].ID = "a1"
+	h := NewHistory(base)
+	for i := range minSteps + 2 {
+		_, err := h.Apply(&AnnotUpdate{Page: page.ID, Annot: mark("a1", fmt.Sprint(i))})
+		require.NoError(t, err)
+	}
+	require.Len(t, h.Operations(), minSteps)
+	require.Equal(t, minSteps+2, h.Position())
+}
+
+func TestAReplayEndsInTime(t *testing.T) {
+	base := testState(5000)
+	records := make([]Record, 90_000)
+	for i := range records {
+		records[i] = Record{Action: ActionApply, Op: &PagesRotate{Pages: []string{base.Pages[i%5000].ID}, By: 90}}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	_, err := Replay(ctx, base, records)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Less(t, time.Since(started), 2*time.Second)
 }
 
 func TestAChangeThatChangesNothingIsNoStep(t *testing.T) {

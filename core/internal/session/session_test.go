@@ -391,7 +391,7 @@ func TestNothingIsSentOrChangedAfterClosing(t *testing.T) {
 	require.NoError(t, st.Close(s.ID, true))
 	count := len(sent.all())
 	st.running.Wait()
-	s.sendScanned(scanning, "late", nil, true)
+	s.sendScanned(scanning, "late", nil, new(int))
 	assert.Len(t, sent.all(), count)
 	for _, event := range sent.all() {
 		assert.NotEqual(t, "old", event["scanId"])
@@ -478,4 +478,20 @@ func TestLinksToOtherPagesReadOnlyTheirBoxes(t *testing.T) {
 		assert.InDelta(t, 30, link.Y, 0.01)
 	}
 	assert.Len(t, s.sources[s.base].pages, 1)
+}
+
+func TestThePageListTellsHowAPageIsTurned(t *testing.T) {
+	st, sent := testStore(t)
+	s := openData(t, st, pdftest.Text(1))
+	require.NoError(t, s.SetMode(Edit))
+	page := s.Snapshot().State.Pages[0]
+	turn := `{"type":"pages.rotate","pages":["PAGE"],"by":180}`
+	_, err := s.Mutate(t.Context(), Mutation{BaseRev: 1}, operation(turn))
+	require.NoError(t, err)
+	turned := [][5]any{{page.ID, page.Box.Width, page.Box.Height, 2, 2}}
+	assert.Equal(t, turned, s.Document()["pages"])
+	assert.Equal(t, turned, sent.all()[1]["pages"])
+	_, err = s.Undo(2)
+	require.NoError(t, err)
+	assert.Equal(t, [][5]any{{page.ID, page.Box.Width, page.Box.Height, 1, 0}}, s.Document()["pages"])
 }

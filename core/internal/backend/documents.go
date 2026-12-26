@@ -25,6 +25,7 @@ func (m *documentsModule) Routes(mux *ipc.Mux) {
 	mux.Handle("doc.properties", withSession(m.store, m.properties))
 	mux.Handle("page.info", withSession(m.store, m.pageInfo))
 	mux.Handle("annots.scan", withSession(m.store, m.scan))
+	mux.Handle("annots.stop", withSession(m.store, m.stopScan))
 	mux.Handle("annots.count", withSession(m.store, m.count))
 }
 
@@ -133,4 +134,13 @@ func (m *documentsModule) scan(_ context.Context, s *session.Session, p map[stri
 		return nil, codedError{"INVALID", "annots.scan needs a scanId"}
 	}
 	return nil, s.Scan(id)
+}
+
+func (m *documentsModule) stopScan(_ context.Context, s *session.Session, p map[string]any) (map[string]any, error) {
+	id := p["scanId"]
+	if id == nil {
+		return nil, codedError{"INVALID", "annots.stop needs a scanId"}
+	}
+	s.StopScan(id)
+	return nil, nil
 }

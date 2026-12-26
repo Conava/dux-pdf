@@ -37,7 +37,7 @@ Item {
 
     // Everything that closes a document asks this.
     function atStake(document: PdfDocument): bool {
-        return document.dirty || underway(document) || unfinished(document) || failed(document);
+        return document.dirty || underway(document) || unfinished(document) || failed(document) || (document.recovery !== "" && !closing?.quitting);
     }
 
     // Something that ends by itself, after which the document may have changes or be in its file.
@@ -93,11 +93,13 @@ Item {
             storeElsewhere(document, "", null);
     }
 
-    // then gets the documents whose changes were given up. It isn't called when the user canceled.
-    function confirm(documents: var, then: var): void {
+    // then gets the documents whose changes were given up. It isn't called when the user canceled. Quitting leaves
+    // changes that aren't back yet for the next start.
+    function confirm(documents: var, quitting: bool, then: var): void {
         cancelClosing();
         closing = {
-            "documents": documents.filter(document => document.ready),
+            "documents": documents.filter(document => document.ready || document.recovery !== ""),
+            "quitting": quitting,
             "dropped": [],
             "then": then
         };
@@ -108,6 +110,13 @@ Item {
         const flow = closing;
         if (!flow || storing || signing)
             return;
+        // the tab stays, or nobody would learn that its changes couldn't be brought back
+        const lost = flow.quitting ? null : flow.documents.find(document => Documents.tabs.includes(document) && !flow.dropped.includes(document) && document.stage === "failed");
+        if (lost) {
+            Documents.current = lost;
+            cancelClosing();
+            return;
+        }
         const next = flow.documents.find(document => Documents.tabs.includes(document) && !flow.dropped.includes(document) && atStake(document)) ?? null;
         if (leaving !== next) {
             questions = questions.filter(entry => entry.kind !== "close");
@@ -257,11 +266,8 @@ Item {
     }
 
     function reason(failure: var): string {
-        if (failure.kept) {
-            if (failure.code === "NOSPACE")
-                return I18n.tr("The disk is full, and the file is damaged now. The original is kept here:", "why a document couldn't be saved, a path follows");
-            return I18n.tr("Writing failed, and the file is damaged now. The original is kept here:", "why a document couldn't be saved, a path follows");
-        }
+        if (failure.kept)
+            return kept.reason(failure.code);
         switch (failure.code) {
         case "EACCES":
             return I18n.tr("No permission to write to this file.", "why a document couldn't be saved");
@@ -414,6 +420,8 @@ Item {
         readonly property string name: kind === "exists" ? AppPaths.baseName(root.shown.options.path) : root.nameOf(root.shown?.document ?? null)
         // no other place helps against these
         readonly property bool savable: !["UNENCODABLE", "TOOLARGE"].includes(root.shown?.code)
+        // changes that aren't back yet can only be given up
+        readonly property bool pending: kind === "close" && (root.shown?.document?.recovery ?? "") !== ""
         readonly property bool settling: root.storing && kind === "close"
         readonly property bool answerable: opened && !settling && root.question !== null && root.shown === root.question
 
@@ -438,21 +446,16 @@ Item {
             }
             return I18n.tr("Unsaved changes will be lost.", "question before closing a document");
         }
-        acceptEnabled: answerable && savable
+        acceptEnabled: answerable && savable && !pending
         onAccepted: root.accept()
         onRejected: root.cancel()
         onClosed: root.present()
 
-        DTextEdit {
+        KeptOriginal {
+            id: kept
+
             objectName: "save-kept"
-            width: parent.width
-            height: contentHeight + topPadding + bottomPadding
-            visible: text !== ""
-            readOnly: true
             text: root.shown?.kept ?? ""
-            textFormat: TextEdit.PlainText
-            cornerRadius: Style.cornerRadiusM
-            Accessible.name: I18n.tr("Path of the original", "name of a field for screen readers")
         }
 
         actions: [
@@ -473,7 +476,7 @@ Item {
             },
             DButton {
                 objectName: "save-accept"
-                visible: dialog.savable
+                visible: dialog.savable && !dialog.pending
                 enabled: !dialog.settling
                 text: dialog.kind === "close" ? I18n.tr("Save", "action") : I18n.tr("Save as…", "action that asks for a file")
                 onClicked: root.accept()

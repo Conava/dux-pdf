@@ -68,6 +68,6 @@ func bootBackend(ctx context.Context) (shellapp.Backend, error) {
 // dux-go leaves through os.Exit when the window closes, so its deferred Close never runs.
 func closeBackend(int, time.Duration, string) {
 	if b := running.Load(); b != nil {
-		b.Close()
+		b.UIExited()
 	}
 }

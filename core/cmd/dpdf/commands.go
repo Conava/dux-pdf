@@ -77,5 +77,5 @@ func init() {
 		}
 		rootCmd.AddCommand(cmd)
 	}
-	killCmd.Flags().BoolVar(&killForce, "force", false, "End every process at once, unsaved changes are lost")
+	killCmd.Flags().BoolVar(&killForce, "force", false, "End every process at once, unsaved changes come back at the next start")
 }

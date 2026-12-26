@@ -182,6 +182,20 @@ func Annotations() []byte {
 	return d.finish("")
 }
 
+// LongComments has two pages whose annotations repeat more text than is read, around one with a single note.
+func LongComments() []byte {
+	d := newDocument()
+	comment := d.add("(%s)", strings.Repeat("A", 1<<20))
+	long := d.add("<</Type/Annot/Subtype/Text/Contents %d 0 R/Rect[0 0 9 9]>>", comment)
+	short := d.add("<</Type/Annot/Subtype/Text/Contents(short)/Rect[0 0 9 9]>>")
+	for _, annots := range []string{
+		strings.Repeat(fmt.Sprintf("%d 0 R ", long), 100), fmt.Sprintf("%d 0 R", short), strings.Repeat(fmt.Sprintf("%d 0 R ", long), 100),
+	} {
+		d.page(200, 200, "/Annots["+annots+"]", "")
+	}
+	return d.finish("")
+}
+
 // Patches has a page like a cleaned scan: three specks under white shapes without a comment, and below them shapes that
 // are no patches. On page 2 the author says what each shape is, and starts with "Patch" where it is one.
 func Patches() []byte {

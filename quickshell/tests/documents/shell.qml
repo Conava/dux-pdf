@@ -1,6 +1,13 @@
 import QtQuick
 import Quickshell
+import qs.Common
+import qs.DCommon.Common
+import qs.Modules
 import qs.Modules.Dialogs
+import qs.Modules.Edit
+import qs.Modules.Search
+import qs.Modules.Sidebar
+import qs.Modules.View
 import qs.Services
 
 // Prints "pass NAME" or "fail NAME: ..." for documents.test.js, and "done".
@@ -435,16 +442,648 @@ ShellRoot {
                     eq("sent", methods(), ["doc.close"]);
                 }]
         })
+
+    // These run in the real window, step by step. One that returns false is tried again for a while.
+    readonly property var windowTests: ({
+            "a window that starts with a protected document has the cursor in the field": [() => {
+                    start();
+                    reply("recovery.list", listed(["/a.pdf"], true));
+                    windowLoader.active = true;
+                }, () => window?.contentItem?.Window.window?.visible ?? false, () => focused(field()), () => {
+                    window.closeDocument(Documents.current);
+                }, () => named("Cancel")?.enabled ?? false, () => {
+                    named("Cancel").click();
+                }, () => named("Cancel") === null && focused(field())],
+            "recovered documents come back in order, one at a time, and an opened file stays in front": [() => {
+                    start();
+                    Documents.open(["/c.pdf", "/a.pdf"]);
+                    eq("opening waits", sent("doc.open"), []);
+                    reply("recovery.list", listed(["/a.pdf", "/b.pdf", "", "/e.pdf"]));
+                    eq("tabs", Documents.tabs.map(tab => tab.path), ["/a.pdf", "/b.pdf", "", "/e.pdf", "/c.pdf"]);
+                    eq("in front", Documents.current.path, "/c.pdf");
+                    eq("opened as usual", sent("doc.open"), [
+                        {
+                            "path": "/c.pdf"
+                        }
+                    ]);
+                    eq("one at a time", sent("recovery.open"), [
+                        {
+                            "id": "r1"
+                        }
+                    ]);
+                    reply("doc.open", state(1, {
+                        "docId": "d9",
+                        "path": "/c.pdf"
+                    }));
+                    reply("recovery.open", recovered("/a.pdf"));
+                    const [first, second, third] = Documents.tabs;
+                    eq("back", [first.ready, first.dirty, first.mode, first.docId], [true, true, "edit", "/a.pdf"]);
+                    eq("told", [ToastService.active, ToastService.message], [true, "Unsaved changes are back"]);
+                    ToastService.dismiss();
+                    reply("recovery.open", recovered("/b.pdf"));
+                    eq("told once", [second.ready, ToastService.active], [true, false]);
+                    reply("recovery.open", recovered("", {
+                        "docId": "d3",
+                        "draftLost": true
+                    }));
+                    eq("what is missing", [third.ready, ToastService.active, ToastService.message], [true, true, "An unfinished text or drawing couldn't be brought back"]);
+                    eq("in the order of the list", sent("recovery.open").map(params => params.id), ["r1", "r2", "r3", "r4"]);
+                    eq("still in front", Documents.current.path, "/c.pdf");
+                }],
+            "without a file to open, the first recovered document is in front": [() => {
+                    start();
+                    reply("recovery.list", listed(["/a.pdf", "/b.pdf"]));
+                    eq("in front", Documents.current.path, "/a.pdf");
+                }],
+            "a backend that can't list anything opens files as before": [() => {
+                    start();
+                    Documents.open(["/a.pdf"]);
+                    Documents.create();
+                    reply("recovery.list", {
+                        "error": "unknown method"
+                    });
+                    eq("a new one after them", [Documents.tabs.map(tab => tab.path), Documents.currentIndex, sent("doc.new").length], [["/a.pdf", ""], 1, 1]);
+                    eq("opened", sent("doc.open"), [
+                        {
+                            "path": "/a.pdf"
+                        }
+                    ]);
+                }],
+            "after a lost connection nothing gets a second tab": [() => {
+                    start();
+                    reply("recovery.list", listed(["/a.pdf"]));
+                    start();
+                    reply("recovery.list", listed(["/a.pdf"]));
+                    eq("tabs", Documents.tabs.length, 1);
+                }],
+            "a connection lost while documents come back fails none of them": [() => {
+                    start();
+                    reply("recovery.list", listed(["/a.pdf", "/b.pdf"]));
+                    loseConnection();
+                    eq("they wait", [Documents.tabs.map(tab => tab.stage), sent("recovery.open").length], [["loading", "loading"], 1]);
+                    Backend.connected = true;
+                    reply("recovery.list", listed(["/a.pdf", "/b.pdf"]));
+                    reply("recovery.open", recovered("/a.pdf"));
+                    reply("recovery.open", recovered("/b.pdf"));
+                    eq("each once, in order", [Documents.tabs.map(tab => tab.docId), sent("recovery.open").map(params => params.id)], [["/a.pdf", "/b.pdf"], ["r1", "r1", "r2"]]);
+                }],
+            "a file opens only once everything closing it is done": [() => {
+                    start();
+                    reply("recovery.list", listed(["/a.pdf", "/a.pdf"], true));
+                    for (const tab of Documents.tabs.slice())
+                        Documents.close(tab);
+                    Documents.open(["/a.pdf"]);
+                    reply("recovery.discard", {
+                        "ok": true
+                    });
+                    eq("one is left", sent("doc.open").length, 0);
+                    reply("recovery.discard", {
+                        "ok": true
+                    });
+                    eq("done", sent("doc.open").length, 1);
+                }],
+            "the password field gets the cursor from a text that is being typed": [() => {
+                    start();
+                    reply("recovery.list", listed(["/a.pdf"], true));
+                    typeText("/b.pdf", "typed");
+                }, () => Documents.activate(0), () => focused(field())],
+            "a document that arrives without a tab doesn't wait for those coming back": [() => {
+                    start();
+                    reply("recovery.list", listed(["/a.pdf"]));
+                    Documents.open(["/b.pdf"]);
+                    Documents.close(Documents.current);
+                    reply("doc.open", state(1, {
+                        "docId": "d8",
+                        "path": "/b.pdf"
+                    }));
+                    eq("closed", sent("doc.close").map(params => params.docId), ["d8"]);
+                }],
+            "a protected document asks for each password it needs": [() => {
+                    start();
+                    reply("recovery.list", listed(["/a.pdf"], true));
+                    eq("doesn't try without", [Documents.current.stage, sent("recovery.open")], ["password", []]);
+                }, () => focused(field()), () => {
+                    eq("detail", page().detail, "a.pdf");
+                    field().text = "wrong";
+                    named("Unlock").click();
+                    eq("sent", sent("recovery.open"), [
+                        {
+                            "id": "r1",
+                            "password": "wrong"
+                        }
+                    ]);
+                    reply("recovery.open", asks("a.pdf", true));
+                    eq("wrong", [page().visible, field().isError, field().text], [true, true, "wrong"]);
+                }, () => focused(field()), () => {
+                    field().text = "right";
+                    page().submit();
+                    reply("recovery.open", asks("photo.pdf", false));
+                    eq("the inserted file", [field().isError, field().text, page().detail], [false, "", "photo.pdf\nInserted into a.pdf"]);
+                }, () => focused(field()), () => {
+                    field().text = "other";
+                    page().submit();
+                    // another inserted file of the same name
+                    reply("recovery.open", asks("photo.pdf", false));
+                    eq("the next one", [field().isError, field().text], [false, ""]);
+                    field().text = "third";
+                    page().submit();
+                    reply("recovery.open", recovered("/a.pdf"));
+                    eq("open", [Documents.current.ready, Documents.current.dirty, page()], [true, true, null]);
+                }],
+            "what can't be brought back offers the file as it is": [() => {
+                    start();
+                    reply("recovery.list", listed(["/a.pdf", ""]));
+                    reply("recovery.open", {
+                        "ok": false,
+                        "code": "RECOVERY"
+                    });
+                    reply("recovery.open", {
+                        "ok": false,
+                        "code": "NODOC"
+                    });
+                }, () => named("Open the file") !== null, () => {
+                    const texts = find(item => item.title === "Couldn't bring back the changes" && item.visible);
+                    eq("detail", texts?.detail, "/a.pdf\nThe file itself is as it was last saved.");
+                    named("Open the file").click();
+                    eq("loads it", sent("doc.open"), [
+                        {
+                            "path": "/a.pdf"
+                        }
+                    ]);
+                    reply("doc.open", state(1));
+                    eq("as saved", [Documents.current.ready, Documents.current.dirty], [true, false]);
+                    Documents.activate(1);
+                    eq("a new one has no file", [Documents.current.stage, named("Open the file"), named("Try again")], ["failed", null, null]);
+                    const nameless = find(item => item.title === "Couldn't bring back the changes" && item.visible);
+                    eq("nor a path", nameless?.detail, "Untitled");
+                    window.closeDocument(Documents.current);
+                    eq("closes without a question", Documents.tabs.length, 1);
+                }],
+            "changes that are only not back yet are said to be still stored": [() => {
+                    start();
+                    reply("recovery.list", listed(["/a.pdf", ""]));
+                    reply("recovery.open", {
+                        "ok": false,
+                        "code": "NOSPACE"
+                    });
+                    reply("recovery.open", {
+                        "error": "timeout"
+                    });
+                }, () => named("Open the file") !== null, () => {
+                    const shown = () => find(item => item.title === "The changes aren't back yet" && item.visible)?.detail;
+                    eq("a file", shown(), "/a.pdf\nThey are still stored and are tried again at the next start.");
+                    Documents.activate(1);
+                    eq("a new one", [shown(), named("Open the file")], ["Untitled\nThey are still stored and are tried again at the next start.", null]);
+                    window.closeDocument(Documents.current);
+                    eq("closing keeps them", [Documents.tabs.length, sent("recovery.discard")], [1, []]);
+                    named("Open the file").click();
+                    eq("opens the file", sent("doc.open").length, 1);
+                }],
+            "closing one that waits asks, and has nothing to save": [() => {
+                    start();
+                    reply("recovery.list", listed(["/a.pdf", "/b.pdf"]));
+                    window.closeDocument(Documents.tabs[0]);
+                }, () => named("Don't save")?.enabled ?? false, () => {
+                    eq("buttons", [named("Save"), named("Cancel") !== null], [null, true]);
+                    named("Cancel").click();
+                }, () => named("Cancel") === null, () => {
+                    eq("kept", Documents.tabs.length, 2);
+                    window.closeDocument(Documents.tabs[0]);
+                }, () => named("Don't save")?.enabled ?? false, longerThanADoubleClick, () => {
+                    named("Don't save").click();
+                    eq("given up", [Documents.tabs.map(tab => tab.path), sent("recovery.discard"), sent("doc.close")], [["/b.pdf"], [
+                            {
+                                "id": "r1"
+                            }
+                        ], []]);
+                    eq("the next one waits for it", sent("recovery.open").length, 1);
+                    Documents.open(["/a.pdf"]);
+                    eq("so does the file", sent("doc.open"), []);
+                    reply("recovery.discard", {
+                        "ok": true
+                    });
+                    reply("recovery.open", {
+                        "ok": false,
+                        "code": "NODOC"
+                    });
+                    eq("then both go on", [sent("recovery.open").map(params => params.id), sent("doc.open").length], [["r1", "r2"], 1]);
+                }],
+            "closing the others asks about each that waits": [() => {
+                    start();
+                    reply("recovery.list", listed(["/a.pdf", "/b.pdf", "/c.pdf"], true));
+                    window.closeOthers(Documents.tabs[2]);
+                }, () => named("Don't save")?.enabled ?? false, longerThanADoubleClick, () => {
+                    named("Don't save").click();
+                    eq("nothing yet", [Documents.current.path, sent("recovery.discard")], ["/b.pdf", []]);
+                }, () => named("Save changes to b.pdf?") !== null && (named("Don't save")?.enabled ?? false), longerThanADoubleClick, () => {
+                    named("Don't save").click();
+                    eq("both", [Documents.tabs.map(tab => tab.path), sent("recovery.discard").map(params => params.id)], [["/c.pdf"], ["r1", "r2"]]);
+                }],
+            "one that comes back while the question is open can be saved": [() => {
+                    start();
+                    reply("recovery.list", listed(["/a.pdf"]));
+                    window.closeDocument(Documents.tabs[0]);
+                }, () => named("Don't save")?.enabled ?? false, longerThanADoubleClick, () => {
+                    reply("recovery.open", recovered("/a.pdf"));
+                    eq("save", named("Save")?.enabled, true);
+                    named("Don't save").click();
+                    eq("given up", [sent("recovery.discard"), sent("doc.close").map(params => params.docId)], [[], ["/a.pdf"]]);
+                }],
+            "one that fails while the question is open stays, to be seen": [() => {
+                    start();
+                    reply("recovery.list", listed(["/a.pdf"]));
+                    window.closeDocument(Documents.tabs[0]);
+                }, () => named("Don't save")?.enabled ?? false, () => {
+                    reply("recovery.open", {
+                        "ok": false,
+                        "code": "RECOVERY"
+                    });
+                }, () => named("Don't save") === null, () => {
+                    eq("failure", [Documents.tabs.length, named("Couldn't bring back the changes") !== null], [1, true]);
+                    window.closeDocument(Documents.tabs[0]);
+                    eq("closes then", Documents.tabs.length, 0);
+                }],
+            "closing several shows the one that failed": [() => {
+                    start();
+                    reply("recovery.list", listed(["/a.pdf", "/b.pdf", "/c.pdf"]));
+                    reply("recovery.open", recovered("/a.pdf"));
+                    window.closeOthers(Documents.tabs[2]);
+                }, () => named("Don't save")?.enabled ?? false, longerThanADoubleClick, () => {
+                    reply("recovery.open", {
+                        "ok": false,
+                        "code": "RECOVERY"
+                    });
+                    named("Don't save")?.click();
+                    eq("in front, and all stay", [Documents.current.path, Documents.tabs.length], ["/b.pdf", 3]);
+                }],
+            "quitting doesn't ask about those that wait": [() => {
+                    start();
+                    reply("recovery.list", listed(["/a.pdf", "/b.pdf"], true));
+                    window.requestClose();
+                }, () => Backend.calls.some(call => call.method === "quit"), () => {
+                    eq("nothing given up", [Backend.calls.find(call => call.method === "quit").params, sent("recovery.discard")], [[], []]);
+                    window.comeBack();
+                }],
+            "changes that can't be kept are told": [() => {
+                    Backend.handlers.recovery({
+                        "code": "EACCES"
+                    });
+                    eq("any reason", ToastService.message, "Changes can't be kept in case of a crash. Save your work.");
+                    Backend.handlers.recovery({
+                        "code": "NOSPACE"
+                    });
+                    eq("a full disk", ToastService.message, "The disk is full. Changes can't be kept in case of a crash.");
+                }],
+            "a text that is being typed is handed over, each version once": [() => typeText("/a.pdf", "Hello"), () => sent("doc.draft").length > 0, () => {
+                    const [draft] = sent("doc.draft");
+                    eq("for the document as it is", [draft.docId, draft.baseRev, draft.ops.length], ["d1", 1, 1]);
+                    eq("the text", [draft.ops[0].type, draft.ops[0].annots[0].page, draft.ops[0].annots[0].text], ["annot.add", "p1", "Hello"]);
+                    eq("nothing else happens", [sent("doc.edit"), EditState.typing !== null, window.contentItem.Window.activeFocusItem.text], [[], true, "Hello"]);
+                    EditState.keepUnfinished();
+                    eq("once", sent("doc.draft").length, 1);
+                    Backend.handlers.doc(sized(2));
+                    EditState.keepUnfinished();
+                    eq("again on a new revision", sent("doc.draft")[1]?.baseRev, 2);
+                    window.contentItem.Window.activeFocusItem.text = "Hello there";
+                    EditState.keepUnfinished();
+                    EditState.finish();
+                    eq("finishing sends the same", sent("doc.edit").map(params => params.op), sent("doc.draft")[2]?.ops);
+                    EditState.keepUnfinished();
+                    eq("not while the change is on its way", sent("doc.draft").length, 3);
+                    Backend.handlers.doc(sized(3));
+                    reply("doc.edit", {
+                        "ok": true,
+                        "rev": 3,
+                        "created": ["n1"]
+                    });
+                }, () => sent("doc.draft").length > 3, () => {
+                    eq("nothing is left", sent("doc.draft")[3], {
+                        "docId": "d1",
+                        "baseRev": 3,
+                        "ops": []
+                    });
+                    EditState.keepUnfinished();
+                    eq("said once", sent("doc.draft").length, 4);
+                }],
+            "undo gives up a press that waits for a new text box": [() => typeText("/a.pdf", "Old"), () => {
+                    EditState.finish();
+                    EditState.placeBox("p1", [110, 100], null, 3);
+                    eq("waits", EditState.awaited?.draft?.annot.text, "Old");
+                    EditState.takeBack();
+                    Backend.handlers.doc(sized(2, {
+                        "annotPages": ["p1"]
+                    }));
+                    reply("doc.edit", {
+                        "ok": true,
+                        "rev": 2,
+                        "created": ["t1"]
+                    });
+                }, () => {
+                    answerPages();
+                    return EditState.view.overlays.p1.current && EditState.annotsOf("p1").length === 1;
+                }, () => {
+                    eq("nothing opens", EditState.typing, null);
+                }],
+            "a text box that is emptied has no draft": [() => {
+                    open("/a.pdf");
+                    EditState.retype(textBox);
+                }, () => window.contentItem.Window.activeFocusItem.text === "Old", () => {
+                    window.contentItem.Window.activeFocusItem.text = "New";
+                    EditState.keepUnfinished();
+                    eq("changed", sent("doc.draft")[0]?.ops, [
+                        {
+                            "type": "annot.update",
+                            "id": "t1",
+                            "text": "New",
+                            "rect": EditState.typedBox
+                        }
+                    ]);
+                    window.contentItem.Window.activeFocusItem.text = "";
+                    EditState.keepUnfinished();
+                    eq("emptied", sent("doc.draft")[1]?.ops, []);
+                }],
+            "strokes and a comment are handed over as finishing sends them": [() => {
+                    open("/a.pdf");
+                    EditState.card.show(note, true);
+                    find(item => item.objectName === "commentField").text = "Changed";
+                    EditState.startStroke("p1", 10, 10);
+                    EditState.growStroke(20.123, 20, 0);
+                    EditState.endStroke();
+                    EditState.startStroke("p1", 12, 12);
+                    EditState.growStroke(22, 22, 0);
+                    EditState.keepUnfinished();
+                    const ops = sent("doc.draft")[0]?.ops ?? [];
+                    eq("comment", ops[0], {
+                        "type": "annot.update",
+                        "id": "n1",
+                        "text": "Changed"
+                    });
+                    eq("one drawing", [ops.length, ops[1]?.annots[0].strokes], [2, [[10, 10, 20.12, 20], [12, 12, 22, 22]]]);
+                    eq("still being drawn", [EditState.growing !== null, EditState.drawing.strokes.length], [true, 1]);
+                    EditState.finish();
+                    Backend.handlers.doc(sized(2));
+                    reply("doc.edit", {
+                        "ok": true,
+                        "rev": 2
+                    });
+                    eq("finishing sends the same", sent("doc.edit").map(params => params.op), ops);
+                }],
+            "a change that was refused is handed over for a document that isn't in front": [() => typeText("/a.pdf", "Kept"), () => {
+                    EditState.finish();
+                    reply("doc.edit", {
+                        "ok": false,
+                        "code": "EIO"
+                    });
+                    Documents.open(["/b.pdf"]);
+                    reply("doc.open", sized(1, {
+                        "docId": "d2",
+                        "path": "/b.pdf"
+                    }));
+                }, () => EditState.document.docId === "d2", () => {
+                    EditState.keepUnfinished();
+                    eq("draft", sent("doc.draft").map(params => [params.docId, params.ops[0]?.annots[0].text]), [["d1", "Kept"]]);
+                    Backend.handlers.doc(sized(2, {
+                        "pages": [["p2", 600, 800, 1]]
+                    }));
+                    EditState.keepUnfinished();
+                    eq("gone with its page", sent("doc.draft")[1], {
+                        "docId": "d1",
+                        "baseRev": 2,
+                        "ops": []
+                    });
+                    Backend.handlers.doc(sized(3));
+                    EditState.keepUnfinished();
+                    eq("back with it", sent("doc.draft")[2]?.ops.length, 1);
+                    Documents.close(Documents.tabs[0]);
+                    EditState.keepUnfinished();
+                    eq("nothing for a closed one", sent("doc.draft").length, 3);
+                }]
+        })
+    readonly property MainWindow window: windowLoader.item as MainWindow
+    readonly property var textBox: ({
+            "id": "t1",
+            "page": "p1",
+            "kind": "textbox",
+            "rect": [50, 50, 200, 40],
+            "color": "#000000",
+            "fontSize": 12,
+            "text": "Old",
+            "can": {
+                "comment": true
+            }
+        })
+    readonly property var note: ({
+            "id": "n1",
+            "page": "p1",
+            "kind": "note",
+            "rect": [50, 50, 20, 20],
+            "color": "#ffcc00",
+            "text": "",
+            "can": {
+                "comment": true
+            }
+        })
     property var steps: []
+    property int tries: 0
+
+    LazyLoader {
+        id: windowLoader
+
+        MainWindow {}
+    }
+
+    function start(): void {
+        Backend.connected = false;
+        Backend.connected = true;
+    }
+
+    function loseConnection(): void {
+        Backend.connected = false;
+        for (const call of Backend.calls.filter(call => call.callback && !call.answered)) {
+            call.answered = true;
+            call.callback({
+                "error": "disconnected"
+            });
+        }
+    }
+
+    function listed(paths: var, locked: var): var {
+        return {
+            "ok": true,
+            "documents": paths.map((path, i) => ({
+                        "id": `r${i + 1}`,
+                        "path": path,
+                        "title": path.slice(1),
+                        "locked": locked ?? false
+                    }))
+        };
+    }
+
+    function recovered(path: string, extra: var): var {
+        return state(3, Object.assign({
+            "docId": path,
+            "path": path,
+            "title": path.slice(1),
+            "existing": false,
+            "draftLost": false
+        }, extra));
+    }
+
+    function asks(name: string, wrong: bool): var {
+        return {
+            "ok": false,
+            "code": "PASSWORD",
+            "name": name,
+            "wrong": wrong
+        };
+    }
+
+    function sized(rev: int, extra: var): var {
+        return state(rev, Object.assign({
+            "pages": [["p1", 600, 800, 1]]
+        }, extra));
+    }
+
+    function sent(method: string): var {
+        return Backend.calls.filter(call => call.method === method).map(call => call.params);
+    }
+
+    function reply(method: string, data: var): void {
+        const call = Backend.calls.find(call => call.method === method && !call.answered);
+        if (!call)
+            throw new Error(`no ${method} to answer`);
+        call.answered = true;
+        call.callback?.(data);
+    }
+
+    function open(path: string): void {
+        Documents.open([path]);
+        reply("doc.open", sized(1, {
+            "path": path
+        }));
+    }
+
+    function answerPages(): void {
+        for (const call of Backend.calls.filter(call => call.method === "page.info" && !call.answered)) {
+            call.answered = true;
+            call.callback({
+                "ok": true,
+                "links": [],
+                "annots": [textBox]
+            });
+        }
+    }
+
+    function typeText(path: string, text: string): void {
+        open(path);
+        EditState.typeNew("p1", [100, 100], [100, 100]);
+        steps.unshift(() => window.contentItem.Window.activeFocusItem instanceof TextEdit, () => {
+            window.contentItem.Window.activeFocusItem.text = text;
+        });
+    }
+
+    function find(wanted: var): Item {
+        const search = item => {
+            if (wanted(item))
+                return item;
+            for (const child of item.children) {
+                const found = search(child);
+                if (found)
+                    return found;
+            }
+            return null;
+        };
+        return search(window.contentItem.Window.window.contentItem);
+    }
+
+    function named(text: string): Item {
+        return find(item => item.text === text && item.visible);
+    }
+
+    function page(): PasswordPage {
+        return find(item => item instanceof PasswordPage && item.visible) as PasswordPage;
+    }
+
+    function field(): Item {
+        return find(item => item.echoMode === TextInput.Password && item.isError !== undefined);
+    }
+
+    function focused(item: Item): bool {
+        for (let at = window.contentItem.Window.activeFocusItem; at; at = at.parent) {
+            if (at === item)
+                return true;
+        }
+        return false;
+    }
+
+    // a click right after a question opens doesn't count
+    function longerThanADoubleClick(): bool {
+        tries = Math.max(tries, 1);
+        return tries * ticks.interval > Application.styleHints.mouseDoubleClickInterval;
+    }
 
     SaveFlow {
         id: flow
     }
 
+    PageView {
+        id: found
+
+        width: 600
+        height: 600
+    }
+
+    SearchBar {
+        id: searchBar
+
+        view: found
+        document: found.document
+    }
+
+    AnnotationList {
+        id: annotationList
+
+        width: 300
+        height: 600
+    }
+
+    // six matches in two columns, on a page of 600 by 800 that is then turned clockwise
+    function answerSearch(turns: int): void {
+        const turned = (x, y) => [[x, y], [800 - y, x], [600 - x, 800 - y], [y, 600 - x]][turns];
+        const places = [[50, 100], [400, 100], [50, 300], [400, 300], [50, 650], [400, 650]];
+        reply("search.start", {
+            "ok": true
+        });
+        Backend.handlers.search({
+            "docId": "d1",
+            "searchId": searchBar.searchId,
+            "items": places.map(([x, y]) => ({
+                        "page": "p1",
+                        "quads": [[...turned(x, y), ...turned(x + 80, y), ...turned(x, y + 12), ...turned(x + 80, y + 12)]]
+                    })),
+            "limited": false,
+            "done": true
+        });
+    }
+
+    // from top to bottom
+    function shownTexts(item: Item): var {
+        const texts = [];
+        const collect = at => {
+            if (!at.visible)
+                return;
+            if (at.font && at.text)
+                texts.push([at.mapToItem(item, 0, 0).y, at.text]);
+            at.children.forEach(collect);
+        };
+        collect(item);
+        return texts.sort((a, b) => a[0] - b[0]).map(entry => entry[1]);
+    }
+
     function reset(): void {
         for (const tab of Documents.tabs.slice())
             Documents.close(tab);
-        for (const call of Backend.calls.filter(call => call.method === "doc.close"))
+        for (const call of Backend.calls.filter(call => ["doc.close", "recovery.discard", "recovery.open"].includes(call.method) && !call.answered))
             call.callback?.({
                 "ok": true
             });
@@ -487,16 +1126,29 @@ ShellRoot {
                 report(name);
             });
         }
+        for (const name in windowTests) {
+            steps.push(...windowTests[name].map(step => () => attempt(step)));
+            steps.push(() => report(name));
+        }
     }
 
     Timer {
+        id: ticks
+
         interval: 20
         running: true
         repeat: true
         onTriggered: {
             const step = root.steps.shift();
             if (step) {
-                step();
+                if (step() !== false) {
+                    root.tries = 0;
+                } else if (++root.tries < 250) {
+                    root.steps.unshift(step);
+                } else {
+                    root.tries = 0;
+                    root.failures.push("waited in vain");
+                }
                 return;
             }
             console.info("done");

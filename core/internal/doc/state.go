@@ -3,6 +3,7 @@
 package doc
 
 import (
+	"math/rand/v2"
 	"slices"
 	"strconv"
 	"strings"
@@ -173,8 +174,14 @@ func (p *Page) Layer() (hide []int, draw []Annot) {
 	return hide, append(draw, p.Added...)
 }
 
-// lastID counts for all documents, since ids are unique in the process.
+// lastID counts for all documents, since ids are unique in the process. It starts at a random number, so the ids of a
+// document from another process are free here too.
 var lastID atomic.Int64
+
+func init() { lastID.Store(rand.Int64N(1 << 48)) }
+
+// maxID leaves enough numbers above it that the count can't overflow.
+const maxID = 1 << 62
 
 func newID(prefix string) string {
 	return prefix + strconv.FormatInt(lastID.Add(1), 10)
@@ -183,7 +190,7 @@ func newID(prefix string) string {
 // newID must not hand out an id that came from a record.
 func reserveID(id string) {
 	number, err := strconv.ParseInt(strings.TrimLeft(id, "pa"), 10, 64)
-	if err != nil {
+	if err != nil || number > maxID {
 		return
 	}
 	for last := lastID.Load(); last < number; last = lastID.Load() {

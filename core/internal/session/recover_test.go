@@ -1,0 +1,256 @@
+package session
+
+import (
+	"bytes"
+	"context"
+	"encoding/json/jsontext"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/Conava/dux-pdf/core/internal/doc"
+	"github.com/Conava/dux-pdf/core/internal/engine"
+	"github.com/Conava/dux-pdf/core/internal/pdftest"
+	"github.com/Conava/dux-pdf/core/internal/recovery"
+)
+
+func keepingStore(t *testing.T, root string) *Store {
+	t.Helper()
+	st := saveStore(t)
+	st.Recovery = recovery.Open(root)
+	st.Unkept = func(err error) { t.Errorf("not kept: %v", err) }
+	return st
+}
+
+// leftBy ends the store and claims the only document it left behind. On a slow machine Shutdown gives up on a folder
+// that isn't there yet, and a journal goes on after it.
+func leftBy(t *testing.T, st, next *Store, root string) *recovery.Folder {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		folders, err := filepath.Glob(filepath.Join(root, "[^.]*"))
+		return err == nil && len(folders) > 0
+	}, time.Minute, 5*time.Millisecond)
+	st.Shutdown()
+	var folders []*recovery.Folder
+	require.Eventually(t, func() bool {
+		folders = next.Recovery.Claim(10)
+		return len(folders) > 0
+	}, time.Minute, 5*time.Millisecond)
+	require.Len(t, folders, 1)
+	return folders[0]
+}
+
+// cameBack ends the store and opens the only document it left behind in another one.
+func cameBack(t *testing.T, st *Store, root string) (s *Session, draftLost bool) {
+	t.Helper()
+	next := keepingStore(t, root)
+	s, draftLost, err := next.Recover(t.Context(), leftBy(t, st, next, root), nil, true)
+	require.NoError(t, err)
+	return s, draftLost
+}
+
+func TestTheUsersAnswerAboutASignatureComesBack(t *testing.T) {
+	t.Run("agreed", func(t *testing.T) {
+		root := t.TempDir()
+		st := keepingStore(t, root)
+		s := openEditing(t, st, signedFile(t), "")
+		require.Equal(t, CodeSigned, code(tryEdit(t.Context(), s, rotateFirst, false)))
+		require.NoError(t, tryEdit(t.Context(), s, rotateFirst, true))
+		s, _ = cameBack(t, st, root)
+		assert.NoError(t, tryEdit(t.Context(), s, rotateFirst, false))
+		save(t, s, SaveOptions{})
+		assert.Equal(t, false, s.Document()["signed"])
+		edit(t, s, `{"type":"meta.set","title":"after the save"}`)
+		next, _ := cameBack(t, s.store, root)
+		assert.Equal(t, false, next.Document()["signed"], "the file was written without it")
+		assert.NoError(t, tryEdit(t.Context(), next, rotateFirst, false))
+	})
+	t.Run("not asked", func(t *testing.T) {
+		root := t.TempDir()
+		st := keepingStore(t, root)
+		s := openEditing(t, st, signedFile(t), "")
+		edit(t, s, `{"type":"meta.set","title":"allowed"}`)
+		page := s.Snapshot().State.Pages[0].ID
+		require.NoError(t, s.Draft(s.Snapshot().Rev, []jsontext.Value{jsontext.Value(`{"type":"pages.rotate","pages":["` + page + `"],"by":90}`)}))
+		s, draftLost := cameBack(t, st, root)
+		assert.True(t, draftLost, "an unfinished change must not break the signature")
+		assert.Equal(t, 2, s.Snapshot().Rev)
+		assert.Equal(t, CodeSigned, code(tryEdit(t.Context(), s, rotateFirst, false)))
+	})
+}
+
+// The history holds 200 steps, so the state at the beginning of the log is one that undo doesn't reach any more.
+func TestALongHistoryComesBackWithTheSourcesItStillNeeds(t *testing.T) {
+	root := t.TempDir()
+	st := keepingStore(t, root)
+	s := openEditing(t, st, pdftest.Text(1), "")
+	other := filepath.Join(t.TempDir(), "other.pdf")
+	require.NoError(t, os.WriteFile(other, pdftest.Image(), 0o600))
+	insert := `{"type":"pages.insert","after":null,"from":{"kind":"file","path":"` + other + `"}}`
+	edit(t, s, insert)
+	edit(t, s, `{"type":"pages.delete","pages":["`+s.Snapshot().State.Pages[0].ID+`"]}`)
+	for range 210 {
+		edit(t, s, rotateFirst)
+	}
+	edit(t, s, insert)
+	before := s.Snapshot()
+	history := s.history
+	require.Nil(t, s.Source("s2"), "forgotten")
+
+	s, _ = cameBack(t, st, root)
+	assert.Equal(t, before, s.Snapshot())
+	assert.Equal(t, history, s.history)
+	assert.Nil(t, s.Source("s2"))
+	edit(t, s, insert)
+	assert.NotNil(t, s.Source("s4"), "a number that was never used")
+}
+
+func TestTheAppDoesNotEndBetweenAWriteAndTheEntryAboutIt(t *testing.T) {
+	root := t.TempDir()
+	st := keepingStore(t, root)
+	s := openEditing(t, st, pdftest.Text(1), "")
+	edit(t, s, rotateFirst)
+	// Syncing the folder is the last step of the write. After it the save waits for mu.
+	written := make(chan struct{})
+	var once sync.Once
+	hookSync(t, func(_ string, folder bool) error {
+		if folder {
+			once.Do(func() { s.mu.Lock(); close(written) })
+		}
+		return nil
+	})
+	saved, ended := make(chan error, 1), make(chan struct{})
+	go func() { _, err := s.Save(t.Context(), SaveOptions{}); saved <- err }()
+	<-written
+	go func() { defer close(ended); st.Shutdown() }()
+	select {
+	case <-ended:
+		t.Error("the app has ended")
+	case <-time.After(300 * time.Millisecond):
+	}
+	s.mu.Unlock()
+	require.NoError(t, <-saved)
+	<-ended
+	require.Empty(t, keepingStore(t, root).Recovery.Claim(1))
+
+	_, err := s.Save(t.Context(), SaveOptions{Path: filepath.Join(t.TempDir(), "late.pdf")})
+	require.ErrorIs(t, err, context.Canceled, "nothing would wait for it")
+}
+
+func TestARecoveryThatIsStoppedCanBeRepeated(t *testing.T) {
+	root := t.TempDir()
+	st := keepingStore(t, root)
+	s := openEditing(t, st, pdftest.Text(2), "")
+	edit(t, s, rotateFirst)
+	before := s.Snapshot()
+	next := keepingStore(t, root)
+	folder := leftBy(t, st, next, root)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, _, err := next.Recover(ctx, folder, nil, true)
+	require.Error(t, err)
+	assert.Empty(t, next.all())
+	s, _, err = next.Recover(t.Context(), folder, nil, true)
+	require.NoError(t, err)
+	assert.Equal(t, before, s.Snapshot())
+}
+
+// Otherwise a slow computer would lose the document for good.
+func TestChangesThatTakeTooLongAreNotDamaged(t *testing.T) {
+	st := keepingStore(t, t.TempDir())
+	s := openEditing(t, st, pdftest.Text(1), "")
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	content := recovery.Content{
+		Start:   recovery.Start{Pages: []string{"p1"}},
+		Entries: []recovery.Entry{{Record: doc.Record{Action: doc.ActionApply, Op: &doc.PagesRotate{Pages: []string{"p1"}, By: 90}}}},
+	}
+	err := s.replay(ctx, content, false)
+	require.ErrorIs(t, err, context.Canceled)
+	require.NotErrorIs(t, err, recovery.ErrDamaged)
+}
+
+func TestAFileIsTheSameOnADeviceWithAnotherNumber(t *testing.T) {
+	for now, same := range map[string]bool{
+		"66:12:3000:170": true,
+		"67:12:3000:170": true,
+		"66:13:3000:170": false,
+		"66:12:3001:170": false,
+		"66:12:3000:171": false,
+		"":               false,
+	} {
+		assert.Equal(t, same, sameFile("66:12:3000:170", now), now)
+	}
+	assert.False(t, sameFile("", ""))
+}
+
+// The owner's password lifts the restrictions, so without it none of the changes would be allowed.
+func TestAFileOpenedWithTheOwnersPasswordNeedsItAgain(t *testing.T) {
+	root := t.TempDir()
+	st := keepingStore(t, root)
+	s := openEditing(t, st, pdftest.Locked(), "owner")
+	if s.info.Restricted() {
+		t.Skip("the engine doesn't take the owner's password")
+	}
+	edit(t, s, rotateFirst)
+	before := s.Snapshot()
+	next := keepingStore(t, root)
+	folder := leftBy(t, st, next, root)
+	assert.True(t, folder.Locked)
+	_, _, err := next.Recover(t.Context(), folder, []string{"guess"}, true)
+	assert.Equal(t, engine.CodePassword, code(err))
+	s, _, err = next.Recover(t.Context(), folder, []string{"owner"}, true)
+	require.NoError(t, err)
+	assert.Equal(t, before, s.Snapshot())
+}
+
+func TestChangesThatDoNotFitAreDamagedAndQuoteNothing(t *testing.T) {
+	data := pdftest.Password()
+	page := []doc.InsertedPage{{ID: "p7", SourcePage: doc.SourcePage{Index: 5, Box: doc.A4}}}
+	for name, test := range map[string]struct {
+		pages  []string
+		op     doc.Operation
+		source []byte
+	}{
+		"other pages than the file has": {pages: []string{"p1"}},
+		"a page nobody has":             {op: &doc.PagesDelete{Pages: []string{"p123456"}}},
+		"a file that is missing":        {op: &doc.PagesInsert{Source: "s2", Pages: page}},
+		"a file with too few pages":     {op: &doc.PagesInsert{Source: "s2", Pages: page}, source: pdftest.Text(5)},
+		"a file that isn't a PDF":       {op: &doc.PagesInsert{Source: "s2", Pages: page}, source: []byte("text")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			st := keepingStore(t, root)
+			start := recovery.Start{Path: "/nowhere/a.pdf", Identity: "1:2:3:4", Pages: []string{"p1", "p2", "p3"}}
+			if test.pages != nil {
+				start.Pages = test.pages
+			}
+			// With this clock Close waits as long as it takes, also on a slow machine.
+			synctest.Test(t, func(*testing.T) {
+				journal := recovery.Open(root).Begin(start, recovery.Source{Reader: bytes.NewReader(data), Size: int64(len(data))}, pdftest.UserPassword, st.Unkept)
+				journal.Clean(false)
+				if test.op != nil {
+					var source *recovery.Source
+					if test.source != nil {
+						source = &recovery.Source{Reader: bytes.NewReader(test.source), Size: int64(len(test.source))}
+					}
+					journal.Append(recovery.Entry{Record: doc.Record{Action: doc.ActionApply, Op: test.op}}, source)
+				}
+				journal.Close()
+			})
+			_, _, err := st.Recover(t.Context(), st.Recovery.Claim(1)[0], []string{pdftest.UserPassword}, true)
+			require.Error(t, err)
+			if name != "a file that isn't a PDF" {
+				assert.ErrorIs(t, err, recovery.ErrDamaged)
+			}
+			assert.NotContains(t, err.Error(), "p123456")
+			assert.Empty(t, st.all())
+		})
+	}
+}

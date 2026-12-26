@@ -21,14 +21,15 @@ const APIVersion = 1
 const maxLineSize = 16 << 20
 
 type Backend struct {
-	version string
-	bus     *ipc.EventBus
-	server  *ipc.Server
-	done    chan error
-	engine  engine.Engine
-	tiles   *tiles.Store
-	modules []module
-	close   sync.Once
+	version  string
+	bus      *ipc.EventBus
+	server   *ipc.Server
+	done     chan error
+	engine   engine.Engine
+	tiles    *tiles.Store
+	modules  []module
+	recovery *recoveryModule
+	close    sync.Once
 }
 
 func Start(ctx context.Context, appID, version string) (*Backend, error) {
@@ -85,22 +86,30 @@ func (b *Backend) SocketPath() string { return b.server.SocketPath() }
 
 func (b *Backend) Done() <-chan error { return b.done }
 
-// Close may run twice: once when the UI exits, once when the process leaves normally.
-func (b *Backend) Close() {
+// Close is for a plain end. Only the first of Close and UIExited does something.
+func (b *Backend) Close() { b.close.Do(b.shutdown) }
+
+// UIExited closes after the interface ended by itself. A document brought back a moment ago may have been the cause.
+func (b *Backend) UIExited() {
 	b.close.Do(func() {
-		b.server.Close()
-		for _, m := range b.modules {
-			if c, ok := m.(closer); ok {
-				c.Close()
-			}
-		}
-		if err := b.engine.Close(); err != nil {
-			log.Warnf("close engine: %v", err)
-		}
-		if err := b.tiles.Close(); err != nil {
-			log.Warnf("remove tile folder: %v", err)
-		}
+		b.recovery.blamed = true
+		b.shutdown()
 	})
+}
+
+func (b *Backend) shutdown() {
+	b.server.Close()
+	for _, m := range b.modules {
+		if c, ok := m.(closer); ok {
+			c.Close()
+		}
+	}
+	if err := b.engine.Close(); err != nil {
+		log.Warnf("close engine: %v", err)
+	}
+	if err := b.tiles.Close(); err != nil {
+		log.Warnf("remove tile folder: %v", err)
+	}
 }
 
 func (b *Backend) replayState(topics []string, _ *ipc.Subscriber) {

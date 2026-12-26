@@ -4,7 +4,8 @@ import QtQuick
 import Quickshell
 
 Singleton {
-    property bool connected: true
+    // turning true is what a start of the app looks like
+    property bool connected: false
     property var calls: []
     property var handlers: ({})
 

@@ -25,6 +25,7 @@ Item {
     property string unchanged: ""
     property var sent: null
     readonly property bool unsent: opened && editor.text !== unchanged
+    readonly property string typed: editor.text
 
     property int asked: 0
 

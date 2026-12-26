@@ -189,12 +189,12 @@ func TestBlankTextBoxesThatAlreadyExistKeepWorking(t *testing.T) {
 		blank := emptied
 		blank.ID = "a-blank"
 		records := []Record{
-			{ActionApply, &AnnotAdd{Annots: []PageAnnot{{page, added}}}},
-			{ActionApply, &AnnotUpdate{Page: page, Annot: emptied, Look: true}},
+			{Action: ActionApply, Op: &AnnotAdd{Annots: []PageAnnot{{page, added}}}},
+			{Action: ActionApply, Op: &AnnotUpdate{Page: page, Annot: emptied, Look: true}},
 			{Action: ActionUndo}, {Action: ActionRedo},
-			{ActionApply, &AnnotAdd{Annots: []PageAnnot{{page, blank}}}},
+			{Action: ActionApply, Op: &AnnotAdd{Annots: []PageAnnot{{page, blank}}}},
 		}
-		repeated, err := Replay(base, records)
+		repeated, err := Replay(t.Context(), base, records)
 		require.NoError(t, err)
 		require.Equal(t, id, repeated.State().Pages[0].Added[0].ID)
 		require.Empty(t, repeated.State().Pages[0].Added[0].Text)

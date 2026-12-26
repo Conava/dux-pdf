@@ -309,6 +309,8 @@ shot note-narrow
 size 420 600
 theme true
 stop "$APP"
+# or the unsaved changes would come back instead of the start page
+rm -r "$W/state/dpdf/recovery"
 # only for the app: where the locale isn't installed, "qs ipc" would print a warning in front of each reply
 export LANG=ar_EG.UTF-8
 ask() { LC_ALL=C.UTF-8 DPDF_LOG_LEVEL=warn dpdf qs ipc -p "$W/tree" call headless "$@"; }

@@ -24,7 +24,7 @@ test("tabs and their edit queue", { skip: missing }, async t => {
 
     const env = { PATH: process.env.PATH, LANG: "C.UTF-8", HOME: dir, XDG_RUNTIME_DIR: path.join(dir, "run"),
         QT_QPA_PLATFORM: "offscreen", QT_QPA_PLATFORMTHEME: "none", QML_DISABLE_DISK_CACHE: "1", NO_COLOR: "1" };
-    const run = spawnSync("qs", ["-p", tree], { env, encoding: "utf8", timeout: 30000 });
+    const run = spawnSync("qs", ["-p", tree], { env, encoding: "utf8", timeout: 60000 });
     const output = run.stdout + run.stderr;
     const lines = output.split("\n").map(line => line.match(/(pass|fail) (.*)$|\bdone$/)).filter(Boolean);
     assert.ok(lines.some(line => line[0] === "done"), output);

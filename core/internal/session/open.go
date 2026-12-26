@@ -19,6 +19,7 @@ import (
 	"github.com/Conava/dux-pdf/core/internal/desktop"
 	"github.com/Conava/dux-pdf/core/internal/doc"
 	"github.com/Conava/dux-pdf/core/internal/engine"
+	"github.com/Conava/dux-pdf/core/internal/recovery"
 	"github.com/Conava/dux-pdf/core/internal/tiles"
 )
 
@@ -30,6 +31,10 @@ type Config struct {
 	Closed  func(docID string)
 	// Dropped is called for a source of an open document that no page can use any more. It may be nil.
 	Dropped func(src *engine.Source)
+	// Recovery keeps the changes for the case of a crash. Without it nothing is kept.
+	Recovery *recovery.Dir
+	// Unkept is called for each document whose changes can't be kept. It must not wait for the document.
+	Unkept func(err error)
 }
 
 // Store is safe for concurrent use.
@@ -120,6 +125,7 @@ func (st *Store) New(ctx context.Context) (*Session, error) {
 	state := *s.history.State()
 	state.Meta.Author = st.author()
 	s.history = doc.NewHistory(&state)
+	s.kept.opened = &state
 	s.mode = Edit
 	st.list(s)
 	return s, nil
@@ -171,6 +177,7 @@ func (st *Store) newSession(ctx context.Context, file *engine.Source) (*Session,
 		return nil, err
 	}
 	s.history = doc.NewHistory(state)
+	s.kept.opened = state
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	st.mu.Lock()
 	st.lastDoc++
@@ -350,6 +357,10 @@ func (st *Store) Close(docID string, discard bool) error {
 	if st.Closed != nil {
 		st.Closed(docID)
 	}
+	// It may still be copying the files that are closed next.
+	if s.kept.journal != nil {
+		s.kept.journal.Remove()
+	}
 	st.release(s)
 	st.running.Go(debug.FreeOSMemory)
 	return nil
@@ -375,6 +386,7 @@ func (st *Store) Shutdown() {
 	}
 	st.mu.Unlock()
 	st.running.Wait()
+	st.leaveKept()
 }
 
 // Writing the list can take longer than opening the file, so nothing waits for it.

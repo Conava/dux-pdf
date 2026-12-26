@@ -1,8 +1,17 @@
 package doc
 
-import "slices"
+import (
+	"slices"
+	"unsafe"
+)
 
-const maxSteps = 200
+const (
+	maxSteps = 200
+	// The oldest steps go earlier when all of them together copied more bytes than maxCopied. That takes a page with
+	// thousands of annotations, which every change of one of them copies.
+	maxCopied = 256 << 20
+	minSteps  = 3
+)
 
 // History is not safe for concurrent use.
 type History struct {
@@ -19,6 +28,7 @@ type step struct {
 	op     Operation
 	state  *State
 	change Change
+	copied int
 }
 
 func NewHistory(base *State) *History {
@@ -39,21 +49,55 @@ func (h *History) State() *State {
 // An op that changes nothing adds no step.
 func (h *History) Apply(op Operation) (Change, error) {
 	ids := h.ids
-	next, change, err := op.Apply(h.State(), &ids)
-	if err != nil || next == h.State() {
+	before := h.State()
+	next, change, err := op.Apply(before, &ids)
+	if err != nil || next == before {
 		return Change{}, err
 	}
 	h.ids = ids
-	h.steps = append(slices.Delete(h.steps, h.applied, len(h.steps)), step{op, next, change})
+	h.steps = append(slices.Delete(h.steps, h.applied, len(h.steps)), step{op, next, change, copied(before, next)})
 	h.applied++
 	h.rev++
-	if len(h.steps) > maxSteps {
+	for len(h.steps) > maxSteps || len(h.steps) > minSteps && h.copied() > maxCopied {
 		h.base = h.steps[0].state
 		h.steps = slices.Delete(h.steps, 0, 1)
 		h.applied--
 		h.dropped++
 	}
 	return change, nil
+}
+
+func (h *History) copied() int {
+	sum := 0
+	for i := range h.steps {
+		sum += h.steps[i].copied
+	}
+	return sum
+}
+
+// copied is how many bytes next holds in lists and pages of its own, which it doesn't share with s.
+func copied(s, next *State) int {
+	size := ownBytes(s.Pages, next.Pages)
+	if size == 0 {
+		return 0
+	}
+	inserted := max(0, len(next.Pages)-len(s.Pages))
+	size += inserted * int(unsafe.Sizeof(Page{}))
+	// Operations that move pages to other places don't copy them.
+	for i, was := range s.Pages[:min(len(s.Pages), len(next.Pages))] {
+		if page := next.Pages[i]; page != was && page.ID == was.ID {
+			size += int(unsafe.Sizeof(*page))
+			size += ownBytes(was.Added, page.Added) + ownBytes(was.Changed, page.Changed) + ownBytes(was.Deleted, page.Deleted)
+		}
+	}
+	return size
+}
+
+func ownBytes[T any](was, list []T) int {
+	if len(list) == 0 || len(was) > 0 && &was[0] == &list[0] {
+		return 0
+	}
+	return len(list) * int(unsafe.Sizeof(list[0]))
 }
 
 func (h *History) Undo() (Change, bool) {

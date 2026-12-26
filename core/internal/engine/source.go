@@ -82,6 +82,9 @@ func sourceFromFile(file *os.File, password string) (*Source, error) {
 
 func (s *Source) Size() int64 { return s.size }
 
+// ReaderAt is an *os.File for a file that is too large for memory, so it can be copied without reading it.
+func (s *Source) ReaderAt() io.ReaderAt { return s.reader }
+
 // Call Engine.Forget first.
 func (s *Source) Close() error {
 	if c, ok := s.reader.(io.Closer); ok {

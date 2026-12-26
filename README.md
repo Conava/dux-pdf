@@ -16,6 +16,8 @@ It takes the shell's colors, fonts, corners and motion, and works without the sh
 
 A document opens in browse mode. There, only highlighting a selection and editing or deleting a single annotation change it. Everything else needs edit mode (Ctrl+E). Before a change breaks a digital signature, the app asks.
 
+Unsaved changes come back at the next start after a crash, including what you were typing or drawing. Those of a PDF with a password are kept encrypted, and its tab asks for the password first.
+
 ## Build and run
 
 You need Go 1.27.3 or newer, git, make and [dux-qt-runtime](https://github.com/duxlabs-dev/dux-qt-runtime) (`dux-qt-runtime`, on Debian and Ubuntu `libdux-qt-runtime0`). The open and save dialogs come from the desktop portal. Text boxes use the installed fonts.
@@ -40,7 +42,7 @@ dpdf --new                # start a new document
 dpdf run -d               # run in the background
 dpdf restart              # restart, after asking about unsaved changes
 dpdf kill                 # close every window, after asking about unsaved changes
-dpdf kill --force         # end the app at once, unsaved changes are lost
+dpdf kill --force         # end the app at once, unsaved changes come back at the next start
 dpdf ipc describe         # list the methods for scripts
 ```
 
@@ -68,7 +70,8 @@ Arrows move a selected annotation, Enter edits it and Delete removes it. In the 
 
 ## Known limits
 
-- Unsaved changes are lost if the app crashes, and tabs are not restored.
+- Tabs without unsaved changes are not restored after a crash.
+- From its first change until it is closed, a PDF has a copy in `~/.local/state/dpdf/recovery` that can take as much space as the file itself.
 - On GNOME and KDE a window may not come to the front when a file opens in it.
 - Text boxes can't use color fonts (COLR, SVG) and some CFF2 fonts. Without another font for a character, it is refused.
 - Page labels don't move with their pages. Pages from another PDF lose their internal links, form fields, tags and outline entries.

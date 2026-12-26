@@ -30,6 +30,8 @@ func (b *Backend) newModules() []module {
 	desk := desktop.New(b.bus)
 	config := settings.New()
 	var texts *textModule
+	left := newRecoveryModule(b.bus)
+	b.recovery = left
 	store := session.NewStore(session.Config{
 		Engine:  b.engine,
 		Desktop: desk,
@@ -40,7 +42,10 @@ func (b *Backend) newModules() []module {
 			b.tiles.CloseDocument(docID)
 			texts.CloseDocument(docID)
 		},
+		Recovery: left.dir,
+		Unkept:   left.unkept,
 	})
+	left.store = store
 	texts = newTextModule(b.engine, store, b.bus)
 	desk.SetLocator(store.Locate)
 	ui := &desktopModule{
@@ -65,11 +70,13 @@ func (b *Backend) newModules() []module {
 			}
 			return own.Path
 		},
+		forget:    store.DropKept,
 		terminate: func() { _ = syscall.Kill(os.Getpid(), syscall.SIGTERM) },
 	}
 	ui.takeOpenEnv()
 	return []module{
 		ui,
+		left, // ends before the documents do
 		&documentsModule{store: store, lines: texts.text.Lines},
 		texts,
 		&editModule{store: store, text: texts.text},

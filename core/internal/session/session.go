@@ -11,6 +11,7 @@ import (
 	"github.com/Conava/dux-pdf/core/internal/desktop"
 	"github.com/Conava/dux-pdf/core/internal/doc"
 	"github.com/Conava/dux-pdf/core/internal/engine"
+	"github.com/Conava/dux-pdf/core/internal/recovery"
 )
 
 // The codes are part of the socket API.
@@ -94,6 +95,9 @@ type Session struct {
 	lastSource int
 	position   *desktop.Position
 	stopScan   context.CancelFunc
+	scanID     any // of the scan that stopScan ends, as the client sent it
+
+	kept kept // guarded by changing
 }
 
 type Mutation struct {
@@ -137,6 +141,7 @@ func (s *Session) Mutate(ctx context.Context, m Mutation, build func(env doc.Env
 		return Result{}, err
 	}
 	if event != nil {
+		s.keep(doc.Record{Action: doc.ActionApply, Op: op}, nil)
 		s.store.Publish("doc", event)
 	}
 	return result, nil
@@ -269,15 +274,15 @@ func (s *Session) signed() bool { return s.info.Signatures > 0 && !s.unsigned }
 
 // While browsing it only takes back what was changed since browsing began.
 func (s *Session) Undo(baseRev int) (Result, error) {
-	return s.step(baseRev, s.canUndo, func() (doc.Change, bool) { return s.history.Undo() })
+	return s.step(baseRev, doc.ActionUndo, s.canUndo, func() (doc.Change, bool) { return s.history.Undo() })
 }
 
 func (s *Session) Redo(baseRev int) (Result, error) {
-	return s.step(baseRev, s.canRedo, func() (doc.Change, bool) { return s.history.Redo() })
+	return s.step(baseRev, doc.ActionRedo, s.canRedo, func() (doc.Change, bool) { return s.history.Redo() })
 }
 
 // step doesn't ask about signatures: whatever broke one was agreed to when it was done first.
-func (s *Session) step(baseRev int, can func() bool, do func() (doc.Change, bool)) (Result, error) {
+func (s *Session) step(baseRev int, action doc.Action, can func() bool, do func() (doc.Change, bool)) (Result, error) {
 	s.changing.Lock()
 	defer s.changing.Unlock()
 	s.mu.Lock()
@@ -302,6 +307,7 @@ func (s *Session) step(baseRev int, can func() bool, do func() (doc.Change, bool
 	if err != nil {
 		return Result{}, err
 	}
+	s.keep(doc.Record{Action: action}, nil)
 	s.store.Publish("doc", event)
 	return result, nil
 }
@@ -370,7 +376,9 @@ func (s *Session) Saved(snap Snapshot, path, identity string) {
 	s.savedRev = snap.Rev
 	s.info.Modified = time.Now()
 	event := s.event(doc.Change{})
+	saved := &recovery.Saved{Path: path, Identity: identity, Unsigned: s.unsigned}
 	s.mu.Unlock()
+	s.keep(doc.Record{Action: doc.ActionSaved, Rev: snap.Rev - 1}, saved)
 	if moved {
 		s.store.addRecent(path)
 	}
@@ -408,12 +416,12 @@ func title(path string) string {
 	return filepath.Base(path)
 }
 
-// Each entry is id, width, height and revision.
-func pageList(state *doc.State) [][4]any {
-	pages := make([][4]any, len(state.Pages))
+// Each entry is id, width, height, revision and quarter turns.
+func pageList(state *doc.State) [][5]any {
+	pages := make([][5]any, len(state.Pages))
 	for i, page := range state.Pages {
 		width, height := page.Size()
-		pages[i] = [4]any{page.ID, width, height, page.Rev}
+		pages[i] = [5]any{page.ID, width, height, page.Rev, page.Rotation}
 	}
 	return pages
 }

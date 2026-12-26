@@ -22,12 +22,20 @@ Singleton {
 
     property bool windowActive: false
 
-    // path to what waits for the backend to have closed the file
+    // path to {running, waiting}: how many tabs of the file are being closed, and what to do after the last one
     property var closing: ({})
     // ids of the documents being closed, whose changes the user gave up before
     readonly property var leaving: new Set()
     // {docId, path} of documents whose tab was gone when they arrived
     property var orphans: []
+
+    readonly property bool connected: Backend.connected
+    // what to do once it is known what a crash left behind, null while nothing asks for that
+    property var early: null
+    // {life, params, callback} of documents to bring back, one after the other
+    property var recoveries: []
+    property bool recovering: false
+    property bool toldRecovered: false
 
     // {document, effect: "file" or "copy", method, proceed(), cancel()}; exactly one of the two has to be called
     signal signatureQuestion(var request)
@@ -37,6 +45,10 @@ Singleton {
     signal opened
 
     function open(paths: var): void {
+        if (early) {
+            early.push(() => open(paths));
+            return;
+        }
         let first = null;
         for (const path of paths) {
             const known = tabs.find(tab => tab.path === path);
@@ -83,6 +95,10 @@ Singleton {
     }
 
     function create(): void {
+        if (early) {
+            early.push(create);
+            return;
+        }
         const document = add("", I18n.tr("Untitled", "name of a new document"));
         current = document;
         document.create();
@@ -96,8 +112,12 @@ Singleton {
             return;
         document.closed = true;
         document.life.over = true;
-        if (document.docId)
-            closeFile(document.docId, document.path);
+        if (document.recovery)
+            closeFile(document.path, "recovery.discard", {
+                "id": document.recovery
+            });
+        else if (document.docId)
+            closeDocument(document.docId, document.path);
         const left = tabs.filter(tab => tab !== document);
         if (current === document)
             current = left[Math.min(index, left.length - 1)] ?? null;
@@ -200,22 +220,32 @@ Singleton {
                 }, callback);
         };
         if (closing[path])
-            closing[path].push(open);
+            closing[path].waiting.push(open);
         else
             open();
     }
 
-    function closeFile(docId: string, path: string): void {
-        closing[path] = closing[path] ?? [];
+    function closeDocument(docId: string, path: string): void {
         leaving.add(docId);
-        Backend.call("doc.close", {
+        closeFile(path, "doc.close", {
             "docId": docId,
             "discard": true
-        }, () => {
-            leaving.delete(docId);
-            const waiting = closing[path] ?? [];
+        });
+    }
+
+    function closeFile(path: string, method: string, params: var): void {
+        const file = closing[path] ?? {
+            "running": 0,
+            "waiting": []
+        };
+        file.running++;
+        closing[path] = file;
+        Backend.call(method, params, () => {
+            leaving.delete(params.docId);
+            if (--file.running > 0)
+                return;
             delete closing[path];
-            for (const open of waiting)
+            for (const open of file.waiting)
                 open();
         });
     }
@@ -230,15 +260,80 @@ Singleton {
         dropOrphans();
     }
 
-    // A tab that is still loading may be about to get one of them, under this path or a link to it.
+    // Again after a lost connection, when some of them may have a tab already.
+    function listRecoverable(): void {
+        early = early ?? [];
+        Backend.call("recovery.list", null, answer => {
+            const listed = (answer.documents ?? []).filter(entry => !tabs.some(tab => tab.recovery === entry.id));
+            const found = listed.map(entry => {
+                const document = add(entry.path, entry.title || I18n.tr("Untitled", "name of a new document"));
+                document.recovery = entry.id;
+                if (entry.locked)
+                    document.stage = "password";
+                else
+                    document.load("");
+                return document;
+            });
+            const held = early ?? [];
+            early = null;
+            for (const run of held)
+                run();
+            current = current ?? found[0] ?? null;
+            recoverNext();
+        });
+    }
+
+    function recover(life: var, id: string, password: string, callback: var): void {
+        recoveries.push({
+            "life": life,
+            "params": password ? {
+                "id": id,
+                "password": password
+            } : {
+                "id": id
+            },
+            "callback": callback
+        });
+        recoverNext();
+    }
+
+    function recoverNext(): void {
+        recoveries = recoveries.filter(entry => !entry.life.over);
+        if (recovering || !Backend.connected || recoveries.length === 0)
+            return;
+        const next = recoveries.shift();
+        recovering = true;
+        Backend.call("recovery.open", next.params, answer => {
+            recovering = false;
+            // goes again once the connection is back
+            if (!Backend.connected) {
+                recoveries.unshift(next);
+                return;
+            }
+            if (!next.life.over)
+                next.callback(answer);
+            recoverNext();
+        });
+    }
+
+    function tellRecovered(draftLost: bool): void {
+        if (draftLost)
+            ToastService.show(I18n.tr("An unfinished text or drawing couldn't be brought back", "toast after a crash"));
+        else if (!toldRecovered)
+            ToastService.show(I18n.tr("Unsaved changes are back", "toast after a crash"));
+        toldRecovered = true;
+    }
+
+    // A tab that is still loading may be about to get one of them, under this path or a link to it. One that comes
+    // back after a crash always gets a document of its own.
     function dropOrphans(): void {
-        if (orphans.length === 0 || tabs.some(tab => tab.stage === "loading"))
+        if (orphans.length === 0 || tabs.some(tab => tab.stage === "loading" && !tab.recovery))
             return;
         const left = orphans;
         orphans = [];
         for (const orphan of left) {
             if (!find(orphan.docId))
-                closeFile(orphan.docId, orphan.path);
+                closeDocument(orphan.docId, orphan.path);
         }
     }
 
@@ -261,6 +356,10 @@ Singleton {
         }
     }
 
+    onConnectedChanged: {
+        if (connected)
+            listRecoverable();
+    }
     // files from outside go to the window used last
     onWindowActiveChanged: {
         if (windowActive)
@@ -271,6 +370,7 @@ Singleton {
         Backend.subscribe("doc", event => find(event.docId)?.applyEvent(event));
         Backend.subscribe("annots", event => find(event.docId)?.annotsFound(event));
         Backend.subscribe("search", event => find(event.docId)?.searchFound(event));
+        Backend.subscribe("recovery", event => ToastService.show(event.code === "NOSPACE" ? I18n.tr("The disk is full. Changes can't be kept in case of a crash.", "toast") : I18n.tr("Changes can't be kept in case of a crash. Save your work.", "toast")));
     }
 
     Component {

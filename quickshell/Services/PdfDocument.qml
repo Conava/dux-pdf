@@ -11,6 +11,10 @@ QtObject {
     property string errorCode: ""
     property bool passwordWrong: false
     property bool unlocking: false
+    // the name of the file the password is for, empty for the document itself
+    property string passwordName: ""
+    // what the backend calls the unsaved changes a crash left behind, empty once they are back or can't be
+    property string recovery: ""
 
     property string docId: ""
     property string path: ""
@@ -27,7 +31,7 @@ QtObject {
     property bool needsPassword: false
     property bool signed: false
     property int tilePx: 1024
-    // [id, width, height, rev] each, in points as displayed
+    // [id, width, height, rev, quarter turns] each, the size in points as displayed
     property var pages: []
 
     property int saves: 0
@@ -68,7 +72,11 @@ QtObject {
         stage = "loading";
         unlocking = password !== "";
         passwordWrong = false;
-        Documents.openFile(life, path, password, answer => finishLoading(answer, password !== ""));
+        const callback = answer => finishLoading(answer, password !== "");
+        if (recovery)
+            Documents.recover(life, recovery, password, callback);
+        else
+            Documents.openFile(life, path, password, callback);
     }
 
     function create(): void {
@@ -77,14 +85,23 @@ QtObject {
 
     function finishLoading(answer: var, triedPassword: bool): void {
         unlocking = false;
+        const recovered = recovery !== "";
         if (answer.ok) {
             if (answer.existing && Documents.showOpen(answer.docId, root))
                 return;
+            recovery = "";
             fill(answer);
+            if (recovered)
+                Documents.tellRecovered(answer.draftLost ?? false);
+        } else if (answer.code === "PASSWORD") {
+            passwordWrong = answer.wrong ?? triedPassword;
+            passwordName = answer.name ?? "";
+            stage = "password";
         } else {
-            passwordWrong = answer.code === "PASSWORD" && triedPassword;
-            errorCode = answer.code;
-            stage = answer.code === "PASSWORD" ? "password" : "failed";
+            // for any other reason the changes are still stored, and the next start tries again
+            errorCode = !recovered ? answer.code : ["RECOVERY", "NODOC"].includes(answer.code) ? "RECOVERY" : "LATER";
+            recovery = "";
+            stage = "failed";
         }
         Documents.dropOrphans();
     }

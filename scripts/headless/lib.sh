@@ -7,6 +7,9 @@
 #                    release, right press and release, pause, wheel, sideways wheel
 #   check NAME VALUE LIMIT  fails the run when VALUE is higher
 #   frames LINE      frame times since that line of app.log; needs "# headless-wayland-log" at the top
+#   launch_app [ARGS...]  as a user starts it, in the background. It sets $APP and $UI too, each a list with several windows
+#   crash_app        SIGKILL for all of it at once
+#   backend COMMAND...    see backend.py. It talks to the window in $AT, or the only one
 failed=0
 fact() { echo "$1" | tee -a "$W/out/facts.txt"; }
 fail() {
@@ -66,3 +69,33 @@ pointer() {
     fi
     echo "$*" >&9
 }
+
+# the windows that run, and their backends: a killed one leaves its files in the runtime folder
+app_windows() {
+    local f
+    for f in $(ls -tr "$XDG_RUNTIME_DIR"/dpdf-*.pid 2>/dev/null); do kill -0 "$(cat "$f")" 2>/dev/null && cat "$f" && echo; done | grep .
+}
+app_backends() {
+    local ui
+    for ui in ${1:-$(app_windows)}; do grep -lx "$ui" "$XDG_RUNTIME_DIR"/dpdf-*.pid; done | sed 's/.*dpdf-\([0-9]*\)\.pid/\1/'
+}
+app_ready() { [ -n "$(app_windows)" ] && [ "$(DPDF_LOG_LEVEL=warn dpdf qs ipc --pid "$(app_windows | tail -1)" call headless ready 2>/dev/null)" = 1 ]; }
+note_app() { UI=$(app_windows | tr '\n' ' ') APP=$(app_backends | tr '\n' ' '); }
+launch_app() {
+    DPDF_SHELL_DIR=$W/tree dpdf "$@" >>"$W/out/launch.log" 2>&1
+    wait_until "the window" 30 app_ready
+    note_app
+}
+all_gone() {
+    local p
+    for p in "$@"; do kill -0 "$p" 2>/dev/null && return 1; done
+    return 0
+}
+crash_app() {
+    note_app
+    # word splitting is wanted, both are lists
+    kill -9 $APP $UI
+    wait_until "the killed processes to be gone" 5 all_gone $APP $UI
+    APP='' UI=''
+}
+backend() { python3 -I "$(dirname "$LIB")/backend.py" "$XDG_RUNTIME_DIR/dpdf-$(app_backends "${AT:-$(app_windows | tail -1)}").sock" "$@"; }

@@ -13,7 +13,7 @@ The two sides talk over a unix socket, one JSON object per line. Changing one si
 ## Rules
 
 - **Sources never change.** An opened file is immutable. A document is a state: an ordered list of pages, each pointing to a page of a source, plus rotation, annotation changes and metadata. PDFium's copy of a file is only changed for a moment, for example to hide an annotation while drawing, and put back right away.
-- **One path for edits.** Every change is an operation that takes a state and returns a new one, so undo and redo only move between states. A new kind of change is a new operation, never a second path. QML never changes document state itself. Keep operations storable, so they can be replayed.
+- **One path for edits.** Every change is an operation that takes a state and returns a new one, so undo and redo only move between states. A new kind of change is a new operation, never a second path. QML never changes document state itself. Unsaved operations are written to disk and replayed after a crash, so an operation holds everything it needs, and a change to how it is stored or applied raises `recordVersion` in `core/internal/doc/record.go`.
 - **Browse mode changes nothing,** except highlighting a selection, and editing or deleting one annotation from its card. Such a `doc.edit` names that annotation in `only`. The backend enforces it.
 - **A signature is never broken without a question,** and a failed save leaves the original as it was.
 - **Ids, not indexes.** Documents, pages and annotations have opaque ids. Page numbers are never used to address a page across an operation.

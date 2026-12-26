@@ -56,6 +56,8 @@ func TestDocuments(t *testing.T) {
 		"outlineLeadsToPagesAndEnds":              outlineLeadsToPagesAndEnds,
 		"aPageListsItsSafeLinksAndItsAnnotations": aPageListsItsSafeLinksAndItsAnnotations,
 		"aScanFindsTheAnnotationsOfAllPages":      aScanFindsTheAnnotationsOfAllPages,
+		"aScanCountsThePagesItCanNotRead":         aScanCountsThePagesItCanNotRead,
+		"aStoppedScanSendsNothingMore":            aStoppedScanSendsNothingMore,
 		"propertiesDescribeTheDocumentAndItsFile": propertiesDescribeTheDocumentAndItsFile,
 		"readingGoesOnWhereItStopped":             readingGoesOnWhereItStopped,
 		"aNewDocumentIsEmptyAndCanBeClosedAtOnce": aNewDocumentIsEmptyAndCanBeClosedAtOnce,
@@ -186,6 +188,45 @@ func aScanFindsTheAnnotationsOfAllPages(t *testing.T, b *Backend) {
 		}
 	}
 	assert.Equal(t, 5, count)
+}
+
+func aScanCountsThePagesItCanNotRead(t *testing.T, b *Backend) {
+	found := events(t, b, "annots")
+	opened := openFixture(t, b, pdftest.LongComments())
+	call(t, b, "annots.scan", map[string]any{"docId": opened["docId"], "scanId": 1})
+	event := next(t, found)
+	count := len(event["items"].([]any))
+	for event["done"] != true {
+		assert.NotContains(t, event, "failed")
+		event = next(t, found)
+		count += len(event["items"].([]any))
+	}
+	assert.Equal(t, 1, count)
+	assert.Equal(t, 2.0, event["failed"])
+}
+
+func aStoppedScanSendsNothingMore(t *testing.T, b *Backend) {
+	found := events(t, b, "annots")
+	// Without annotations the only event is the one at the end.
+	opened := openFixture(t, b, pdftest.Text(500))
+	send := func(method string, scan any) {
+		t.Helper()
+		require.Equal(t, true, call(t, b, method, map[string]any{"docId": opened["docId"], "scanId": scan})["ok"])
+	}
+	assert.Equal(t, "INVALID", call(t, b, "annots.stop", map[string]any{"docId": opened["docId"]})["code"])
+	send("annots.stop", 1)
+	stacks := make([]byte, 1<<20)
+	for _, id := range []any{1, []any{1}, map[string]any{"a": 1}} {
+		send("annots.scan", id)
+		send("annots.stop", id)
+		require.Eventually(t, func() bool {
+			return !strings.Contains(string(stacks[:runtime.Stack(stacks, true)]), "session.(*Session).scan")
+		}, 20*time.Second, 10*time.Millisecond)
+	}
+	send("annots.scan", 2)
+	send("annots.stop", 1)
+	send("annots.stop", []any{2})
+	assert.Equal(t, 2.0, next(t, found)["scanId"], "stopping another scan leaves this one alone")
 }
 
 func propertiesDescribeTheDocumentAndItsFile(t *testing.T, b *Backend) {

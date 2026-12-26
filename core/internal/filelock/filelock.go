@@ -39,11 +39,18 @@ func Path(name string) string {
 	return filepath.Join(paths.New(appname.Name).SocketDir(), fmt.Sprintf("%s.%d.%s.lock", appname.Name, os.Getuid(), name))
 }
 
+// Hold doesn't wait: another holder gives ErrBusy. The lock lasts until the file is closed or the process ends.
+func Hold(path string) (*os.File, error) { return hold(path, 0) }
+
 func take(name string, patience time.Duration) (*os.File, error) {
 	path := Path(name)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
+	return hold(path, patience)
+}
+
+func hold(path string, patience time.Duration) (*os.File, error) {
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, err
@@ -56,7 +63,7 @@ func take(name string, patience time.Duration) (*os.File, error) {
 		case !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR):
 			file.Close()
 			return nil, err
-		case time.Now().After(deadline):
+		case !time.Now().Before(deadline):
 			file.Close()
 			return nil, ErrBusy
 		}

@@ -4,7 +4,7 @@
 
 const MAX_SIDE = 100000;
 
-// pages holds [id, width, height, rev] in points.
+// Each page starts with its id, width and height, in points.
 function layout(pages, scale, gap, margin, viewWidth) {
     const count = pages.length;
     const result = {

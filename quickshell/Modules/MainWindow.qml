@@ -92,6 +92,9 @@ FloatingWindow {
             if (!dialogOpen && !settingsOpen)
                 root.forceActiveFocus();
             coverFade.restart();
+        } else if (passwordPage.visible) {
+            // finishing a text above took it
+            passwordPage.takeFocus();
         }
     }
 
@@ -138,7 +141,7 @@ FloatingWindow {
         if (quitting)
             stay();
         finishTyping();
-        saveFlow.confirm([document], () => Documents.close(document));
+        saveFlow.confirm([document], false, () => Documents.close(document));
     }
 
     function closeOthers(document: PdfDocument): void {
@@ -146,7 +149,7 @@ FloatingWindow {
         if (quitting)
             stay();
         finishTyping();
-        saveFlow.confirm(others, () => {
+        saveFlow.confirm(others, false, () => {
             for (const other of others)
                 Documents.close(other);
         });
@@ -157,7 +160,7 @@ FloatingWindow {
         commentCard.close();
         if (settingsOpen)
             settings.takeFocus();
-        else
+        else if (!passwordPage.visible)
             root.forceActiveFocus();
         if (shownDocument && !EditState.unsent(shownDocument))
             shownDocument.finishRequested();
@@ -169,7 +172,7 @@ FloatingWindow {
         const round = ++closeRound;
         finishTyping();
         propertiesDialog.finish();
-        saveFlow.confirm(Documents.tabs, dropped => OwnSettings.whenStored(stored => {
+        saveFlow.confirm(Documents.tabs, true, dropped => OwnSettings.whenStored(stored => {
                 if (round !== closeRound)
                     return;
                 if (quitting && stored)
@@ -595,7 +598,7 @@ FloatingWindow {
                             "title": tab?.title || I18n.tr("Untitled", "name of a new document"),
                             "tooltip": tab?.path ? AppPaths.shortenHome(tab.path) : "",
                             "icon": tab?.stage === "password" || tab?.unlocking ? "lock" : "",
-                            "marked": tab?.dirty ?? false
+                            "marked": (tab?.dirty ?? false) || (tab?.recovery ?? "") !== ""
                         };
                     }
                     onActivated: index => Documents.activate(index)
@@ -819,6 +822,8 @@ FloatingWindow {
                 }
 
                 PasswordPage {
+                    id: passwordPage
+
                     anchors.fill: parent
                     visible: window.current?.stage === "password" || (window.current?.unlocking ?? false)
                     document: window.current

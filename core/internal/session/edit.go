@@ -99,19 +99,20 @@ func (s *Session) change(ctx context.Context, m Mutation, build func(doc.Env) (d
 	return result, err
 }
 
-// These are the sources of all states that undo and redo can reach.
-func (s *Session) remembered() map[string]bool {
+// remembered has the sources of all states that undo and redo can reach, each with the highest page index in use.
+func (s *Session) remembered() map[string]int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	used := map[string]bool{s.base: true}
-	last := s.base
+	used := map[string]int{}
+	source, last := s.base, 0
 	add := func(state *doc.State) {
 		for _, page := range state.Pages {
 			// Neighbors mostly share a source, and there can be millions of pages to look at.
-			if page.Source != last {
-				last = page.Source
-				used[last] = true
+			if page.Source != source {
+				used[source] = last
+				source, last = page.Source, used[page.Source]
 			}
+			last = max(last, page.Index)
 		}
 	}
 	add(s.history.State())
@@ -123,6 +124,7 @@ func (s *Session) remembered() map[string]bool {
 	for _, ok := forth.Redo(); ok; _, ok = forth.Redo() {
 		add(forth.State())
 	}
+	used[source] = last
 	return used
 }
 
@@ -145,7 +147,7 @@ func (s *Session) dropForgotten(before []string) {
 	defer s.saving.Unlock()
 	used := s.remembered()
 	for _, id := range before {
-		if !used[id] {
+		if _, ok := used[id]; !ok {
 			if s.store.Dropped != nil {
 				s.store.Dropped(s.Source(id))
 			}

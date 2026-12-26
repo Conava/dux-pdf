@@ -701,6 +701,8 @@ shot two-windows
 UI=$first
 use theme choice 0
 stop $APP
+# or its unsaved change comes back, and closing asks about it
+rm -r "$W/state/dpdf/recovery"
 
 # from right to left; only for the app, "qs ipc" would print a warning about a locale that isn't installed
 export LANG=ar_EG.UTF-8

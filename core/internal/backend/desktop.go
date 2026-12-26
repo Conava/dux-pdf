@@ -24,6 +24,7 @@ type desktopModule struct {
 	unsaved   func() []map[string]any
 	socket    func() string
 	file      func(path string) string // the path of the open document that has this file, or empty
+	forget    func(discard []string)   // deletes what is kept for recovery
 	terminate func()
 
 	mu     sync.Mutex
@@ -154,6 +155,7 @@ func (m *desktopModule) quit(ctx context.Context, w *ipc.ConnWriter, req ipc.Req
 	// A launch from now on starts another window.
 	_ = os.Remove(m.socket())
 	m.decide(nil)
+	m.forget(discard)
 	respond(w, req, nil)
 	m.desk.Close()
 	m.terminate()

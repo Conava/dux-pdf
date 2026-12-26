@@ -77,6 +77,9 @@ Singleton {
     // the newest first; deeper counts the steps of the document undone after them, which redo has to repeat first
     property var undone: null
 
+    // What the backend has of changes that aren't finished, by document: {rev, ops}. A crash loses the rest.
+    property var kept: ({})
+
     // What a page shows until its picture has the change. "ink": its lines are on the page already, "wipe": the text
     // a markup was put on.
     property var drafts: []
@@ -163,6 +166,61 @@ Singleton {
     // What belongs to a deleted page is as deleted as the page.
     function unsent(source: PdfDocument): bool {
         return (source === document && (card?.unsent ?? false)) || refused.some(item => item.document === source && hasPage(source, item.page)) || (drawing?.document === source) || (growing?.document === source) || (typing?.document === source && typedText !== typing.original);
+    }
+
+    // Changes nothing here: the backend gets what finishing would send, and applies it only after a crash.
+    function keepUnfinished(): void {
+        const next = {};
+        for (const source of Documents.tabs.filter(tab => tab.ready)) {
+            const id = source.docId;
+            const before = kept[id];
+            // a change on its way has what was unfinished, and brings a new revision
+            if (source.busy) {
+                if (before)
+                    next[id] = before;
+                continue;
+            }
+            const ops = unfinished(source);
+            const now = {
+                "rev": source.rev,
+                "ops": JSON.stringify(ops)
+            };
+            if (ops.length > 0)
+                next[id] = now;
+            else if (!before)
+                continue;
+            if (now.rev !== before?.rev || now.ops !== before.ops)
+                source.request("doc.draft", {
+                    "baseRev": source.rev,
+                    "ops": ops
+                }, null);
+        }
+        kept = next;
+    }
+
+    function unfinished(source: PdfDocument): var {
+        const ops = [];
+        if (source === document && card?.unsent)
+            ops.push(commentOp(card.annotation.id, card.typed));
+        const texts = typing?.document === source ? [typed(typing)] : [];
+        const drawings = strokesOf(source);
+        for (const item of refused.filter(item => item.document === source && hasPage(source, item.page))) {
+            if (item.kind === "comment")
+                ops.push(commentOp(item.id, item.text));
+            else if (item.kind === "text")
+                texts.push(item);
+            else
+                drawings.push(item.drawing);
+        }
+        return ops.concat(texts.map(state => textChange(state)?.op).filter(Boolean), drawings.map(drawingOp));
+    }
+
+    // The stroke being drawn goes into the drawing it would join.
+    function strokesOf(source: PdfDocument): var {
+        const found = [drawing, growing].filter(what => what?.document === source);
+        return found.length === 2 && joins(growing) ? [Object.assign({}, drawing, {
+                "strokes": drawing.strokes.concat(growing.strokes)
+            })] : found;
     }
 
     function dismiss(): bool {
@@ -481,16 +539,20 @@ Singleton {
         const source = document;
         const life = source.life;
         const reading = only !== "";
-        send(source, {
-            "type": "annot.update",
-            "id": annot.id,
-            "text": text
-        }, [], answer => {
+        send(source, commentOp(annot.id, text), [], answer => {
             if (answer.ok)
                 card?.accepted(annot.id, text);
             else if (!isGone(source, annot.page, answer) && !(source === document && card?.take(annot.id, text)))
                 setAsideComment(life, source, annot, text, reading);
         });
+    }
+
+    function commentOp(id: string, text: string): var {
+        return {
+            "type": "annot.update",
+            "id": id,
+            "text": text
+        };
     }
 
     // With the page still there, undoing a page deletion can't bring it back.
@@ -682,7 +744,7 @@ Singleton {
         strokeEnded();
         growing = null;
         stroke = null;
-        if (drawing && drawing.points + ended.points <= Logic.mostPoints && Logic.belongs(drawing.strokes, ended.strokes[0])) {
+        if (joins(ended)) {
             drawing.strokes.push(ended.strokes[0]);
             drawing.points += ended.points;
             drawing.refused = false;
@@ -694,7 +756,13 @@ Singleton {
         pause.restart();
     }
 
+    function joins(ended: var): bool {
+        return drawing !== null && drawing.points + ended.points <= Logic.mostPoints && Logic.belongs(drawing.strokes, ended.strokes[0]);
+    }
+
     function takeBack(): bool {
+        // the box a press waits for may be what goes
+        awaited = null;
         endStroke();
         if (dropRefusedDrawing())
             return true;
@@ -768,23 +836,27 @@ Singleton {
             "kind": "ink"
         };
         if (!done.life.over)
-            send(done.document, {
-                "type": "annot.add",
-                "annots": [
-                    {
-                        "page": done.page,
-                        "kind": "ink",
-                        "strokes": done.strokes.map(points => points.map(value => Math.round(value * 100) / 100)),
-                        "color": done.color,
-                        "width": done.width,
-                        "text": ""
-                    }
-                ]
-            }, [draft], answer => {
+            send(done.document, drawingOp(done), [draft], answer => {
                 if (!answer.ok)
                     setAsideDrawing(done);
             });
         drawing = null;
+    }
+
+    function drawingOp(what: var): var {
+        return {
+            "type": "annot.add",
+            "annots": [
+                {
+                    "page": what.page,
+                    "kind": "ink",
+                    "strokes": what.strokes.map(points => points.map(value => Math.round(value * 100) / 100)),
+                    "color": what.color,
+                    "width": what.width,
+                    "text": ""
+                }
+            ]
+        };
     }
 
     function setAsideDrawing(what: var): void {
@@ -1003,28 +1075,59 @@ Singleton {
         leaveOnly();
     }
 
-    function sendText(what: var, state: var): void {
+    function isRewritten(state: var): bool {
+        const what = state.typing;
+        return !what.before || state.text !== (what.original ?? state.text);
+    }
+
+    // one that was blank already can have a new look
+    function isEmptied(state: var): bool {
+        return state.text.trim() === "" && isRewritten(state);
+    }
+
+    // null when there is nothing to change, or nothing left to keep
+    function textChange(state: var): var {
+        if (isEmptied(state))
+            return null;
+        const what = state.typing;
         const before = what.before;
-        const rewritten = typedText !== (what.original ?? typedText);
-        // one that was blank already can have a new look
-        if (typedText.trim() === "" && (!before || rewritten)) {
-            if (before)
-                discard(what.document, before, null, false);
-            return;
-        }
+        const rewritten = isRewritten(state);
         // an untouched box of another app stays as it is
-        const changes = before ? Logic.changed(typedLook, Logic.lookOf(before)) : Object.assign({}, typedLook);
-        if (!before || rewritten)
-            changes.text = typedText;
-        if (!before || rewritten || what.reshaped)
-            changes.rect = typedBox;
+        const changes = before ? Logic.changed(state.look, Logic.lookOf(before)) : Object.assign({}, state.look);
+        if (rewritten)
+            changes.text = state.text;
+        if (rewritten || what.reshaped)
+            changes.rect = state.box;
         if (Object.keys(changes).length === 0)
-            return;
+            return null;
         const annot = Object.assign({
             "page": what.page,
             "kind": "textbox",
-            "fontSize": typedSize
+            "fontSize": state.size
         }, before, changes);
+        return {
+            "changes": changes,
+            "annot": annot,
+            "op": before ? Object.assign({
+                "type": "annot.update",
+                "id": what.id
+            }, changes) : {
+                "type": "annot.add",
+                "annots": [annot]
+            }
+        };
+    }
+
+    function sendText(what: var, state: var): void {
+        const before = what.before;
+        if (before && isEmptied(state)) {
+            discard(what.document, before, null, false);
+            return;
+        }
+        const next = textChange(state);
+        if (!next)
+            return;
+        const annot = next.annot;
         const change = {
             "what": what,
             "state": state,
@@ -1032,13 +1135,7 @@ Singleton {
         };
         if (before)
             underway[what.id] = change;
-        send(what.document, before ? Object.assign({
-            "type": "annot.update",
-            "id": what.id
-        }, changes) : {
-            "type": "annot.add",
-            "annots": [annot]
-        }, [
+        send(what.document, next.op, [
             {
                 "page": what.page,
                 "kind": "annot",
@@ -1054,7 +1151,7 @@ Singleton {
                 annot.id = answer.created?.[0] ?? annot.id;
                 forgetText(what.document, what.id);
                 // made on top of a refused one, it may lack what that one had
-                const now = Object.assign({}, what.before, changes);
+                const now = Object.assign({}, what.before, next.changes);
                 if (change.stale && (now.text !== state.text || Object.keys(Logic.changed(state.look, Logic.lookOf(now))).length > 0))
                     keepText(state, now);
             } else if (isGone(what.document, what.page, answer)) {
@@ -1206,6 +1303,14 @@ Singleton {
 
         interval: Logic.strokePause
         onTriggered: root.finishDrawing()
+    }
+
+    Timer {
+        // once more after the last change is finished or given up, so the backend forgets it
+        running: root.typing !== null || Object.keys(root.kept).length > 0 || Documents.tabs.some(root.unsent)
+        interval: Timing.holdMedium
+        repeat: true
+        onTriggered: root.keepUnfinished()
     }
 
     // without a text box an empty one, to have the main font and its line height at hand

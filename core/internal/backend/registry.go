@@ -23,7 +23,7 @@ var Methods = spec.Methods{
 	{Name: "ping", Group: "core", Desc: "Liveness check"},
 	{Name: "version", Group: "core", Desc: "Backend and API version"},
 	{Name: "describe", Group: "core", Desc: "List all IPC methods and their params"},
-	{Name: "subscribe", Group: "core", Desc: "Subscribe to event topics", Params: []spec.Param{optList("topics", "ui, doc, annots, search, tiles, colorScheme; default ui")}},
+	{Name: "subscribe", Group: "core", Desc: "Subscribe to event topics", Params: []spec.Param{optList("topics", "ui, doc, annots, search, tiles, recovery, colorScheme; default ui")}},
 	{Name: "unsubscribe", Group: "core", Desc: "Unsubscribe from event topics", Params: []spec.Param{optList("topics", "topics to drop")}},
 
 	{Name: "ui.show", Group: "ui", Desc: "Bring the window to the front"},
@@ -42,6 +42,7 @@ var Methods = spec.Methods{
 	{Name: "doc.edit", Group: "doc", Desc: "Apply an operation", Params: changeParams(req("op", "the operation as {type, ...}"), opt("only", "while reading: the annotation it changes"))},
 	{Name: "doc.undo", Group: "doc", Desc: "Undo the last change", Params: []spec.Param{docID, baseRev}},
 	{Name: "doc.redo", Group: "doc", Desc: "Redo the change undone last", Params: []spec.Param{docID, baseRev}},
+	{Name: "doc.draft", Group: "doc", Desc: "Keep what the user hasn't finished yet for the case of a crash", Params: []spec.Param{docID, baseRev, optList("ops", "operations as in doc.edit, in place of those before; none when nothing is unfinished")}},
 	{Name: "doc.save", Group: "doc", Desc: "Save to the document's file", Params: []spec.Param{docID, opt("path", "save as this file, replacing one that is there"), opt("overwrite", "although another program changed the document's file"), signed}},
 	{Name: "doc.unlock", Group: "doc", Desc: "Remove the file's restrictions, in a copy or in the file itself", Params: []spec.Param{docID, req("as", "copy or same"), opt("path", "file for the result"), signed}},
 
@@ -49,6 +50,7 @@ var Methods = spec.Methods{
 	{Name: "view.set", Group: "page", Desc: "The pictures a view needs; they follow on the tiles topic", Params: []spec.Param{docID, req("channel", "pages, sidebar or grid"), req("seq", "number of this list"), opt("replaces", "seq of the list before"), opt("scale", "device pixels per point"), req("pages", "list of {page, rev, fit, tiles}")}},
 	{Name: "position.set", Group: "page", Desc: "Remember where the user is reading", Params: []spec.Param{docID, req("page", "page id"), opt("y", "points from the page's top"), opt("zoom", "1 for 100 %")}},
 	{Name: "annots.scan", Group: "page", Desc: "List the annotations of all pages; they follow on the annots topic", Params: []spec.Param{docID, req("scanId", "comes back with the events")}},
+	{Name: "annots.stop", Group: "page", Desc: "End a scan; another one goes on", Params: []spec.Param{docID, req("scanId", "from annots.scan")}},
 	{Name: "annots.count", Group: "page", Desc: "Count the annotations by kind", Params: []spec.Param{docID}},
 
 	{Name: "text.select", Group: "text", Desc: "Areas of the text between two points", Params: []spec.Param{docID, from, to, unit, opt("seq", "comes back with the answer")}},
@@ -59,6 +61,10 @@ var Methods = spec.Methods{
 	{Name: "textbox.layout", Group: "text", Desc: "Size and fonts of a text box", Params: []spec.Param{req("text", "its text"), req("fontSize", "points"), req("width", "points"), opt("seq", "comes back with the answer")}},
 
 	{Name: "source.inspect", Group: "source", Desc: "Kind, page count and protection of a file to insert", Params: []spec.Param{req("path", "absolute path"), opt("password", "for a protected file")}},
+
+	{Name: "recovery.list", Group: "recovery", Desc: "Documents with unsaved changes from a crash"},
+	{Name: "recovery.open", Group: "recovery", Desc: "Open one of them; RECOVERY when that is impossible", Params: []spec.Param{req("id", "from recovery.list"), opt("password", "for the file named by PASSWORD")}},
+	{Name: "recovery.discard", Group: "recovery", Desc: "Give up its changes, also while it is being opened or after that", Params: []spec.Param{req("id", "from recovery.list")}},
 
 	{Name: "dialog.open", Group: "system", Desc: "File dialog of the desktop", Params: []spec.Param{opt("title", "dialog title"), opt("kind", "pdf, image or pdfOrImage; default pdf"), opt("multiple", "allow several files")}},
 	{Name: "dialog.save", Group: "system", Desc: "File dialog for saving", Params: []spec.Param{opt("title", "dialog title"), opt("name", "suggested file name"), opt("folder", "starting folder")}},

@@ -5,6 +5,7 @@ import (
 	"maps"
 	"net/url"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -504,13 +505,25 @@ func (s *Session) Scan(scanID any) error {
 		s.stopScan()
 	}
 	ctx, stop := context.WithCancel(s.ctx)
-	s.stopScan = stop
+	s.stopScan, s.scanID = stop, scanID
 	pages := s.history.State().Pages
 	s.store.running.Go(func() {
 		defer stop()
 		s.scan(ctx, scanID, pages)
 	})
 	return nil
+}
+
+// No event of the scan follows once StopScan has returned. Another scan goes on: requests can overtake each other.
+func (s *Session) StopScan(scanID any) {
+	s.changing.Lock()
+	defer s.changing.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// The ids may be lists or objects, which == can't compare.
+	if s.stopScan != nil && reflect.DeepEqual(s.scanID, scanID) {
+		s.stopScan()
+	}
 }
 
 // Patches aren't counted. Pages without any annotation are left out, and those that can't be read or came in meanwhile.
@@ -565,18 +578,19 @@ func (s *Session) scan(ctx context.Context, scanID any, pages []*doc.Page) {
 		read[page.ID] = file
 		found += len(file.annots) + len(page.Added)
 		if found > 0 && (found >= scanItems || time.Since(sent) > scanInterval) {
-			s.sendScanned(ctx, scanID, read, false)
+			s.sendScanned(ctx, scanID, read, nil)
 			read, found, sent = map[string]*filePage{}, 0, time.Now()
 		}
 	}
 	if failed > 1 {
 		log.Warnf("annotations of %d pages of %s can't be read", failed, s.ID)
 	}
-	s.sendScanned(ctx, scanID, read, true)
+	s.sendScanned(ctx, scanID, read, &failed)
 }
 
-// The annotations are listed as they are now, which may be newer than the scan.
-func (s *Session) sendScanned(ctx context.Context, scanID any, read map[string]*filePage, done bool) {
+// The annotations are listed as they are now, which may be newer than the scan. The last event has the number of pages
+// that couldn't be read.
+func (s *Session) sendScanned(ctx context.Context, scanID any, read map[string]*filePage, failed *int) {
 	s.changing.Lock()
 	defer s.changing.Unlock()
 	if ctx.Err() != nil {
@@ -588,5 +602,9 @@ func (s *Session) sendScanned(ctx context.Context, scanID any, read map[string]*
 			items = append(items, pageAnnots(page, file)...)
 		}
 	}
-	s.store.Publish("annots", map[string]any{"docId": s.ID, "scanId": scanID, "items": items, "done": done})
+	event := map[string]any{"docId": s.ID, "scanId": scanID, "items": items, "done": failed != nil}
+	if failed != nil {
+		event["failed"] = *failed
+	}
+	s.store.Publish("annots", event)
 }

@@ -84,6 +84,12 @@ func (s *Session) Save(ctx context.Context, o SaveOptions) (SaveResult, error) {
 	if !moved && !o.Overwrite {
 		allowed = func() error { return unchanged(snap) }
 	}
+	// The app doesn't end between the write and the entry about it, or the document would come back as unsaved.
+	s.store.running.Add(1)
+	defer s.store.running.Done()
+	if err := s.ctx.Err(); err != nil {
+		return SaveResult{}, err // Shutdown may not have waited for this
+	}
 	identity, err := s.write(path, data, snap.Path, allowed)
 	if err != nil {
 		return SaveResult{}, err

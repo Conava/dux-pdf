@@ -60,6 +60,7 @@ type app struct {
 	cmd     *exec.Cmd
 	stdin   io.WriteCloser
 	stderr  *syncBuffer
+	root    string
 	runtime string
 	socket  string
 	conn    net.Conn
@@ -108,7 +109,7 @@ func startWindow(t *testing.T, root string) *app {
 
 	self, err := os.Executable()
 	require.NoError(t, err)
-	a := &app{t: t, cmd: exec.Command(self), stderr: &syncBuffer{}, runtime: runtimeDir, limit: 90 * time.Second, exited: make(chan error, 1)}
+	a := &app{t: t, cmd: exec.Command(self), stderr: &syncBuffer{}, root: root, runtime: runtimeDir, limit: 90 * time.Second, exited: make(chan error, 1)}
 	a.cmd.Env, a.cmd.Stderr = env, a.stderr
 	// The app must not outlive a test run that is killed.
 	a.cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
@@ -221,6 +222,14 @@ func (a *app) peakMemory() int64 {
 	}
 	a.t.Fatal("no VmHWM in /proc status")
 	return 0
+}
+
+// kill ends the app like a crash does.
+func (a *app) kill() {
+	a.t.Helper()
+	require.NoError(a.t, a.cmd.Process.Kill())
+	<-a.exited
+	a.done = true
 }
 
 func (a *app) quit() {
