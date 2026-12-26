@@ -196,12 +196,17 @@ func TestASlowPageStopsWhenToldAndFreezesNothing(t *testing.T) {
 	}
 	before := picture()
 
-	start := time.Now()
+	// Counted and not timed, because how long the drawing goes on between two questions depends on the machine.
+	const enough = 5
+	asked := 0
 	frozen := longestFreeze(func() {
-		_, _, err = slow.draw(request, func() bool { return time.Since(start) > time.Second })
+		_, _, err = slow.draw(request, func() bool {
+			asked++
+			return asked >= enough
+		})
 	})
 	assert.Equal(t, CodeTimeout, CodeOf(err))
-	assert.Less(t, time.Since(start), 2*time.Second)
+	assert.Equal(t, enough, asked, "it asks at least every 600 fills, and stops at the first yes")
 	assert.Less(t, frozen, time.Second)
 
 	assert.False(t, inst.broken())

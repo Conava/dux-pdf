@@ -137,9 +137,22 @@ func (d *desk) call(socket, method string, params map[string]any) {
 	require.Equal(d.t, true, (*answer.Result).(map[string]any)["ok"], method)
 }
 
+// A socket's file is there a moment before anybody listens. The app counts such a window as not started yet.
+func listens(socket string) bool {
+	conn, err := net.Dial("unix", socket)
+	if err != nil {
+		return false
+	}
+	conn.Close()
+	return true
+}
+
 func (d *desk) window(count int) string {
 	d.t.Helper()
-	require.Eventually(d.t, func() bool { return len(windows.Sockets()) == count }, limit, tick)
+	require.Eventually(d.t, func() bool {
+		sockets := windows.Sockets()
+		return len(sockets) == count && !slices.ContainsFunc(sockets, func(socket string) bool { return !listens(socket) })
+	}, limit, tick)
 	return windows.Sockets()[0]
 }
 
@@ -453,7 +466,7 @@ func TestKillAndRestartAskEveryWindowAndStopAtANo(t *testing.T) {
 			return len(now) == 1 && !slices.Contains(before, now[0])
 		}, limit, tick, "%v closes the window and starts another", args)
 		assert.EqualValues(t, 3+i, d.started.Load())
-		answer(windows.Sockets()[0])
+		answer(d.window(1))
 	}
 	_, err = run(t, "kill")
 	require.NoError(t, err)

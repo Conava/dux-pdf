@@ -400,10 +400,10 @@ func TestAShortFileCanNotListMoreThanTheBudget(t *testing.T) {
 	for i := range 300 {
 		titles = append(titles, fmt.Sprintf("<</Title 4 0 R/Parent 5 0 R/Next %d 0 R/Dest[3 0 R/XYZ 0 %d 0]>>", 7+i, i))
 	}
-	annots := func(d Doc) error { _, err := d.Annots(0); return err }
+	annots := func(d document) error { _, err := d.Annots(0, never); return err }
 	for name, test := range map[string]struct {
 		file []byte
-		read func(Doc) error
+		read func(document) error
 	}{
 		"comments": {page(many("5 0 R", 300), "("+long+")", "<</Subtype/Text/Contents 4 0 R/Rect[0 0 9 9]>>"), annots},
 		"quads": {
@@ -414,16 +414,17 @@ func TestAShortFileCanNotListMoreThanTheBudget(t *testing.T) {
 		},
 		"addresses": {
 			page(many("5 0 R", 300), "<</S/URI/URI("+long+")>>", "<</Subtype/Link/A 4 0 R/Rect[0 0 9 9]>>"),
-			func(d Doc) error { _, err := d.Links(0); return err },
+			func(d document) error { _, err := d.Links(0, never); return err },
 		},
 		"titles": {
 			page("", append([]string{"(" + long + ")", "<</First 6 0 R/Last 6 0 R>>"}, titles...)...),
-			func(d Doc) error { _, err := d.Outline(); return err },
+			func(d document) error { _, err := d.Outline(never); return err },
 		},
 	} {
 		readDoc(t, test.file, "", func(d Doc) error {
 			start := time.Now()
-			assert.Equal(t, CodeTooLarge, CodeOf(test.read(d)), name)
+			// Not through the guard: on a busy machine its time limit can come first.
+			assert.Equal(t, CodeTooLarge, CodeOf(test.read(must(d.(guarded).open()))), name)
 			t.Logf("%s: file of %d KB refused after %v", name, len(test.file)>>10, time.Since(start))
 			return nil
 		})

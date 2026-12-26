@@ -162,7 +162,8 @@ func TestLargeScansAreAllDrawn(t *testing.T) {
 }
 
 func TestAPageThatNeedsTooMuchMemoryFailsAlone(t *testing.T) {
-	e := startEngine(t)
+	// Filling all of sharedMemory can take a busy machine longer than a drawing may.
+	e := startEngineWith(t, 100*mb)
 	// Every level draws the next ten times, and PDFium keeps all of it.
 	const levels = 9
 	forms := make([]string, levels)
