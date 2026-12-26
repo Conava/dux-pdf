@@ -723,26 +723,8 @@ drag 340 24 60 24
 expect "and dragged back" order "$titles"
 
 # A source of plain text/uri-list. A Qt one also offers the portal's file transfer, and there is no portal here.
-cat >"$W/source.py" <<'PY'
-import sys
-
-import gi
-
-gi.require_version("Gtk", "4.0")
-from gi.repository import Gdk, GLib, Gtk
-
-window = Gtk.Window(default_width=200, default_height=120)
-source = Gtk.DragSource(actions=Gdk.DragAction.COPY)
-data = GLib.Bytes.new(("file://" + sys.argv[1] + "\r\n").encode())
-source.connect("prepare", lambda *_: Gdk.ContentProvider.new_for_bytes("text/uri-list", data))
-label = Gtk.Label(label="drag source", hexpand=True, vexpand=True)
-label.add_controller(source)
-window.set_child(label)
-window.present()
-GLib.MainLoop().run()
-PY
 cp "$links" "$W/pdfs/dropped.pdf"
-GDK_BACKEND=wayland GTK_A11Y=none setpriv --pdeathsig TERM python3 -I "$W/source.py" "$W/pdfs/dropped.pdf" >"$W/out/source.log" 2>&1 &
+GDK_BACKEND=wayland GTK_A11Y=none setpriv --pdeathsig TERM python3 -I "$(dirname "$LIB")/source.py" "$W/pdfs/dropped.pdf" >"$W/out/source.log" 2>&1 &
 SOURCE=$!
 two_windows() { [ "$(clients)" = 2 ]; }
 wait_until "the drag source" 10 two_windows
@@ -776,7 +758,7 @@ click slot-organize
 wait_until "the grid" 8 eval '[ -n "$(frame cell 0)" ]'
 sleep 1
 had=$(frame grid order.length)
-GDK_BACKEND=wayland GTK_A11Y=none setpriv --pdeathsig TERM python3 -I "$W/source.py" "$W/pdfs/dropped.pdf" >"$W/out/source.log" 2>&1 &
+GDK_BACKEND=wayland GTK_A11Y=none setpriv --pdeathsig TERM python3 -I "$(dirname "$LIB")/source.py" "$W/pdfs/dropped.pdf" >"$W/out/source.log" 2>&1 &
 SOURCE=$!
 two_windows() { [ "$(clients)" = 2 ]; }
 wait_until "the drag source" 10 two_windows

@@ -126,9 +126,6 @@ QtObject {
         function focus(name: string): void {
             root.all(root.content, found => found.objectName === name, [])[0].forceActiveFocus(Qt.TabFocusReason);
         }
-        function localPath(url: string): string {
-            return root.window.localPath(url);
-        }
         function last(): string {
             return root.last;
         }
@@ -261,8 +258,6 @@ slots() { for slot in sidebar tools undo redo organize save search edit more; do
 same_slots() {
     awk 'NF > 1 && NR == FNR { seen[$1] = $0; next } NF > 1 && ($1 in seen) { n++; if (seen[$1] != $0) { print "moved:", seen[$1], "->", $0; bad = 1 } } END { exit bad || n < 3 }' "$W/out/slots-edit.txt" "$W/out/slots-$1.txt"
 }
-
-expect "a dropped name that isn't UTF-8 stops nothing" [ "$(probe localPath 'file:///a%FF.pdf' | tr -d '\n')$(probe localPath 'file:///b%C3%A4.pdf' | tr -d '\n')" = "/bä.pdf" ]
 
 notes=$docs/notes.pdf
 cp "$W/pdfs/links.pdf" "$notes"

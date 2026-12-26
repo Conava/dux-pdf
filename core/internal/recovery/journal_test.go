@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Conava/dux-pdf/core/internal/doc"
+	"github.com/Conava/dux-pdf/core/internal/pathname"
 )
 
 // stuckReader is a disk that doesn't answer.
@@ -178,7 +179,7 @@ func TestAnEditDuringASaveComesBackFromADiskThatIsFullAfterIt(t *testing.T) {
 		synctest.Wait()
 		fill(t, root, 0)
 		// too long for what is left of the log's last block
-		saved := &Saved{Path: "/" + strings.Repeat("a", 60<<10)}
+		saved := &Saved{Path: pathname.Path("/" + strings.Repeat("a", 60<<10))}
 		j.Append(Entry{Record: doc.Record{Action: doc.ActionSaved, Rev: 1}, Saved: saved}, nil)
 		synctest.Wait()
 		require.Equal(t, 1, failures)

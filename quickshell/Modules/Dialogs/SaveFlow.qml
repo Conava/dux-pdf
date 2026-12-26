@@ -242,7 +242,7 @@ Item {
 
     function storeElsewhere(document: PdfDocument, folder: string, done: var): void {
         const path = document.path;
-        const start = folder || (path === "" ? picker.documentsFolder : path.slice(0, path.lastIndexOf("/")) || "/");
+        const start = folder || (path === "" ? picker.documentsFolder : AppPaths.folderOf(path));
         picker.pick(document, path === "" ? nameOf(document) + ".pdf" : document.title, start, (chosen, exists) => {
             const options = {
                 "path": chosen
@@ -520,7 +520,7 @@ Item {
             id: kept
 
             objectName: "save-kept"
-            text: dialog.kind === "interrupted" && root.shown.code === "NOTFOUND" ? "" : root.shown?.kept ?? ""
+            path: dialog.kind === "interrupted" && root.shown.code === "NOTFOUND" ? "" : root.shown?.kept ?? ""
         }
 
         actions: [

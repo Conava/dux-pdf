@@ -99,11 +99,11 @@ type checker map[string]bool
 
 func (c checker) start(s Start) bool {
 	c[baseSource] = true
-	return (s.Path == "" || filepath.IsAbs(s.Path)) && len(s.Pages) > 0 && c.pages(s.Pages)
+	return (s.Path == "" || filepath.IsAbs(string(s.Path))) && len(s.Pages) > 0 && c.pages(s.Pages)
 }
 
 func (c checker) entry(e Entry) bool {
-	if (e.Record.Action == doc.ActionSaved) != (e.Saved != nil) || e.Saved != nil && !filepath.IsAbs(e.Saved.Path) {
+	if (e.Record.Action == doc.ActionSaved) != (e.Saved != nil) || e.Saved != nil && !filepath.IsAbs(string(e.Saved.Path)) {
 		return false
 	}
 	insert, ok := e.Record.Op.(*doc.PagesInsert)

@@ -17,6 +17,7 @@ import (
 	"github.com/duxlabs-dev/dux-go/paths"
 
 	"github.com/Conava/dux-pdf/core/internal/appname"
+	"github.com/Conava/dux-pdf/core/internal/pathname"
 	"github.com/Conava/dux-pdf/core/internal/recovery"
 	"github.com/Conava/dux-pdf/core/internal/session"
 )
@@ -169,7 +170,7 @@ func (m *recoveryModule) list(_ context.Context, w *ipc.ConnWriter, req ipc.Requ
 			title = filepath.Base(l.folder.Path)
 		}
 		documents = append(documents, map[string]any{
-			"id": l.folder.ID, "path": l.folder.Path, "title": title, "locked": l.folder.Locked,
+			"id": l.folder.ID, "path": pathname.Text(l.folder.Path), "title": title, "locked": l.folder.Locked,
 		})
 	}
 	respond(w, req, map[string]any{"documents": documents})

@@ -86,7 +86,7 @@ func readCopy(t *testing.T, folder, password string) (found onDisk, start string
 		}
 	}
 	found.draft = content.Draft != nil
-	return found, content.Start.Path, true
+	return found, string(content.Start.Path), true
 }
 
 // everything is all the app tells about a document that has a file.

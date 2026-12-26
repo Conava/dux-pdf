@@ -19,6 +19,7 @@ import (
 
 	"github.com/Conava/dux-pdf/core/internal/doc"
 	"github.com/Conava/dux-pdf/core/internal/engine"
+	"github.com/Conava/dux-pdf/core/internal/pathname"
 	"github.com/Conava/dux-pdf/core/internal/recovery"
 )
 
@@ -75,7 +76,7 @@ func (s *Session) keep(record doc.Record, saved *recovery.Saved) {
 func (s *Session) beginJournal() {
 	base := s.Source(s.base)
 	s.mu.Lock()
-	start := recovery.Start{Path: s.path, Identity: s.identity, Meta: s.kept.opened.Meta}
+	start := recovery.Start{Path: pathname.Path(s.path), Identity: s.identity, Meta: s.kept.opened.Meta}
 	// The password may be the owner's, and then the file opens without it but forbids changes.
 	password := ""
 	if s.info.Encrypted {
@@ -310,7 +311,7 @@ func (s *Session) openKept(ctx context.Context, f *recovery.Folder, content reco
 		switch {
 		case isPassword(err):
 			if locked == nil {
-				locked = &LockedError{Name: filepath.Base(insert.Origin.Path)}
+				locked = &LockedError{Name: filepath.Base(string(insert.Origin.Path))}
 			}
 			continue
 		case err != nil:
@@ -414,11 +415,11 @@ func closeKept(from recovery.Source) {
 
 // restore sets everything that isn't part of the history. Nobody else has the session yet.
 func (s *Session) restore(ctx context.Context, content recovery.Content) {
-	s.path, s.identity = content.Start.Path, content.Start.Identity
+	s.path, s.identity = string(content.Start.Path), content.Start.Identity
 	for _, entry := range content.Entries {
 		s.agreed = s.agreed || entry.Agreed
 		if saved := entry.Saved; saved != nil {
-			s.path, s.identity, s.unsigned = saved.Path, saved.Identity, saved.Unsigned
+			s.path, s.identity, s.unsigned = string(saved.Path), saved.Identity, saved.Unsigned
 			s.savedRev = entry.Record.Rev + 1
 			s.info.Modified = timeOf(saved.Identity, s.info.Modified)
 		}

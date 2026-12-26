@@ -112,7 +112,7 @@ OverlayDialog {
         };
         add(I18n.tr("Name", "document property"), document.title);
         if (saved)
-            add(I18n.tr("Location", "document property"), AppPaths.shortenHome(file.path.slice(0, file.path.lastIndexOf("/")) || "/"));
+            add(I18n.tr("Location", "document property"), AppPaths.shortenHome(AppPaths.folderOf(file.path)));
         add(I18n.tr("Pages", "document property"), String(file.pages));
         add(I18n.tr("Page size", "document property"), size.name ? I18n.tr("%1, %2", "name of a paper size and its measures").arg(size.name).arg(measures) : measures);
         if (saved)

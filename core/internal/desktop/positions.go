@@ -13,6 +13,7 @@ import (
 
 	"github.com/Conava/dux-pdf/core/internal/appname"
 	"github.com/Conava/dux-pdf/core/internal/filelock"
+	"github.com/Conava/dux-pdf/core/internal/pathname"
 )
 
 const (
@@ -64,7 +65,7 @@ func readPositions() []savedPosition {
 	}
 	var entries []savedPosition
 	for _, e := range file.Entries {
-		if path, ok := localPath(e.Path); ok {
+		if path, err := pathname.FromAddress(e.Path); err == nil {
 			e.Path = path
 			entries = append(entries, e)
 		}
@@ -103,7 +104,7 @@ func (p *positions) flush() {
 			entries = put(entries, entry)
 		}
 		for i := range entries {
-			entries[i].Path = fileURI(entries[i].Path)
+			entries[i].Path = pathname.Address(entries[i].Path)
 		}
 		data, err := json.Marshal(map[string]any{"entries": entries})
 		if err != nil {

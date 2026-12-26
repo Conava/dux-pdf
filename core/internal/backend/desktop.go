@@ -14,6 +14,7 @@ import (
 	"github.com/duxlabs-dev/dux-go/log"
 
 	"github.com/Conava/dux-pdf/core/internal/desktop"
+	"github.com/Conava/dux-pdf/core/internal/pathname"
 	"github.com/Conava/dux-pdf/core/internal/windows"
 )
 
@@ -63,12 +64,15 @@ func (m *desktopModule) open(_ context.Context, w *ipc.ConnWriter, req ipc.Reque
 }
 
 func (m *desktopModule) request(p map[string]any) error {
-	paths := params.StringSlice(p, "paths")
+	paths, err := pathList(p, "paths")
+	if err != nil {
+		return err
+	}
 	newDocument := params.BoolOpt(p, "new", false)
 	if len(paths) == 0 && !newDocument {
 		return codedError{"INVALID", "ui.open needs paths or new"}
 	}
-	m.desk.UI(map[string]any{"action": "open", "paths": append([]string{}, paths...), "new": newDocument})
+	m.desk.UI(map[string]any{"action": "open", "paths": pathTexts(paths), "new": newDocument})
 	return nil
 }
 
@@ -90,20 +94,26 @@ func (m *desktopModule) takeOpenEnv() {
 }
 
 func (m *desktopModule) reveal(_ context.Context, w *ipc.ConnWriter, req ipc.Request, _ *ipc.Subscriber) {
-	paths := params.StringSlice(req.Params, "paths")
+	// The answer has the paths as they were asked for, since the caller compares them.
+	asked := params.StringSlice(req.Params, "paths")
+	paths, err := pathList(req.Params, "paths")
+	if err != nil {
+		respondError(w, req, err)
+		return
+	}
 	revealed := []string{}
 	if params.BoolOpt(req.Params, "others", false) {
 		others := slices.DeleteFunc(windows.Sockets(), func(socket string) bool { return socket == m.socket() })
-		left, _ := windows.Reveal(paths, others)
-		revealed = append(revealed, slices.DeleteFunc(paths, func(path string) bool { return slices.Contains(left, path) })...)
+		left, _ := windows.Reveal(asked, others)
+		revealed = append(revealed, slices.DeleteFunc(asked, func(path string) bool { return slices.Contains(left, path) })...)
 	} else if open := m.openFiles(paths); len(open) > 0 {
 		var files []string
-		for _, path := range paths {
+		for i, path := range paths {
 			if file, isOpen := open[path]; isOpen {
-				revealed, files = append(revealed, path), append(files, file)
+				revealed, files = append(revealed, asked[i]), append(files, file)
 			}
 		}
-		m.desk.UI(map[string]any{"action": "open", "paths": files, "new": false})
+		m.desk.UI(map[string]any{"action": "open", "paths": pathTexts(files), "new": false})
 	}
 	respond(w, req, map[string]any{"revealed": revealed})
 }
@@ -201,19 +211,24 @@ func (m *desktopModule) openDialog(ctx context.Context, w *ipc.ConnWriter, req i
 		respondError(w, req, err)
 		return
 	}
-	respond(w, req, map[string]any{"paths": chosen})
+	respond(w, req, map[string]any{"paths": pathTexts(chosen)})
 }
 
 func (m *desktopModule) saveDialog(ctx context.Context, w *ipc.ConnWriter, req ipc.Request, _ *ipc.Subscriber) {
-	chosen, err := m.desk.SaveDialog(ctx,
-		params.StringOpt(req.Params, "title", ""),
-		params.StringOpt(req.Params, "name", ""),
-		params.StringOpt(req.Params, "folder", ""))
+	folder, err := pathParam(req.Params, "folder")
 	if err != nil {
 		respondError(w, req, err)
 		return
 	}
-	respond(w, req, map[string]any{"path": chosen})
+	chosen, err := m.desk.SaveDialog(ctx,
+		params.StringOpt(req.Params, "title", ""),
+		params.StringOpt(req.Params, "name", ""),
+		folder)
+	if err != nil {
+		respondError(w, req, err)
+		return
+	}
+	respond(w, req, map[string]any{"path": pathname.Text(chosen)})
 }
 
 func (m *desktopModule) recentList(_ context.Context, w *ipc.ConnWriter, req ipc.Request, _ *ipc.Subscriber) {
@@ -222,11 +237,18 @@ func (m *desktopModule) recentList(_ context.Context, w *ipc.ConnWriter, req ipc
 		respondError(w, req, err)
 		return
 	}
+	for i := range items {
+		items[i].Path = pathname.Text(items[i].Path)
+	}
 	respond(w, req, map[string]any{"items": items})
 }
 
 func (m *desktopModule) recentRemove(_ context.Context, w *ipc.ConnWriter, req ipc.Request, _ *ipc.Subscriber) {
-	path := params.StringOpt(req.Params, "path", "")
+	path, err := pathParam(req.Params, "path")
+	if err != nil {
+		respondError(w, req, err)
+		return
+	}
 	if !filepath.IsAbs(path) {
 		respondError(w, req, codedError{"INVALID", "recent.remove needs an absolute path"})
 		return

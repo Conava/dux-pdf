@@ -177,6 +177,7 @@ func TestACopyIsOnlyDeletedWhenItsFileIsUnharmed(t *testing.T) {
 	}{
 		"unharmed":                {put: write(good)},
 		"unharmed, an odd name":   {file: "\xff.pdf", put: write(good)},
+		"cut off, an odd name":    {file: "\xff.pdf", put: write(good[:5]), kept: true, told: true},
 		"cut off":                 {put: write(good[:5]), kept: true, told: true},
 		"as long, but different":  {put: write(strings.ToUpper(good)), kept: true, told: true},
 		"gone":                    {put: func(*testing.T, string, string) {}, kept: true, told: true},
@@ -227,7 +228,7 @@ func TestACopyIsOnlyDeletedWhenItsFileIsUnharmed(t *testing.T) {
 				return
 			}
 			require.Len(t, found, 1)
-			assert.Equal(t, []string{strings.ToValidUTF8(path, "\ufffd"), backup}, []string{found[0].Path, found[0].Kept})
+			assert.Equal(t, []string{path, backup}, []string{found[0].Path, found[0].Kept})
 			found[0].Told()
 			assert.Equal(t, []string{"1/" + filepath.Base(backup)}, keptFiles(t))
 		})
@@ -919,6 +920,35 @@ func TestAnOriginalDoesNotGoBackWhileItsFileIsInUse(t *testing.T) {
 	refused(CodeIO)
 }
 
+func TestAnOriginalNeverGoesIntoALookAlike(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", home+"/st\xff")
+	folder := t.TempDir()
+	names := []string{"caf\xe9.pdf", "caf\xe8.pdf", "caf\ufffd.pdf", "caf%E9.pdf"}
+	for _, name := range names {
+		require.NoError(t, os.WriteFile(filepath.Join(folder, name), []byte("cut"), 0o600))
+	}
+	path := filepath.Join(folder, names[0])
+	kept := leaveCopy(t, path, "good")
+	for _, home := range []string{home + "/st\ufffd", home + "/st%FF"} {
+		t.Setenv("XDG_STATE_HOME", home)
+		leaveCopy(t, path, "good")
+	}
+	t.Setenv("XDG_STATE_HOME", home+"/st\xff")
+
+	original := leftFor(t)
+	assert.Equal(t, []string{path, kept}, []string{original.Path, original.Kept})
+	require.NoError(t, CheckKept(kept))
+	for _, other := range []string{home + "/st\ufffd", home + "/st%FF", "file://" + home + "/st%FF"} {
+		assert.Equal(t, CodeNotFound, code(CheckKept(other+"/dpdf/backup/1/caf_.pdf")), other)
+	}
+
+	require.NoError(t, saveStore(t).Restore(t.Context(), original))
+	for i, name := range names {
+		assert.Equal(t, i == 0, string(contents(t, filepath.Join(folder, name))) == "good", "%q", name)
+	}
+}
+
 func TestOnlyWhatIsKeptIsFoundByItsPath(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	backup := leaveCopy(t, "/docs/report.pdf", "good")
@@ -927,15 +957,12 @@ func TestOnlyWhatIsKeptIsFoundByItsPath(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(backupFolder(), "..", "report.pdf"), nil, 0o600))
 	require.NoError(t, os.Symlink(filepath.Dir(secret), filepath.Join(backupFolder(), "2")))
 
-	found, err := FindKept(backup)
-	require.NoError(t, err)
-	assert.Equal(t, backup, found)
+	require.NoError(t, CheckKept(backup))
 	for _, path := range []string{
 		"", "/", "report.pdf", secret, "/elsewhere/1/report.pdf", filepath.Dir(backup), backupFolder(),
 		backupFolder() + "/../report.pdf", filepath.Dir(backup) + "/../../report.pdf",
 		filepath.Dir(backup) + "/gone.pdf", backupFolder() + "/2/report.pdf",
 	} {
-		_, err := FindKept(path)
-		assert.Equal(t, CodeNotFound, code(err), path)
+		assert.Equal(t, CodeNotFound, code(CheckKept(path)), path)
 	}
 }

@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import Quickshell
+import "FilePath.js" as FilePath
 
 // Also serves as DC.Paths.backend.
 Singleton {
@@ -22,16 +23,30 @@ Singleton {
         return Quickshell.env(variable) || home + fallback;
     }
 
+    function fromUrl(url: string): string {
+        return FilePath.fromUrl(url);
+    }
+
+    function folderOf(path: string): string {
+        return FilePath.folderOf(path);
+    }
+
+    // These three are for display only. Their text may name another file.
+    function shown(path: string): string {
+        return FilePath.shown(path);
+    }
+
     function shortenHome(path: string): string {
-        if (path === home)
+        const text = FilePath.shown(path);
+        if (text === home)
             return "~";
-        if (path.startsWith(home + "/"))
-            return "~" + path.slice(home.length);
-        return path;
+        if (text.startsWith(home + "/"))
+            return "~" + text.slice(home.length);
+        return text;
     }
 
     function baseName(path: string): string {
-        return path.slice(path.lastIndexOf("/") + 1);
+        return FilePath.baseName(path);
     }
 
     function stringify(path: url): string {

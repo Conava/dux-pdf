@@ -545,33 +545,13 @@ looks() {
     sleep 0.3
     key Escape
 }
-cat >"$W/source.py" <<'P'
-import os
-import sys
-from urllib.parse import quote
-import gi
-gi.require_version("Gtk", "4.0")
-from gi.repository import Gdk, Gio, GLib, Gtk
-def activate(app):
-    window = Gtk.ApplicationWindow(application=app, title="files", default_width=200, default_height=200)
-    label = Gtk.Label(label="files")
-    drag = Gtk.DragSource(actions=Gdk.DragAction.COPY)
-    data = "".join("file://" + quote(os.fsencode(p)) + "\r\n" for p in sys.argv[1:]).encode()
-    drag.connect("prepare", lambda *_: Gdk.ContentProvider.new_for_bytes("text/uri-list", GLib.Bytes.new(data)))
-    label.add_controller(drag)
-    window.set_child(label)
-    window.present()
-app = Gtk.Application(application_id="io.test.Files", flags=Gio.ApplicationFlags.NON_UNIQUE)
-app.connect("activate", activate)
-app.run([])
-P
 source_there() { hyprctl clients | grep -q "class: io.test.Files"; }
 source_gone() { ! source_there; }
 # HOLD=NAME takes a picture before the drop
 drop_files() {
     local x y i source
     read -r x y < <(middle "$(pages cell 2)" "cell 2")
-    setpriv --pdeathsig TERM python3 -I "$W/source.py" "$@" >>"$W/out/source.log" 2>&1 &
+    setpriv --pdeathsig TERM python3 -I "$(dirname "$LIB")/source.py" "$@" >>"$W/out/source.log" 2>&1 &
     source=$!
     wait_until "the other window" 10 source_there
     hyprctl dispatch 'hl.dsp.window.float({action="set"})' >/dev/null
@@ -637,9 +617,14 @@ back
 
 cp "$W/pdfs/links.pdf" "$W/pdfs/$(printf 'caf\351.pdf')"
 drop_files "$W/pdfs/$(printf 'caf\351.pdf')"
-soon "a name that isn't UTF-8 leaves no room open" no_room
-soon "and says so" says "Couldn't open the file"
-[ "$(pages room)" = -1 ] || { pages toggleGrid; sleep 0.5; pages toggleGrid; sleep 0.8; }
+soon "a file whose name isn't UTF-8 goes in" total_is $((n + links))
+soon "and leaves no room open" no_room
+back
+drop_files "https://example.org/links.pdf"
+soon "an address that is no file says so" says "Couldn't open the file"
+soon "leaves no room open" no_room
+shot no-file
+expect "and adds no page" [ "$(total) $(pages order)" = "$n $start" ]
 
 pages closeOnChange
 drop_files "$W/pdfs/photo.png" "$W/pdfs/links.pdf" "$W/pdfs/photo.png"

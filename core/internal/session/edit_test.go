@@ -10,6 +10,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -57,7 +58,7 @@ func TestARefusedInsertKeepsNothingOfTheFile(t *testing.T) {
 		op, err := doc.Decode([]byte(`{"type":"pages.insert","after":null,"from":{"kind":"file","path":"`+locked+`","password":"`+pdftest.UserPassword+`","range":"2"}}`), env)
 		require.NoError(t, err)
 		origin := op.(*doc.PagesInsert).Origin
-		assert.Equal(t, locked, origin.Path)
+		assert.Equal(t, locked, string(origin.Path))
 		assert.Equal(t, "2", origin.Range)
 		assert.Len(t, origin.SHA256, 64)
 		return nil, context.Canceled
@@ -549,4 +550,37 @@ func TestADrawingOfAnotherAppKeepsItsLineWidth(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAnInsertReadsExactlyTheFileItNames(t *testing.T) {
+	st, _ := testStore(t)
+	s := openData(t, st, pdftest.Text(1))
+	require.NoError(t, s.SetMode(Edit))
+	folder := t.TempDir()
+	for i, name := range []string{"caf\xe9.pdf", "caf\xe8.pdf", "caf\ufffd.pdf", "caf%E9.pdf", "a"} {
+		require.NoError(t, os.WriteFile(filepath.Join(folder, name), pdftest.Text(i+1), 0o600))
+	}
+	insert := func(path string) error {
+		return tryEdit(t.Context(), s, `{"type":"pages.insert","after":null,"from":{"kind":"file","path":"`+path+`"}}`, false)
+	}
+	for path, pages := range map[string]int{
+		"file://" + folder + "/caf%E9.pdf":   1,
+		"file://" + folder + "/caf%E8.pdf":   2,
+		folder + "/caf\ufffd.pdf":            3,
+		folder + "/caf%E9.pdf":               4,
+		"file://" + folder + "/caf%25E9.pdf": 4,
+	} {
+		before := len(s.Snapshot().State.Pages)
+		require.NoError(t, insert(path), path)
+		assert.Len(t, s.Snapshot().State.Pages, before+pages, path)
+	}
+	before, held := s.Snapshot(), s.heldSources()
+	for _, path := range []string{folder + "/missing/../a", "file://" + folder + "/missing/../a"} {
+		assert.ErrorIs(t, insert(path), fs.ErrNotExist, path)
+	}
+	for _, path := range []string{"file://" + folder + "/a#b.pdf", "file://" + folder + "/a?b.pdf", "file://server" + folder + "/a", "file:a", "a"} {
+		assert.Equal(t, CodeInvalid, code(insert(path)), path)
+	}
+	assert.Equal(t, before, s.Snapshot())
+	assert.Equal(t, held, s.heldSources())
 }

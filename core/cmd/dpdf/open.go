@@ -2,10 +2,10 @@ package main
 
 import (
 	"fmt"
-	"net/url"
 	"path/filepath"
 	"strings"
 
+	"github.com/Conava/dux-pdf/core/internal/pathname"
 	"github.com/Conava/dux-pdf/core/internal/settings"
 	"github.com/Conava/dux-pdf/core/internal/windows"
 )
@@ -17,13 +17,14 @@ func filePath(arg string) (string, error) {
 	if !strings.HasPrefix(arg, "file://") {
 		return filepath.Abs(arg)
 	}
-	u, err := url.Parse(arg)
-	if err != nil || u.Path == "" || (u.Host != "" && u.Host != "localhost") {
+	path, err := pathname.FromAddress(arg)
+	if err != nil {
 		return "", fmt.Errorf("not a local file: %s", arg)
 	}
-	return filepath.Clean(u.Path), nil
+	return path, nil
 }
 
+// filePaths returns the paths as text, because they are sent as JSON.
 func filePaths(args []string) ([]string, error) {
 	paths := make([]string, 0, len(args))
 	for _, arg := range args {
@@ -31,7 +32,7 @@ func filePaths(args []string) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		paths = append(paths, path)
+		paths = append(paths, pathname.Text(path))
 	}
 	return paths, nil
 }

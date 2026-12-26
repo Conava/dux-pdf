@@ -221,17 +221,6 @@ FloatingWindow {
             sidebarWanted = !sidebarWanted;
     }
 
-    // "" for a place that is no file, or a name that isn't UTF-8
-    function localPath(url: string): string {
-        if (!url.startsWith("file:///"))
-            return "";
-        try {
-            return decodeURIComponent(url.slice(7));
-        } catch (error) {
-            return "";
-        }
-    }
-
     function openSearch(): void {
         if (!shownDocument || gridOpen)
             return;
@@ -544,7 +533,7 @@ FloatingWindow {
             enabled: !window.dialogOpen
             onDropped: drop => {
                 drop.accept(Qt.CopyAction);
-                const paths = drop.urls.map(url => window.localPath(url.toString()));
+                const paths = drop.urls.map(url => AppPaths.fromUrl(url.toString()));
                 if (paths.length === 0 || paths.includes(""))
                     ToastService.show(I18n.tr("Couldn't open the file", "toast"));
                 Documents.openHere(paths.filter(path => path !== ""));

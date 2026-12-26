@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/Conava/dux-pdf/core/internal/pathname"
 )
 
 var testTime = time.Date(2026, 12, 22, 10, 30, 0, 0, time.UTC)
@@ -73,7 +75,7 @@ func testEnv(s *State) Env {
 			}
 			return Insertion{
 				Source: "other",
-				Origin: Origin{Kind: KindFile, Path: from.Path, SHA256: "ab12", Range: from.Range},
+				Origin: Origin{Kind: KindFile, Path: pathname.Path(from.Path), SHA256: "ab12", Range: from.Range},
 				Pages:  []SourcePage{{0, Box{300, 400}}, {3, Box{400, 300}}},
 			}, nil
 		},

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/jsontext"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/Conava/dux-pdf/core/internal/doc"
 	"github.com/Conava/dux-pdf/core/internal/engine"
+	"github.com/Conava/dux-pdf/core/internal/pathname"
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
 	"github.com/Conava/dux-pdf/core/internal/recovery"
 )
@@ -251,6 +253,68 @@ func TestChangesThatDoNotFitAreDamagedAndQuoteNothing(t *testing.T) {
 			}
 			assert.NotContains(t, err.Error(), "p123456")
 			assert.Empty(t, st.all())
+		})
+	}
+}
+
+// filesIn has the content of every file below root.
+func filesIn(t *testing.T, root string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	require.NoError(t, filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() {
+			files[path] = string(contents(t, path))
+		}
+		return err
+	}))
+	return files
+}
+
+func TestADocumentWhoseNameIsNoTextComesBackAtExactlyThatPath(t *testing.T) {
+	for name, moves := range map[string]bool{"as opened": false, "saved elsewhere": true} {
+		t.Run(name, func(t *testing.T) {
+			base := t.TempDir()
+			folder := filepath.Join(base, "b\xff #")
+			for _, dir := range []string{folder, filepath.Join(base, "b\ufffd #"), filepath.Join(base, "b%FF #")} {
+				require.NoError(t, os.Mkdir(dir, 0o700))
+				for i, file := range []string{
+					"caf\xe9.pdf", "caf\xe8.pdf", "caf\ufffd.pdf", "caf%E9.pdf", "caf%25E9.pdf",
+					"b\xff.pdf", "b\ufffd.pdf", "b%FF.pdf", "neu\xfb.pdf", "neu\ufffd.pdf", "neu%FC.pdf",
+				} {
+					require.NoError(t, os.WriteFile(filepath.Join(dir, file), pdftest.Text(i+2), 0o600))
+				}
+			}
+			root := t.TempDir()
+			st := keepingStore(t, root)
+			path := filepath.Join(folder, "caf\xe9.pdf")
+			s, _, err := st.Open(t.Context(), path, "")
+			require.NoError(t, err)
+			require.NoError(t, s.SetMode(Edit))
+			edit(t, s, `{"type":"pages.insert","after":"P1","from":{"kind":"file","path":"`+pathname.Text(filepath.Join(folder, "b\xff.pdf"))+`"}}`)
+			require.Len(t, s.Snapshot().State.Pages, 2+7)
+			if moves {
+				path = filepath.Join(folder, "neu\xfc.pdf")
+				require.Equal(t, path, save(t, s, SaveOptions{Path: path}).Path)
+			}
+			edit(t, s, rotateFirst)
+			before, shown, files := s.Snapshot(), s.Document(), filesIn(t, base)
+			assert.Equal(t, path, before.Path)
+			assert.Equal(t, pathname.Address(path), shown["path"])
+			assert.Equal(t, pathname.Address(path), s.Properties()["file"].(map[string]any)["path"])
+
+			next := keepingStore(t, root)
+			left := leftBy(t, st, next, root)
+			assert.Equal(t, path, left.Path)
+			s, _, err = next.Recover(t.Context(), left, nil, true)
+			require.NoError(t, err)
+			assert.Equal(t, before, s.Snapshot())
+			assert.Equal(t, shown["path"], s.Document()["path"])
+			assert.Equal(t, path, save(t, s, SaveOptions{}).Path)
+			now := filesIn(t, base)
+			assert.NotEqual(t, files[path], now[path])
+			delete(files, path)
+			delete(now, path)
+			assert.Equal(t, files, now, "no other file")
 		})
 	}
 }

@@ -18,6 +18,7 @@ import (
 
 	"github.com/Conava/dux-pdf/core/internal/doc"
 	"github.com/Conava/dux-pdf/core/internal/filelock"
+	"github.com/Conava/dux-pdf/core/internal/pathname"
 )
 
 // chunk is the payload of a sealed file's frames, and how much is copied before looking whether to stop.
@@ -109,7 +110,7 @@ func (w *writer) reopen() error {
 }
 
 // putAbout gives the next start the path the document has now.
-func (w *writer) putAbout(path string) error {
+func (w *writer) putAbout(path pathname.Path) error {
 	next := w.about
 	next.Path = path
 	plain, err := json.Marshal(next)

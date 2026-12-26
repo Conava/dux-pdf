@@ -12,6 +12,7 @@ import (
 	"github.com/duxlabs-dev/dux-go/log"
 
 	"github.com/Conava/dux-pdf/core/internal/desktop"
+	"github.com/Conava/dux-pdf/core/internal/pathname"
 	"github.com/Conava/dux-pdf/core/internal/session"
 )
 
@@ -83,7 +84,7 @@ func (m *originalModule) found(original untold) {
 }
 
 func (m *originalModule) tell(original untold) {
-	event := map[string]any{"id": original.ID, "path": original.Path, "kept": original.Kept}
+	event := map[string]any{"id": original.ID, "path": pathname.Text(original.Path), "kept": pathname.Text(original.Kept)}
 	if original.code != "" {
 		event["code"], event["damaged"] = original.code, original.damaged
 	}
@@ -129,7 +130,10 @@ func (m *originalModule) restore(_ context.Context, w *ipc.ConnWriter, req ipc.R
 }
 
 func (m *originalModule) show(ctx context.Context, w *ipc.ConnWriter, req ipc.Request, _ *ipc.Subscriber) {
-	path, err := session.FindKept(params.StringOpt(req.Params, "path", ""))
+	path, err := pathParam(req.Params, "path")
+	if err == nil {
+		err = session.CheckKept(path)
+	}
 	if err == nil {
 		err = desktop.ShowFile(ctx, path)
 	}

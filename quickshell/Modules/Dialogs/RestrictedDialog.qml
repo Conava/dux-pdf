@@ -115,7 +115,7 @@ OverlayDialog {
         id: kept
 
         objectName: "restricted-kept"
-        text: root.damage?.kept ?? ""
+        path: root.damage?.kept ?? ""
     }
 
     actions: [

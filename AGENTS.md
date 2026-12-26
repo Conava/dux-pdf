@@ -17,6 +17,7 @@ The two sides talk over a unix socket, one JSON object per line. Changing one si
 - **Browse mode changes nothing,** except highlighting a selection, and editing or deleting one annotation from its card. Such a `doc.edit` names that annotation in `only`. The backend enforces it.
 - **A signature is never broken without a question,** and a failed save leaves the original as it was.
 - **Ids, not indexes.** Documents, pages and annotations have opaque ids. Page numbers are never used to address a page across an operation.
+- A path on the socket and in our files is the path itself, or its `file://` address when it isn't valid UTF-8. Only `core/internal/pathname` and `quickshell/Common/FilePath.js` convert. A name that is shown is never used as a path.
 - **Page coordinates** are points (1/72 inch) with the origin at the top left of the page as displayed, crop box and rotation applied, y down. Go stores PDF user space and converts at the border.
 - **Scale** is device pixels per point: `zoom * 96/72 * devicePixelRatio`. A page is `round(width * scale)` by `round(height * scale)` device pixels, cut into tiles of at most 1024.
 - **Revisions.** A document's `rev` goes up with every change, also with an undo. An edit says which `rev` it is based on. A page's `rev` stands for how the page looks, so after an undo it has its old value again.

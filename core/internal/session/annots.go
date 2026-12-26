@@ -17,6 +17,7 @@ import (
 	"github.com/Conava/dux-pdf/core/internal/appearance"
 	"github.com/Conava/dux-pdf/core/internal/doc"
 	"github.com/Conava/dux-pdf/core/internal/engine"
+	"github.com/Conava/dux-pdf/core/internal/pathname"
 	"github.com/Conava/dux-pdf/core/internal/pdfwrite"
 	"github.com/Conava/dux-pdf/core/internal/tiles"
 )
@@ -454,7 +455,7 @@ func (s *Session) Properties() map[string]any {
 			"subject": state.Meta.Subject, "keywords": state.Meta.Keywords,
 		},
 		"file": map[string]any{
-			"path": path, "size": size, "version": info.Version, "pages": len(state.Pages),
+			"path": pathname.Text(path), "size": size, "version": info.Version, "pages": len(state.Pages),
 			"pageSize": [2]float64{width, height}, "creator": cleanLine(info.Creator), "producer": cleanLine(info.Producer),
 			"created": date(info.Created), "modified": date(info.Modified),
 			"encrypted": info.Encrypted, "signed": signed,

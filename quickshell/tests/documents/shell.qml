@@ -261,6 +261,39 @@ ShellRoot {
                 }));
                 eq("tabs", [Documents.tabs.length, Documents.current === document, Documents.tabModel.count, methods()], [1, true, 1, ["doc.open"]]);
             },
+            "a file whose name is no text has a tab of its own": () => {
+                const odd = "file:///x/caf%E9.pdf";
+                Documents.open([odd]);
+                eq("title", Documents.current.title, "caf�.pdf");
+                eq("asked for", sent("doc.open")[0].path, odd);
+                eq("where it is", AppPaths.shortenHome(odd), "/x/caf�.pdf");
+                const document = opened({
+                    "path": odd,
+                    "title": "caf�.pdf"
+                });
+                Documents.open(["/x/caf%E9.pdf"]);
+                eq("the readable one beside it", [Documents.tabs.map(tab => tab.title), sent("doc.open").map(params => params.path)], [["caf�.pdf", "caf%E9.pdf"], ["/x/caf%E9.pdf"]]);
+                Documents.open([odd]);
+                eq("the same tab again", [Documents.current === document, Documents.tabs.length, sent("doc.open").length], [true, 2, 1]);
+            },
+            "saving such a file elsewhere starts in its folder": () => {
+                for (const [path, folder] of [["file:///x/caf%E9.pdf", "/x"], ["file:///b%FF/a.pdf", "file:///b%FF"]]) {
+                    flow.saveAs(opened({
+                        "docId": path,
+                        "path": path
+                    }));
+                    eq(path, sent("dialog.save")[0].folder, folder);
+                    reply("dialog.save", {
+                        "ok": false,
+                        "code": "CANCELED"
+                    });
+                }
+            },
+            "half of a UTF-16 pair in a dropped name isn't taken for text": () => {
+                // QML decodes it where other engines fail
+                eq("address", AppPaths.fromUrl("file:///x/%ED%A0%80.pdf"), "file:///x/%ED%A0%80.pdf");
+                eq("shown", AppPaths.baseName("file:///x/%ED%A0%80.pdf"), "���.pdf");
+            },
             "a file that is open in another window gets no tab": () => {
                 Documents.openHere(["/a.pdf"]);
                 eq("asked first", [Backend.calls[0].method, Backend.calls[0].params, Documents.tabs.length], ["ui.reveal",
@@ -1142,6 +1175,18 @@ ShellRoot {
                     }));
                 }, () => named("Restore original")?.enabled ?? false, () => {
                     eq("why", named("The original couldn't be restored. It is kept here:") !== null, true);
+                }, longerThanADoubleClick, () => named("Close").click(), () => named("Close") === null],
+            "the original of a file whose name is no text is shown readable and named exactly": [() => Backend.handlers.original({
+                        "id": "o7",
+                        "path": "file:///docs/caf%E9.pdf",
+                        "kept": "file:///st%FFate/o7/caf_.pdf"
+                    }), () => named("Restore original")?.enabled ?? false, () => {
+                    eq("title", named("Saving caf�.pdf was interrupted") !== null, true);
+                    eq("path", named("/st�ate/o7/caf_.pdf") !== null, true);
+                    const address = value => typeof value === "string" && value.includes("file:");
+                    eq("no address", find(item => item.visible && [item.text, item.title, item.tooltipText, item.Accessible?.name, item.Accessible?.description].some(address)), null);
+                    find(item => item.objectName === "kept-show" && item.visible).click();
+                    eq("asked", sent("original.show").map(params => params.path), ["file:///st%FFate/o7/caf_.pdf"]);
                 }, longerThanADoubleClick, () => named("Close").click(), () => named("Close") === null],
             "the folder of a kept original can be opened": [() => Backend.handlers.original(interrupted("o5")), () => named("Restore original")?.enabled ?? false, () => {
                     ToastService.dismiss();

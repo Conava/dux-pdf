@@ -278,6 +278,35 @@ func TestTheCommandReachesTheWindow(t *testing.T) {
 	assert.EqualValues(t, 1, d.started.Load())
 }
 
+func TestTheCommandSendsNoPathThatNamesAnotherFile(t *testing.T) {
+	d := newDesk(t, settings.Tab)
+	require.NoError(t, d.start())
+	asked := d.requests(d.window(1))
+
+	for _, tc := range []struct{ name, arg string }{
+		{"op", "op={\"path\":\"/d/caf\xe9.pdf\"}"},
+		{"paths", "paths=[\"/d/caf\xe9.pdf\"]"},
+		{"path", "path=caf\xe9.pdf"},
+		{"folder", "folder=file:///d/caf\xe9"},
+		{"query", "query=/caf\xe9"},
+		{"\x1b[31m", "\x1b[31m=/caf\xe9"},
+		{"path", `path="/d/caf\udce9.pdf"`},
+		{"op", `op={"pages":[{"path":"/d/caf\udce9.pdf"}]}`},
+		{"paths", `paths=["/d/a.pdf", "/d/caf\ud83d.pdf"]`},
+	} {
+		_, err := run(t, "ipc", "ui.open", "paths=/refused.pdf", tc.arg)
+		assert.ErrorContains(t, err, fmt.Sprintf("%q isn't valid UTF-8", tc.name))
+		assert.ErrorContains(t, err, "file://")
+	}
+	_, err := run(t, "ipc", "ui.open", "paths=/d/caf\xe9.pdf", "paths=file:///d/caf%E8.pdf", "paths=/d/caf%E9.pdf", "paths=/d/caf\uFFFD.pdf",
+		`paths=["/d/\ud83d\ude00.pdf", "/d/caf\\udce9.pdf"]`, `paths=/d/caf\udce9.pdf`, `op={"a":1,"a":2}`, "path=/d/caf\xe9.pdf", "folder=/d/caf\xe9")
+	require.NoError(t, err)
+
+	assert.Equal(t, []any{"file:///d/caf%E9.pdf", "file:///d/caf%E8.pdf", "/d/caf%E9.pdf", "/d/caf\uFFFD.pdf",
+		"/d/\U0001F600.pdf", `/d/caf\udce9.pdf`, `/d/caf\udce9.pdf`}, asked()["paths"],
+		"the first request that arrives, so nothing refused was sent")
+}
+
 func TestFilesGoToTabsOfTheWindowUsedLast(t *testing.T) {
 	d := newDesk(t, settings.Tab)
 	d.open("/a.pdf")
@@ -294,15 +323,15 @@ func TestFilesGoToTabsOfTheWindowUsedLast(t *testing.T) {
 
 func TestEachFileGetsAWindow(t *testing.T) {
 	d := newDesk(t, settings.Window)
-	_, err := run(t, "--new", "/a.pdf", "/b.pdf")
+	_, err := run(t, "--new", "/a.pdf", "/b.pdf", "/caf\xe9.pdf")
 	require.NoError(t, err)
-	d.window(3)
+	d.window(4)
 	var all []string
 	for _, socket := range windows.Sockets() {
 		request := d.requests(socket)()
 		all = append(all, fmt.Sprint(request["paths"], request["new"]))
 	}
-	assert.ElementsMatch(t, []string{"[/a.pdf] false", "[/b.pdf] false", "[] true"}, all)
+	assert.ElementsMatch(t, []string{"[/a.pdf] false", "[/b.pdf] false", "[file:///caf%E9.pdf] false", "[] true"}, all)
 }
 
 func TestLaunchesAtTheSameMomentShareAWindow(t *testing.T) {

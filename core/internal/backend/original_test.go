@@ -11,6 +11,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/Conava/dux-pdf/core/internal/pdftest"
 )
 
 func TestAStartSaysWhereTheOriginalOfAnInterruptedSaveIsUntilThatWasRead(t *testing.T) {
@@ -61,7 +63,7 @@ func leaveOriginal(t *testing.T, id, path, content string) (kept string) {
 	t.Helper()
 	folder := filepath.Join(os.Getenv("XDG_STATE_HOME"), "dpdf", "backup", id)
 	require.NoError(t, os.MkdirAll(folder, 0o700))
-	kept = filepath.Join(folder, "report.pdf")
+	kept = filepath.Join(folder, strings.ToValidUTF8(filepath.Base(path), "_"))
 	require.NoError(t, os.WriteFile(kept, []byte(content), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(folder, ".path"), []byte(path), 0o600))
 	return kept
@@ -100,6 +102,43 @@ func TestAnOriginalIsPutBackOverTheSocket(t *testing.T) {
 		t.Fatalf("another message: %v", event)
 	case <-time.After(300 * time.Millisecond):
 	}
+}
+
+func TestTheOriginalOfAFileWithAnUnreadableName(t *testing.T) {
+	b := startBackend(t)
+	bin, home := t.TempDir(), t.TempDir()
+	log := filepath.Join(bin, "log")
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "xdg-open"), []byte("#!/bin/sh\necho \"$*\" >>'"+log+"'\n"), 0o700))
+	t.Setenv("PATH", bin)
+	t.Setenv("XDG_STATE_HOME", home+"/st\xff")
+	dir, files := lookAlikes(t)
+	original := pdftest.Text(4)
+	kept := leaveOriginal(t, "1", files[0].path, string(original))
+
+	event := next(t, events(t, b, "original"))
+	address := "file://" + home + "/st%FF/dpdf/backup/1/caf_.pdf"
+	assert.Equal(t, []any{files[0].text, address}, []any{event["path"], event["kept"]})
+	for text, pages := range map[any]int{event["path"]: 1, event["kept"]: 4} {
+		d := ok(t, b, "doc.open", map[string]any{"path": text})
+		assert.Len(t, d["pages"], pages, text)
+		ok(t, b, "doc.close", map[string]any{"docId": d["docId"]})
+	}
+
+	ok(t, b, "original.show", map[string]any{"path": event["kept"]})
+	for path, code := range map[any]string{
+		home + "/st\ufffd/dpdf/backup/1/caf_.pdf": "NOTFOUND", home + "/st%FF/dpdf/backup/1/caf_.pdf": "NOTFOUND",
+		address + "#": "INVALID", 1: "INVALID", nil: "NOTFOUND",
+	} {
+		assert.Equal(t, code, call(t, b, "original.show", map[string]any{"path": path})["code"], path)
+	}
+	opened, err := os.ReadFile(log)
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Dir(kept)+"\n", string(opened))
+
+	want := contents(t, dir)
+	want[filepath.Base(files[0].path)] = string(original)
+	ok(t, b, "original.restore", map[string]any{"id": event["id"]})
+	assert.Equal(t, want, contents(t, dir))
 }
 
 func TestTheFolderOfAKeptOriginalOpens(t *testing.T) {

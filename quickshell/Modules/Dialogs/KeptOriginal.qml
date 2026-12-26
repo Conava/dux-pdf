@@ -1,4 +1,5 @@
 import QtQuick
+import qs.Common
 import qs.DCommon.Common
 import qs.DCommon.Widgets
 import qs.Services
@@ -7,7 +8,7 @@ import qs.Services
 StyledRect {
     id: root
 
-    property alias text: path.text
+    property string path: ""
 
     function reason(code: string): string {
         if (code === "NOSPACE")
@@ -19,22 +20,23 @@ StyledRect {
     LayoutMirroring.childrenInherit: true
 
     width: parent?.width ?? 0
-    height: Math.max(path.height, button.height + Style.spacingXS * 2)
-    visible: text !== ""
+    height: Math.max(field.height, button.height + Style.spacingXS * 2)
+    visible: path !== ""
     radius: Style.cornerRadiusM
     color: Style.foregroundColor(Style.chipSurface, Style.isFloatingWindow(root))
-    border.color: path.getActiveFocus() ? Style.primary : Style.outlineVariant
-    border.width: path.getActiveFocus() ? Style.outlineWidthFocused : Style.outlineWidth
+    border.color: field.getActiveFocus() ? Style.primary : Style.outlineVariant
+    border.width: field.getActiveFocus() ? Style.outlineWidthFocused : Style.outlineWidth
 
     // It has no place for a button, so the frame is drawn around both.
     DTextEdit {
-        id: path
+        id: field
 
         anchors.left: parent.left
         anchors.right: button.left
         y: Math.max(0, button.y + (button.height - height) / 2)
         height: contentHeight + topPadding + bottomPadding
         readOnly: true
+        text: AppPaths.shown(root.path)
         textFormat: TextEdit.PlainText
         backgroundColor: "transparent"
         borderWidth: 0
@@ -54,6 +56,6 @@ StyledRect {
         iconName: "folder_open"
         tooltipSide: "top"
         tooltipText: I18n.tr("Open file location", "tooltip of a button that shows a file in the file manager")
-        onClicked: Documents.showKept(root.text)
+        onClicked: Documents.showKept(root.path)
     }
 }

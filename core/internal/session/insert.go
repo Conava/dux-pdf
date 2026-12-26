@@ -10,6 +10,7 @@ import (
 
 	"github.com/Conava/dux-pdf/core/internal/doc"
 	"github.com/Conava/dux-pdf/core/internal/engine"
+	"github.com/Conava/dux-pdf/core/internal/pathname"
 )
 
 type Inspection struct {
@@ -153,7 +154,7 @@ func (st *Store) openInsertion(ctx context.Context, from doc.InsertFrom) (*engin
 		file, err := engine.NewSource(bytes.NewReader(data), int64(len(data)), "")
 		return file, doc.Origin{Kind: doc.KindBlank}, err
 	}
-	origin := doc.Origin{Kind: doc.KindFile, Path: from.Path, Range: from.Range}
+	origin := doc.Origin{Kind: doc.KindFile, Path: pathname.Path(from.Path), Range: from.Range}
 	img, err := readPicture(from.Path)
 	if err != nil {
 		return nil, origin, err

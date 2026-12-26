@@ -79,10 +79,9 @@ func syncBackup(folder string) {
 // Original is the copy of a file from before a crash cut its saving off. No other window finds it until Told or Release.
 type Original struct {
 	ID   string
-	Path string // of the file, which may be damaged. What isn't UTF-8 in it is replaced.
+	Path string // of the file, which may be damaged
 	Kept string // where the copy is
 
-	file string // Path as it is on disk
 	note *os.File
 }
 
@@ -149,15 +148,14 @@ func (o *Original) look(ctx context.Context, folder string) bool {
 	if err != nil || len(path) == 0 {
 		return false
 	}
-	o.file = string(path)
-	o.Path, o.Kept = strings.ToValidUTF8(string(path), "\ufffd"), filepath.Join(folder, copyName(string(path)))
+	o.Path, o.Kept = string(path), filepath.Join(folder, copyName(string(path)))
 	if _, err := os.Lstat(o.Kept); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			discard(o.Kept)
 		}
 		return false
 	}
-	switch compare(ctx, string(path), o.Kept) {
+	switch compare(ctx, o.Path, o.Kept) {
 	case oneFile:
 		return false
 	case sameContent:

@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/duxlabs-dev/dux-go/atomicfile"
@@ -25,10 +24,10 @@ const CodeNoFolder = "NOFOLDER"
 // folder. After an error, or a crash at any point, the original is still there to be told. An error with Kept means
 // that the file is damaged now. It holds no lock of a document, and can last as long as the drive takes.
 func (st *Store) Restore(ctx context.Context, o *Original) error {
-	if err := awaitDrive(ctx, o.file); err != nil {
+	if err := awaitDrive(ctx, o.Path); err != nil {
 		return err
 	}
-	return whileLocked(o.file, func() error { return st.restoreLocked(o) })
+	return whileLocked(o.Path, func() error { return st.restoreLocked(o) })
 }
 
 // awaitDrive doesn't wait longer than answerLimit. Its goroutine does.
@@ -56,24 +55,24 @@ func (st *Store) restoreLocked(o *Original) error {
 	if err != nil {
 		return newError(CodeNotFound, "the original is gone: %v", err)
 	}
-	file, err := os.Stat(o.file)
+	file, err := os.Stat(o.Path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		err = createFrom(o.file, o.Kept)
+		err = createFrom(o.Path, o.Kept)
 	case err != nil:
 		err = diskError(err)
 	case !file.Mode().IsRegular():
-		err = newError(CodeInvalid, "%s is not a regular file", o.file)
+		err = newError(CodeInvalid, "%s is not a regular file", o.Path)
 	case os.SameFile(file, original):
 		// Deleting the copy could delete the file.
 		o.Told()
 		return nil
-	case !atomicfile.Writable(o.file):
-		err = newError(CodeAccess, "%s is write-protected", o.file)
+	case !atomicfile.Writable(o.Path):
+		err = newError(CodeAccess, "%s is write-protected", o.Path)
 	case st.protectSources(file) != nil:
-		err = newError(CodeIO, "%s is open and read from disk", o.file)
+		err = newError(CodeIO, "%s is open and read from disk", o.Path)
 	default:
-		err = st.exchange(o.file, o.Kept, file)
+		err = st.exchange(o.Path, o.Kept, file)
 	}
 	if err != nil {
 		return err
@@ -302,17 +301,15 @@ func reserve(file *os.File, content string) error {
 	}
 }
 
-// FindKept returns the path of a kept original as it is on disk, for one that went through JSON. Nothing outside the
-// backup folder is found.
-func FindKept(shown string) (string, error) {
-	folder := filepath.Join(backupFolder(), filepath.Base(filepath.Dir(shown)))
-	path := filepath.Join(folder, filepath.Base(shown))
-	if strings.ToValidUTF8(path, "\ufffd") == shown {
+// CheckKept refuses every path but that of a kept original.
+func CheckKept(path string) error {
+	folder := filepath.Join(backupFolder(), filepath.Base(filepath.Dir(path)))
+	if path == filepath.Join(folder, filepath.Base(path)) {
 		if info, err := os.Lstat(folder); err == nil && info.IsDir() {
 			if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
-				return path, nil
+				return nil
 			}
 		}
 	}
-	return "", newError(CodeNotFound, "%q is no kept original", shown)
+	return newError(CodeNotFound, "%q is no kept original", path)
 }

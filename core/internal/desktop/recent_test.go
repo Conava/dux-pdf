@@ -212,6 +212,39 @@ func TestRecentListsPDFsNewestFirst(t *testing.T) {
 	assert.Equal(t, []string{"/dir", "a.pdf"}, []string{items[2].Folder, items[2].Title}, "what is shown loses them")
 }
 
+func TestNamesThatLookTheSameAreDifferentFiles(t *testing.T) {
+	sandbox(t)
+	unreadable, lookalike := "/d/caf\xe9.pdf", "/d/caf\uFFFD.pdf"
+	for removed, left := range map[string]string{unreadable: lookalike, lookalike: unreadable} {
+		m := newModule(t)
+		m.RecentAdd(unreadable)
+		m.RecentAdd(lookalike)
+		items, err := m.Recent()
+		require.NoError(t, err)
+		require.Len(t, items, 2)
+		assert.ElementsMatch(t, []string{unreadable, lookalike}, []string{items[0].Path, items[1].Path})
+
+		require.NoError(t, m.RemoveRecent(removed))
+
+		items, err = m.Recent()
+		require.NoError(t, err)
+		require.Len(t, items, 1)
+		assert.Equal(t, left, items[0].Path)
+	}
+}
+
+func TestAnAddressIsNotCutOffAtAFragment(t *testing.T) {
+	list := `<xbel version="1.0"><bookmark href="file:///d/a.pdf#b.pdf"/><bookmark href="file:///d/a.pdf?b.pdf"/></xbel>`
+	file := writeXbel(t, sandbox(t), list, 0o600)
+	m := newModule(t)
+
+	items, err := m.Recent()
+	require.NoError(t, err)
+	assert.Empty(t, items)
+	require.NoError(t, m.RemoveRecent("/d/a.pdf"))
+	assert.Equal(t, list, read(t, file))
+}
+
 func TestAHostileListParsesQuickly(t *testing.T) {
 	// Comments cut one title into very many pieces.
 	data := `<xbel version="1.0"><bookmark href="file:///a.pdf"><title>` + strings.Repeat("x<!---->", 400_000) + `</title></bookmark></xbel>`

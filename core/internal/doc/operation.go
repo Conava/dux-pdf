@@ -3,6 +3,8 @@ package doc
 import (
 	"math"
 	"slices"
+
+	"github.com/Conava/dux-pdf/core/internal/pathname"
 )
 
 // An Operation holds everything it needs, ids and dates included, so applying it again to the same state gives the
@@ -314,10 +316,10 @@ type PagesInsert struct {
 }
 
 type Origin struct {
-	Kind   string `json:"kind"`
-	Path   string `json:"path,omitempty"`
-	SHA256 string `json:"sha256,omitempty"`
-	Range  string `json:"range,omitempty"`
+	Kind   string        `json:"kind"`
+	Path   pathname.Path `json:"path,omitempty"`
+	SHA256 string        `json:"sha256,omitempty"`
+	Range  string        `json:"range,omitempty"`
 }
 
 type InsertedPage struct {

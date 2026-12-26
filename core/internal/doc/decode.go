@@ -9,6 +9,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/Conava/dux-pdf/core/internal/pathname"
 )
 
 const (
@@ -515,17 +517,17 @@ func decodePagesInsert(raw []byte, env Env) (Operation, error) {
 		Type  string     `json:"type"`
 		After optionalID `json:"after"`
 		From  struct {
-			Kind     string      `json:"kind"`
-			Size     *[2]float64 `json:"size"`
-			Path     string      `json:"path"`
-			Password string      `json:"password"`
-			Range    string      `json:"range"`
+			Kind     string        `json:"kind"`
+			Size     *[2]float64   `json:"size"`
+			Path     pathname.Path `json:"path"`
+			Password string        `json:"password"`
+			Range    string        `json:"range"`
 		} `json:"from"`
 	}
 	if err := strict(raw, &wire); err != nil {
 		return nil, err
 	}
-	from := InsertFrom{Kind: wire.From.Kind, Size: A4, Path: wire.From.Path, Password: wire.From.Password, Range: wire.From.Range}
+	from := InsertFrom{Kind: wire.From.Kind, Size: A4, Path: string(wire.From.Path), Password: wire.From.Password, Range: wire.From.Range}
 	switch {
 	case !wire.After.given:
 		return nil, newError(CodeInvalid, "after is missing")

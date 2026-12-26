@@ -20,6 +20,7 @@ import (
 
 	"github.com/Conava/dux-pdf/core/internal/doc"
 	"github.com/Conava/dux-pdf/core/internal/filelock"
+	"github.com/Conava/dux-pdf/core/internal/pathname"
 )
 
 var (
@@ -74,10 +75,10 @@ const (
 
 // about is readable without the password.
 type about struct {
-	Format int    `json:"format"`
-	Path   string `json:"path"`
-	Salt   []byte `json:"salt"`
-	Locked bool   `json:"locked"`
+	Format int           `json:"format"`
+	Path   pathname.Path `json:"path"`
+	Salt   []byte        `json:"salt"`
+	Locked bool          `json:"locked"`
 }
 
 // Source is a file the document is made of.
@@ -93,11 +94,11 @@ type Sum struct {
 
 // Start is the document as it was opened.
 type Start struct {
-	Path     string   `json:"path"` // empty for a new document
-	Identity string   `json:"identity"`
-	Pages    []string `json:"pages"`
-	Meta     doc.Meta `json:"meta"`
-	Source   Sum      `json:"source"` // set by the journal
+	Path     pathname.Path `json:"path"` // empty for a new document
+	Identity string        `json:"identity"`
+	Pages    []string      `json:"pages"`
+	Meta     doc.Meta      `json:"meta"`
+	Source   Sum           `json:"source"` // set by the journal
 }
 
 type Entry struct {
@@ -110,9 +111,9 @@ type Entry struct {
 }
 
 type Saved struct {
-	Path     string `json:"path"`
-	Identity string `json:"identity"`
-	Unsigned bool   `json:"unsigned,omitzero"`
+	Path     pathname.Path `json:"path"`
+	Identity string        `json:"identity"`
+	Unsigned bool          `json:"unsigned,omitzero"`
 }
 
 // Draft has the operations for what the user hasn't finished yet. It counts only if the log ends at Rev.

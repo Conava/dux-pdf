@@ -62,9 +62,9 @@ func answer(w *ipc.ConnWriter, req ipc.Request, fields map[string]any, err error
 }
 
 func (m *documentsModule) open(ctx context.Context, w *ipc.ConnWriter, req ipc.Request, _ *ipc.Subscriber) {
-	path, err := params.StringNonEmpty(req.Params, "path")
+	path, err := requiredPath(req.Params)
 	if err != nil {
-		answer(w, req, nil, codedError{"INVALID", err.Error()})
+		answer(w, req, nil, err)
 		return
 	}
 	s, existing, err := m.store.Open(ctx, path, params.StringOpt(req.Params, "password", ""))

@@ -19,6 +19,7 @@ import (
 
 	"github.com/Conava/dux-pdf/core/internal/appname"
 	"github.com/Conava/dux-pdf/core/internal/filelock"
+	"github.com/Conava/dux-pdf/core/internal/pathname"
 )
 
 const (
@@ -126,8 +127,8 @@ func (m *Module) Recent() ([]RecentItem, error) {
 }
 
 func recentItem(b *element) (RecentItem, bool) {
-	path, ok := localPath(b.attr("href"))
-	if !ok || b.name != "bookmark" {
+	path, err := pathname.FromAddress(b.attr("href"))
+	if err != nil || b.name != "bookmark" {
 		return RecentItem{}, false
 	}
 	mime, private, ours := "", false, false

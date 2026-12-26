@@ -6,13 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Conava/dux-pdf/core/internal/pathname"
 )
 
 // The list is edited in place, so what other applications wrote stays byte for byte.
@@ -207,35 +207,10 @@ func prefixes(data []byte, root *element) (bookmark, mime string, declare []spli
 	return bookmark, mime, declare, nil
 }
 
-const uriKept = "!$&'()*+,-./:=@_~"
-
-// fileURI escapes as GLib does, so GTK applications find the same entry.
-func fileURI(path string) string {
-	var out strings.Builder
-	out.WriteString("file://")
-	for _, b := range []byte(path) {
-		switch {
-		case b >= 'a' && b <= 'z', b >= 'A' && b <= 'Z', b >= '0' && b <= '9', strings.IndexByte(uriKept, b) >= 0:
-			out.WriteByte(b)
-		default:
-			fmt.Fprintf(&out, "%%%02X", b)
-		}
-	}
-	return out.String()
-}
-
-func localPath(uri string) (string, bool) {
-	u, err := url.Parse(uri)
-	if err != nil || u.Scheme != "file" || u.Path == "" || (u.Host != "" && u.Host != "localhost") {
-		return "", false
-	}
-	return filepath.Clean(u.Path), true
-}
-
 func entriesFor(root *element, path string) []*element {
 	var found []*element
 	for _, b := range root.children {
-		if p, ok := localPath(b.attr("href")); ok && b.name == "bookmark" && p == path {
+		if p, err := pathname.FromAddress(b.attr("href")); err == nil && b.name == "bookmark" && p == path {
 			found = append(found, b)
 		}
 	}
@@ -271,7 +246,7 @@ func addEntry(data []byte, path string, app registration, now time.Time) ([]byte
 	found := entriesFor(root, path)
 	if len(found) == 0 {
 		entry := fmt.Sprintf("  <bookmark href=\"%s\" added=\"%s\" modified=\"%s\" visited=\"%s\">\n    <info>%s</info>\n  </bookmark>\n",
-			escapeXML(fileURI(path)), when, when, when, metadata())
+			escapeXML(pathname.Address(path)), when, when, when, metadata())
 		if root.openEnd == root.end {
 			// The root was rewritten above or is replaced here, never both.
 			tag := data[root.start:root.openEnd]

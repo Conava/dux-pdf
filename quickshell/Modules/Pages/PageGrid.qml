@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Templates as T
+import qs.Common
 import qs.DCommon.Common
 import qs.DCommon.Widgets
 import qs.Services
@@ -602,20 +603,11 @@ FocusScope {
     }
 
     function localFile(url: string): var {
-        const address = url.slice(url.lastIndexOf("/") + 1);
-        try {
-            const path = url.startsWith("file:///") ? decodeURIComponent(url.slice(7)) : null;
-            return {
-                "path": path,
-                "name": path?.slice(path.lastIndexOf("/") + 1) ?? address
-            };
-        } catch (e) {
-            // a name that isn't UTF-8 can't be sent to the backend
-            return {
-                "path": null,
-                "name": address
-            };
-        }
+        const path = AppPaths.fromUrl(url);
+        return {
+            "path": path || null,
+            "name": AppPaths.baseName(path || url)
+        };
     }
 
     function openPageMenu(page: string, x: real, y: real): void {

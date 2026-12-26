@@ -2,7 +2,6 @@ package desktop
 
 import (
 	"context"
-	"net/url"
 	"os/exec"
 	"path/filepath"
 	"syscall"
@@ -10,6 +9,8 @@ import (
 
 	"github.com/duxlabs-dev/dux-go/log"
 	"github.com/godbus/dbus/v5"
+
+	"github.com/Conava/dux-pdf/core/internal/pathname"
 )
 
 const (
@@ -45,8 +46,7 @@ func selectFile(ctx context.Context, path string) error {
 		return err
 	}
 	defer conn.Close()
-	uri := url.URL{Scheme: "file", Path: path}
-	return conn.Object(managerName, managerPath).CallWithContext(ctx, managerShows, 0, []string{uri.String()}, "").Err
+	return conn.Object(managerName, managerPath).CallWithContext(ctx, managerShows, 0, []string{pathname.Address(path)}, "").Err
 }
 
 // Some desktops have xdg-open wait until the file manager is closed, which counts as success. It goes on after the app

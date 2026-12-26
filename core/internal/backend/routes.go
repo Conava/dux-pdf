@@ -8,8 +8,10 @@ import (
 	"syscall"
 
 	"github.com/duxlabs-dev/dux-go/ipc"
+	"github.com/duxlabs-dev/dux-go/ipc/params"
 	"github.com/duxlabs-dev/dux-go/log"
 
+	"github.com/Conava/dux-pdf/core/internal/pathname"
 	"github.com/Conava/dux-pdf/core/internal/session"
 	"github.com/Conava/dux-pdf/core/internal/settings"
 )
@@ -49,13 +51,59 @@ func respondError(w *ipc.ConnWriter, req ipc.Request, err error) {
 	fields := map[string]any{"ok": false, "code": code, "message": err.Error()}
 	var failed *session.Error
 	if errors.As(err, &failed) && failed.Kept != "" {
-		fields["kept"] = failed.Kept
+		fields["kept"] = pathname.Text(failed.Kept)
 	}
 	var invalid *settings.InvalidError
 	if errors.As(err, &invalid) {
 		fields["setting"] = invalid.Setting
 	}
 	w.Respond(req.ID, fields)
+}
+
+// pathParam reads a path, or its address. The empty path means that none was given.
+func pathParam(p map[string]any, key string) (string, error) {
+	text, isText := p[key].(string)
+	if !isText && p[key] != nil {
+		return "", codedError{"INVALID", key + ": not a string"}
+	}
+	return parsePath(key, text)
+}
+
+func requiredPath(p map[string]any) (string, error) {
+	if _, err := params.StringNonEmpty(p, "path"); err != nil {
+		return "", codedError{"INVALID", err.Error()}
+	}
+	return pathParam(p, "path")
+}
+
+// pathList refuses the whole list when one address is bad.
+func pathList(p map[string]any, key string) ([]string, error) {
+	list := params.StringSlice(p, key)
+	for i, text := range list {
+		path, err := parsePath(key, text)
+		if err != nil {
+			return nil, err
+		}
+		list[i] = path
+	}
+	return list, nil
+}
+
+// The message leaves out the address, which can be very long.
+func parsePath(key, text string) (string, error) {
+	path, err := pathname.Parse(text)
+	if err != nil {
+		return "", codedError{"INVALID", key + ": " + err.Error()}
+	}
+	return path, nil
+}
+
+func pathTexts(list []string) []string {
+	texts := make([]string, len(list))
+	for i, path := range list {
+		texts[i] = pathname.Text(path)
+	}
+	return texts
 }
 
 type codedError struct {

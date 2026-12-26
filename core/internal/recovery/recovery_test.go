@@ -3,12 +3,14 @@ package recovery
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json/jsontext"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -186,4 +188,127 @@ func requirePrivate(t *testing.T, root string) {
 		require.Equal(t, want, info.Mode().Perm(), path)
 		return err
 	}))
+}
+
+// The folders of every earlier version look like this, so none of it may change.
+const plainAbout = `{"format":1,"path":"/home/me/../caf%E9.pdf","salt":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","locked":false}`
+
+var plainLog = []string{
+	`{"path":"/home/me/ä b%41#?.pdf","identity":"1:2:3:4","pages":["p7","p8"],"meta":{"Title":"Old title","Author":"","Subject":"","Keywords":""},"source":{"size":33,"sha256":"019c3c6cd77326565f789533eda473c2ec6d77af83ac592410f5738cb5915e31"}}`,
+	`{"record":{"v":1,"action":"apply","type":"pages.insert","op":{"after":"p7","source":"s2","origin":{"kind":"file","path":"/home/me/<caf%E9> & caf` + "\ufffd\u2028" + `\n\"\\.pdf","sha256":"ab"},"pages":[{"id":"p9","index":0,"box":{"width":595.28,"height":841.89}}]}},"source":{"size":37,"sha256":"059840165341b2364bbfd5d0489f44f78e6b894c3c7170f0de5c96ea82695974"}}`,
+	`{"record":{"v":1,"action":"apply","type":"pages.insert","op":{"after":"p7","source":"s3","origin":{"kind":"blank"},"pages":[{"id":"p10","index":0,"box":{"width":595.28,"height":841.89}}]}},"source":{"size":37,"sha256":"059840165341b2364bbfd5d0489f44f78e6b894c3c7170f0de5c96ea82695974"}}`,
+	`{"record":{"v":1,"action":"saved","rev":2},"saved":{"path":"/home/me/../caf%E9.pdf","identity":"5:6:7:8","unsigned":true}}`,
+}
+
+// leftBefore makes a folder out of these bytes.
+func leftBefore(t *testing.T, root, about string, log []string) {
+	t.Helper()
+	folder := filepath.Join(root, "BEFORE")
+	require.NoError(t, os.MkdirAll(folder, 0o700))
+	k, err := newKey("", make([]byte, saltSize))
+	require.NoError(t, err)
+	var sealed []byte
+	for i, payload := range log {
+		sealed = append(sealed, k.seal([]byte(payload), place(logFile, i))...)
+	}
+	for name, data := range map[string]string{
+		lockFile: "", aboutFile: about, logFile: string(sealed), "s1.pdf": basePDF, "s2.pdf": secretPDF, "s3.pdf": secretPDF,
+	} {
+		require.NoError(t, os.WriteFile(filepath.Join(folder, name), []byte(data), 0o600))
+	}
+}
+
+func TestPlainPathsAreStoredAsTheyAlwaysWere(t *testing.T) {
+	start := testStart()
+	start.Path = "/home/me/ä b%41#?.pdf"
+	start.Source = sumOf([]byte(basePDF))
+	sum := sumOf([]byte(secretPDF))
+	inserted, blank := insertion("s2", "p9"), insertion("s3", "p10")
+	inserted.Source, blank.Source = &sum, &sum
+	inserted.Record.Op.(*doc.PagesInsert).Origin.Path = "/home/me/<caf%E9> & caf\ufffd\u2028\n\"\\.pdf"
+	blank.Record.Op.(*doc.PagesInsert).Origin = doc.Origin{Kind: doc.KindBlank}
+	saved := Entry{
+		Record: doc.Record{Action: doc.ActionSaved, Rev: 2},
+		Saved:  &Saved{Path: "/home/me/../caf%E9.pdf", Identity: "5:6:7:8", Unsigned: true},
+	}
+	want := Content{Start: start, Entries: []Entry{inserted, blank, saved}}
+
+	t.Run("read", func(t *testing.T) {
+		root := t.TempDir()
+		leftBefore(t, root, plainAbout, plainLog)
+		folder := claimOne(t, root)
+		require.Equal(t, "/home/me/../caf%E9.pdf", folder.Path)
+		got, err := folder.Read("")
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	})
+	t.Run("written", func(t *testing.T) {
+		root := t.TempDir()
+		source := inMemory(secretPDF)
+		synctest.Test(t, func(t *testing.T) {
+			j := Open(root).Begin(start, inMemory(basePDF), "", unexpected(t))
+			for _, entry := range want.Entries {
+				j.Append(entry, &source)
+			}
+			j.Close()
+		})
+		folder := claimOne(t, root)
+		k, err := newKey("", folder.about.Salt)
+		require.NoError(t, err)
+		var log []string
+		for i, frame := range framesOf(t, folder.path) {
+			payload, _, ok := k.open(frame, place(logFile, i))
+			require.True(t, ok)
+			log = append(log, string(payload))
+		}
+		require.Equal(t, plainLog, log)
+		about, err := folder.read(aboutFile, maxAbout)
+		require.NoError(t, err)
+		salt := base64.StdEncoding.EncodeToString(folder.about.Salt)
+		require.Equal(t, plainAbout, strings.Replace(string(about), salt, base64.StdEncoding.EncodeToString(make([]byte, saltSize)), 1))
+	})
+}
+
+func TestAStoredAddressIsTheExactPathOrDamaged(t *testing.T) {
+	stored := map[string]struct {
+		old string
+		get func(folder *Folder, c Content) string
+	}{
+		"about": {`/home/me/../caf%E9.pdf`, func(folder *Folder, _ Content) string { return folder.Path }},
+		"start": {`/home/me/ä b%41#?.pdf`, func(_ *Folder, c Content) string { return string(c.Start.Path) }},
+		"insert": {`/home/me/<caf%E9> & caf` + "\ufffd\u2028" + `\n\"\\.pdf`, func(_ *Folder, c Content) string {
+			return string(c.Entries[0].Record.Op.(*doc.PagesInsert).Origin.Path)
+		}},
+		"saved": {`/home/me/../caf%E9.pdf`, func(_ *Folder, c Content) string { return string(c.Entries[2].Saved.Path) }},
+	}
+	for place, in := range stored {
+		for text, want := range map[string]string{
+			"file:///b%FF/../caf%E9.pdf": "/b\xff/../caf\xe9.pdf",
+			"file:///x/caf%25E9.pdf":     "/x/caf%E9.pdf",
+			"file:///a#b":                "",
+			"file:///a%00.pdf":           "",
+			"file://server/a.pdf":        "",
+		} {
+			t.Run(place+" "+strings.ReplaceAll(text, "/", "|"), func(t *testing.T) {
+				about, log := plainAbout, slices.Clone(plainLog)
+				if place == "about" {
+					about = strings.Replace(about, in.old, text, 1)
+				} else {
+					at := map[string]int{"start": 0, "insert": 1, "saved": 3}[place]
+					require.Contains(t, log[at], in.old)
+					log[at] = strings.Replace(log[at], in.old, text, 1)
+				}
+				root := t.TempDir()
+				leftBefore(t, root, about, log)
+				folder := claimOne(t, root)
+				got, err := folder.Read("")
+				if want == "" {
+					require.ErrorIs(t, err, ErrDamaged)
+					return
+				}
+				require.NoError(t, err)
+				require.Equal(t, want, in.get(folder, got))
+			})
+		}
+	}
 }

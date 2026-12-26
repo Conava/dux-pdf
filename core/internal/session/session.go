@@ -11,6 +11,7 @@ import (
 	"github.com/Conava/dux-pdf/core/internal/desktop"
 	"github.com/Conava/dux-pdf/core/internal/doc"
 	"github.com/Conava/dux-pdf/core/internal/engine"
+	"github.com/Conava/dux-pdf/core/internal/pathname"
 	"github.com/Conava/dux-pdf/core/internal/recovery"
 )
 
@@ -379,7 +380,7 @@ func (s *Session) Saved(snap Snapshot, path, identity string) {
 	s.savedRev = snap.Rev
 	s.info.Modified = time.Now()
 	event := s.event(doc.Change{})
-	saved := &recovery.Saved{Path: path, Identity: identity, Unsigned: s.unsigned}
+	saved := &recovery.Saved{Path: pathname.Path(path), Identity: identity, Unsigned: s.unsigned}
 	s.mu.Unlock()
 	s.keep(doc.Record{Action: doc.ActionSaved, Rev: snap.Rev - 1}, saved)
 	if moved {
@@ -408,7 +409,7 @@ func (s *Session) status() map[string]any {
 	return map[string]any{
 		"docId": s.ID, "rev": s.rev(), "savedRev": s.savedRev, "dirty": s.history.Dirty(),
 		"canUndo": !s.info.Restricted() && s.canUndo(), "canRedo": !s.info.Restricted() && s.canRedo(),
-		"mode": s.mode, "title": title(s.path), "path": s.path,
+		"mode": s.mode, "title": title(s.path), "path": pathname.Text(s.path),
 	}
 }
 

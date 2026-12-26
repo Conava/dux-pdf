@@ -114,7 +114,7 @@ func (f folder) waiting() *Folder {
 	if err == nil && json.Unmarshal(data, &w.about) != nil {
 		err = ErrDamaged
 	}
-	path := w.about.Path
+	path := string(w.about.Path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		w.broken = ErrDamaged

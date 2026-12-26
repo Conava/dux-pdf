@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Conava/dux-pdf/core/internal/appname"
+	"github.com/Conava/dux-pdf/core/internal/pathname"
 	"github.com/godbus/dbus/v5"
 )
 
@@ -178,7 +179,7 @@ func chosenFiles(body []any) ([]string, error) {
 	uris, _ := results["uris"].Value().([]string)
 	var chosen []string
 	for _, uri := range uris {
-		if path, ok := localPath(uri); ok {
+		if path, err := pathname.FromAddress(uri); err == nil {
 			chosen = append(chosen, path)
 		}
 	}
