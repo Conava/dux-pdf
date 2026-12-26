@@ -489,8 +489,9 @@ Item {
         flickableDirection: Flickable.HorizontalAndVerticalFlick
         horizontalScrollBar.allowed: showScrollBar && root.movesSideways
         // The window's resize edges are Style.spacingS wide and lie over everything, so the thumbs stay further in.
-        verticalScrollBar.leftPadding: I18n.isRtl ? Style.spacingXXS : 0
-        verticalScrollBar.rightPadding: I18n.isRtl ? 0 : Style.spacingXXS
+        // Padding towards the page makes the thumbs easier to grab without moving them.
+        verticalScrollBar.leftPadding: I18n.isRtl ? Style.spacingXXS : Style.scrollbarThickness
+        verticalScrollBar.rightPadding: I18n.isRtl ? Style.scrollbarThickness : Style.spacingXXS
         verticalScrollBar.bottomPadding: Style.spacingS + Style.spacingXXS
         verticalScrollBar.transform: Translate {
             x: (flickable.verticalScrollBar.x < root.width / 2 ? 1 : -1) * Style.spacingS
@@ -500,7 +501,7 @@ Item {
                 return root.barTakes(flickable.verticalScrollBar, point);
             }
         }
-        horizontalScrollBar.topPadding: 0
+        horizontalScrollBar.topPadding: Style.scrollbarThickness
         horizontalScrollBar.leftPadding: Style.spacingS + Style.spacingXXS
         horizontalScrollBar.rightPadding: Style.spacingS + Style.spacingXXS
         horizontalScrollBar.transform: Translate {

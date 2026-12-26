@@ -110,6 +110,35 @@ after=$(($(cpu_ticks "$APP") + $(cpu_ticks "$UI")))
 check "CPU at rest in %" "$(awk "BEGIN { print ($after - $before) * 100 / 10 / $(getconf CLK_TCK) }")" 0.5
 check "tile files in MB" "$(du -sm "$XDG_RUNTIME_DIR"/dpdf-tiles-* | cut -f1)" 160
 
+# The page fills the view. Beside its thumb the scroll bar is grabbed, above and below the page is.
+ask zoom 400
+ask scrollTo $(((pages + 1) / 2))
+# past the heading, so that there is text all along the bar
+ask scrollBy 0 1500
+wait_until "sharp pages at 400 %" 5 ask_is 1 sharp
+read -r x y _ height < <(ask thumb)
+drag() {
+    pointer m "$1" "$2"
+    pointer s 100
+    pointer d
+    for i in $(seq 1 10); do
+        pointer m $(($1 + $3 * i / 10)) $(($2 + $4 * i / 10))
+        pointer s 12
+    done
+    pointer s 100
+    pointer u
+    sleep 0.5
+}
+from=$(ask scrollY)
+# far enough to cross long lines, as some lines end early
+drag $((x - 4)) $((y - 60)) -900 150
+if ask_is 1 selected; then fact "ok   4 px beside the track: a drag selects text"; else fail "4 px beside the track: a drag selects no text"; fi
+check "4 px beside the track: pixels scrolled" "$(awk -v a="$from" -v b="$(ask scrollY)" 'BEGIN { print (b > a ? b - a : a - b) }')" 0
+from=$(ask scrollY)
+drag $((x - 4)) $((y + height / 2)) 0 100
+if awk -v a="$from" -v b="$(ask scrollY)" 'BEGIN { exit !(b > a + 500) }'; then fact "ok   4 px beside the thumb: a drag scrolls"; else fail "4 px beside the thumb: a drag doesn't scroll ($from to $(ask scrollY))"; fi
+shot scrollbar
+
 hyprctl dispatch 'hl.dsp.window.close()' >/dev/null
 for _ in $(seq 1 40); do
     kill -0 "$APP" 2>/dev/null || kill -0 "$UI" 2>/dev/null || break

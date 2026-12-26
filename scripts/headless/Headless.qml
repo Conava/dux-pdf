@@ -229,6 +229,15 @@ QtObject {
             }
             return lines.join("\n");
         }
+        // "X Y WIDTH HEIGHT" of the vertical scroll bar's thumb in the window
+        function thumb(): string {
+            const thumb = root.flickable().verticalScrollBar.contentItem;
+            const at = thumb.mapToItem(null, 0, 0);
+            return [at.x, at.y, thumb.width, thumb.height].map(Math.round).join(" ");
+        }
+        function selected(): string {
+            return Object.keys(root.view().selection.quads).length > 0 ? "1" : "0";
+        }
         function area(): string {
             const v = root.view();
             const at = v.mapToItem(null, 0, 0);
