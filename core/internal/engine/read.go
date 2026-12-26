@@ -109,7 +109,10 @@ type RawAnnot struct {
 	Border, Padding    float64 // line around a text box, and how far it and the background are from Rect
 	BorderColor        string  // that of the text without a line
 	Radius             float64
-	Upright            *int // rotation of the page at which the text of a text box is upright, nil if unknown
+	Dash               []float64   // lengths of the border's dashes and gaps, nil for a plain line
+	Tip                *[2]float64 // where the line of a callout points
+	Line               []float64   // that line as another app drew it, x and y by turns, nil for one drawn here
+	Upright            *int        // rotation of the page at which the text of a text box is upright, nil if unknown
 	Text, Author, Name string
 	Created, Modified  time.Time
 	Covers             bool // a closed shape that is opaque white and nothing else
@@ -628,6 +631,33 @@ const InsetsKey = "DuxPDFInsets"
 // BorderColorKey keeps the color of a text box's border while none is drawn.
 const BorderColorKey = "DuxPDFBorderColor"
 
+// TipKey has the point a callout leads to, as "x y" from the lower left corner of /Rect. That way it stays with the
+// drawing when another app moves it.
+const TipKey = "DuxPDFTip"
+
+func TipEntry(tip [2]float64, rect [4]float64) string {
+	x, y := thousandths(tip[0]-rect[0]), thousandths(tip[1]-rect[1])
+	return strconv.FormatFloat(x, 'f', -1, 64) + " " + strconv.FormatFloat(y, 'f', -1, 64)
+}
+
+func parseTip(rect [4]float64, text string) *[2]float64 {
+	var tip [2]float64
+	fields := strings.Fields(text)
+	if len(fields) != len(tip) {
+		return nil
+	}
+	for i, field := range fields {
+		value, err := strconv.ParseFloat(field, 64)
+		if err != nil || !(math.Abs(value) <= farthestTip) {
+			return nil
+		}
+		tip[i] = rect[i] + value
+	}
+	return &tip
+}
+
+func thousandths(n float64) float64 { return math.Round(n*1000) / 1000 }
+
 // UprightKey has the rotation of the page at which the text is upright, in quarter turns from 0 to 3. The page may be
 // turned further, and its text with it.
 const UprightKey = "DuxPDFUpright"
@@ -641,12 +671,18 @@ const (
 	textBoxPadding = 4.0
 	minPadding     = 0.5
 	longestSide    = 14400.0
+	farthestTip    = 1e6
+	maxDashes      = 8
+	shortestDashes = 0.1 // all of them together, since finer ones look plain and take long to draw
 )
 
 // PDFium hides the entries for background and border, so what counts is what the drawing has as large as the box. Rect
 // becomes the area of the text.
 func (r *annotReader) frame(a *RawAnnot) {
 	insets, own := parseInsets(a.Rect, r.text(InsetsKey))
+	if own {
+		a.Tip = parseTip(a.Rect, r.text(TipKey))
+	}
 	a.Padding = textBoxPadding
 	a.BorderColor = a.Color
 	if color := strings.ToLower(r.text(BorderColorKey)); isColor(color) {
@@ -658,10 +694,17 @@ func (r *annotReader) frame(a *RawAnnot) {
 	// The background and border drawn by this app are away from the text on every side. Without them only
 	// letters stick out.
 	if closest := slices.Min(insets[:]); !own || closest > 0 {
-		r.panel(a, own)
+		box := a.Rect
+		if own && a.Tip != nil {
+			box = outer(inner(a.Rect, insets), closest)
+		}
+		box = r.panel(a, box, own)
+		if !own {
+			a.Rect = box
+		}
 		framed := a.Fill != "" || a.Border > 0
 		if framed && own {
-			a.Padding = math.Round(max(closest-a.Border/2, 0)*1000) / 1000
+			a.Padding = thousandths(max(closest-a.Border/2, 0))
 		} else if framed {
 			// Boxes of other apps can be tight. A line of text is about 1.4 times as high as its size.
 			lines := strings.Count(a.Text, "\n") + strings.Count(a.Text, "\r") + 1
@@ -677,34 +720,452 @@ func (r *annotReader) frame(a *RawAnnot) {
 	a.Rect = inner(a.Rect, insets)
 }
 
-func (r *annotReader) panel(a *RawAnnot, own bool) {
+// panel looks for background and border at the edge of box, and returns where the edge is. That differs for a callout,
+// whose /Rect also has room for the line.
+func (r *annotReader) panel(a *RawAnnot, box [4]float64, own bool) [4]float64 {
 	radius, width := r.border()
-	side := min(a.Rect[2]-a.Rect[0], a.Rect[3]-a.Rect[1])
+	side := shorter(box)
 	_, err := r.doc.in.FPDFAnnot_GetColor(&requests.FPDFAnnot_GetColor{Annotation: r.ref, ColorType: enums.FPDFANNOT_COLORTYPE_Color})
 	if r.ok(err) {
 		// Nothing is drawn yet, and the entries are there to read.
 		a.Radius, a.Border = min(radius, side/2), min(width, side)
 		a.Fill = r.color("C", enums.FPDFANNOT_COLORTYPE_Color)
-		return
+		return box
 	}
-	p := r.drawnWith(paint{around: &[2]float64{a.Rect[2] - a.Rect[0], a.Rect[3] - a.Rect[1]}})
-	scale := 1.0
-	// PDFium doesn't tell the /BBox that viewers fit into Rect. A frame larger than Rect only shows because it
-	// is made smaller by that. One that is a little larger has its line on the edge.
-	if p.frame.side > 1.05*side {
-		scale = side / (p.frame.side + p.width)
+	p := paint{}
+	to, scale := r.placement(a.Rect), 1.0
+	if to != nil {
+		p = r.drawnWith(paint{around: to.size(box)})
+		scale = to.scale()
 	}
-	a.Fill, a.Border = p.fill, math.Round(min(p.width*scale, side)*1000)/1000
-	drawn := p.frame.radius * scale
-	a.Radius = math.Round(min(drawn, side/2)*1000) / 1000
+	drawn := p.fill != "" || p.stroke != ""
+	if !own && (r.has("CL") || r.has("RD")) {
+		known := to
+		if known == nil {
+			known = r.assumed(a.Rect)
+		}
+		found, edge, tip := r.callout(known)
+		if !r.has("CL") {
+			tip = nil
+		}
+		if found != nil && (tip != nil || !drawn) {
+			p, drawn = *found, true
+			to, box, scale = known, known.box(edge), known.scale()
+			side = shorter(box)
+			if tip != nil {
+				a.Tip = &[2]float64{tip.points[0], tip.points[1]}
+				a.Line = tip.points
+				a.BorderColor = tip.color // unless there is a border
+			}
+		}
+	}
+	if to == nil || !drawn || !to.holds(p.within) {
+		unscaled := r.drawnWith(paint{around: &[2]float64{box[2] - box[0], box[3] - box[1]}})
+		// Something that fits into the known area without being a frame there is only a small part of the drawing.
+		if to == nil || drawn || !to.holds(unscaled.within) {
+			p, scale = unscaled, 1
+		}
+		// Here the /BBox that viewers fit into Rect isn't known. A frame larger than Rect only shows because it
+		// is made smaller by that. One that is a little larger has its line on the edge.
+		if p.frame.side > 1.05*side {
+			scale = side / (p.frame.side + p.width)
+		}
+	}
+	a.Fill, a.Border = p.fill, thousandths(min(p.width*scale, side))
+	a.Dash = dashes(p.dash, scale)
+	round := p.frame.radius * scale
+	a.Radius = thousandths(min(round, side/2))
 	if p.stroke != "" {
 		a.BorderColor = p.stroke
 	}
 	// Corners are drawn only as round as the box has room for, and not at all without background and border.
 	bare := p.fill == "" && p.stroke == ""
-	if own && (bare || drawn > 0 && math.Abs(min(radius, p.frame.side/2*scale)-drawn) < 0.01) {
+	if own && (bare || round > 0 && math.Abs(min(radius, p.frame.side/2*scale)-round) < 0.01) {
 		a.Radius = radius
 	}
+	return box
+}
+
+func shorter(box [4]float64) float64 { return min(box[2]-box[0], box[3]-box[1]) }
+
+// placement is how a viewer fits an appearance into /Rect. PDFium doesn't tell the /Matrix, which other apps use to turn
+// the drawing along with a turned page.
+type placement struct {
+	area, rect [4]float64
+	turns      int // counterclockwise, set by turn
+}
+
+func (to *placement) usable() bool {
+	const most = 1e5
+	x, y := to.scales(false)
+	return x >= 1/most && x <= most && y >= 1/most && y <= most
+}
+
+// scale is for lines. A clip along the inner edge of a frame looks like a slightly smaller area, which is no scale.
+func (to *placement) scale() float64 {
+	const same = 0.05
+	x, y := to.scales(false)
+	if scale := math.Sqrt(x * y); math.Abs(scale-1) > same {
+		return scale
+	}
+	return 1
+}
+
+func (to *placement) scales(sideways bool) (x, y float64) {
+	width, height := to.area[2]-to.area[0], to.area[3]-to.area[1]
+	if sideways {
+		width, height = height, width
+	}
+	rounded := func(scale float64) float64 {
+		if math.Abs(scale-1) < 0.001 {
+			return 1
+		}
+		return scale
+	}
+	return rounded((to.rect[2] - to.rect[0]) / width), rounded((to.rect[3] - to.rect[1]) / height)
+}
+
+// sideways is how much better the area fits into /Rect after a quarter turn. For a square it is about 0.
+func (to *placement) sideways() float64 {
+	x, y := to.scales(false)
+	turnedX, turnedY := to.scales(true)
+	return math.Abs(math.Log(x/y)) - math.Abs(math.Log(turnedX/turnedY))
+}
+
+// turn takes the turns that would make the text upright, and says whether the shape of the area agrees. A half turn
+// can't be seen in it.
+func (to *placement) turn(turns int) bool {
+	const clear = 0.05
+	to.turns = turns
+	return turns == 0 && to.sideways() < clear || turns%2 == 1 && to.sideways() > clear
+}
+
+// size is that of a box in the units of the appearance.
+func (to *placement) size(box [4]float64) *[2]float64 {
+	x, y := to.scales(to.sideways() > 0)
+	return &[2]float64{(box[2] - box[0]) / x, (box[3] - box[1]) / y}
+}
+
+func (to *placement) point(p [2]float64) [2]float64 {
+	corners := [][2]float64{p, {to.area[0], to.area[1]}, {to.area[2], to.area[3]}}
+	for range to.turns {
+		for i, c := range corners {
+			corners[i] = [2]float64{-c[1], c[0]}
+		}
+	}
+	area := around(corners[1:])
+	x, y := to.scales(to.turns%2 == 1)
+	return [2]float64{to.rect[0] + x*(corners[0][0]-area[0]), to.rect[1] + y*(corners[0][1]-area[1])}
+}
+
+func (to *placement) box(r [4]float64) [4]float64 {
+	return around([][2]float64{to.point([2]float64{r[0], r[1]}), to.point([2]float64{r[2], r[3]})})
+}
+
+// holds allows for the rounding of apps.
+func (to *placement) holds(r [4]float64) bool {
+	const slack = 0.01
+	x, y := slack*(to.area[2]-to.area[0]), slack*(to.area[3]-to.area[1])
+	return r[0] <= r[2] && r[1] <= r[3] && r[0] >= to.area[0]-x && r[1] >= to.area[1]-y && r[2] <= to.area[2]+x && r[3] <= to.area[3]+y
+}
+
+// PDFium doesn't tell the /BBox, but puts it into the clip path of every object that reaches its edge. A clip of the
+// drawing's own takes its place, which mostly shows in a frame that doesn't fit into it.
+func (r *annotReader) placement(rect [4]float64) *placement {
+	const most = 16
+	for i := range most {
+		object, err := r.doc.in.FPDFAnnot_GetObject(&requests.FPDFAnnot_GetObject{Annotation: r.ref, Index: i})
+		if !r.ok(err) {
+			return nil
+		}
+		if area, ok := r.clip(object.PageObject); ok {
+			to := &placement{area: area, rect: rect}
+			if !to.usable() {
+				return nil
+			}
+			return to
+		}
+	}
+	return nil
+}
+
+// clip is the first path of an object's clip path.
+func (r *annotReader) clip(object references.FPDF_PAGEOBJECT) (area [4]float64, ok bool) {
+	in := r.doc.in
+	clip, err := in.FPDFPageObj_GetClipPath(&requests.FPDFPageObj_GetClipPath{PageObject: object})
+	if !r.ok(err) {
+		return area, false
+	}
+	paths, err := in.FPDFClipPath_CountPaths(&requests.FPDFClipPath_CountPaths{ClipPath: clip.ClipPath})
+	if !r.ok(err) || paths.Count < 1 {
+		return area, false
+	}
+	count, err := in.FPDFClipPath_CountPathSegments(&requests.FPDFClipPath_CountPathSegments{ClipPath: clip.ClipPath})
+	if !r.ok(err) || count.Count > maxSegments {
+		return area, false
+	}
+	var corners [][2]float64
+	for i := range count.Count {
+		segment, err := in.FPDFClipPath_GetPathSegment(&requests.FPDFClipPath_GetPathSegment{ClipPath: clip.ClipPath, SegmentIndex: i})
+		if !r.ok(err) {
+			return area, false
+		}
+		point, err := in.FPDFPathSegment_GetPoint(&requests.FPDFPathSegment_GetPoint{PathSegment: segment.PathSegment})
+		if !r.ok(err) {
+			return area, false
+		}
+		corners = append(corners, [2]float64{finite(point.X), finite(point.Y)})
+	}
+	return around(corners), true
+}
+
+func around(points [][2]float64) [4]float64 {
+	box := [4]float64{math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)}
+	for _, p := range points {
+		box = [4]float64{min(box[0], p[0]), min(box[1], p[1]), max(box[2], p[0]), max(box[3], p[1])}
+	}
+	return box
+}
+
+// assumed is for a drawing that doesn't reach the edge of its /BBox. It takes the drawing to have the size of /Rect when
+// it fits either there or at 0, 0, and fills most of it.
+func (r *annotReader) assumed(rect [4]float64) *placement {
+	const most = 0.75
+	width, height := rect[2]-rect[0], rect[3]-rect[1]
+	var corners [][2]float64
+	for i := range maxPaintObjects {
+		object, err := r.doc.in.FPDFAnnot_GetObject(&requests.FPDFAnnot_GetObject{Annotation: r.ref, Index: i})
+		if !r.ok(err) {
+			break
+		}
+		b := r.bounds(object.PageObject)
+		corners = append(corners, [2]float64{b[0], b[1]}, [2]float64{b[2], b[3]})
+	}
+	drawn := around(corners)
+	if !(drawn[2]-drawn[0] >= most*width && drawn[3]-drawn[1] >= most*height) {
+		return nil
+	}
+	there := &placement{area: rect, rect: rect}
+	atZero := &placement{area: [4]float64{0, 0, width, height}, rect: rect}
+	if there.holds(drawn) == atZero.holds(drawn) || !there.usable() {
+		return nil
+	}
+	if there.holds(drawn) {
+		return there
+	}
+	return atZero
+}
+
+// enlarged compares strokes with what is drawn. It is 1 unless everything says that a viewer changes the size, since a
+// wrong width would be saved with the next change.
+func (r *annotReader) enlarged(strokes [][]float64, width float64) float64 {
+	const (
+		thin  = 0.1 // of the length, since PDFium's areas aren't exact and corners stick out
+		clear = 1.3
+		same  = 0.05
+	)
+	in := r.doc.in
+	count, err := in.FPDFAnnot_GetObjectCount(&requests.FPDFAnnot_GetObjectCount{Annotation: r.ref})
+	if !r.ok(err) || count.Count > maxPaintObjects {
+		return 1
+	}
+	var listed, drawn [][2]float64
+	for _, stroke := range strokes {
+		for i := 0; i+1 < len(stroke); i += 2 {
+			listed = append(listed, [2]float64{stroke[i], stroke[i+1]})
+		}
+	}
+	segments := 0
+	for i := range count.Count {
+		object, err := in.FPDFAnnot_GetObject(&requests.FPDFAnnot_GetObject{Annotation: r.ref, Index: i})
+		if !r.ok(err) {
+			return 1
+		}
+		path, err := in.FPDFPath_CountSegments(&requests.FPDFPath_CountSegments{PageObject: object.PageObject})
+		if !r.ok(err) {
+			return 1
+		}
+		segments += path.Count
+		b := r.path(object.PageObject, width)
+		drawn = append(drawn, [2]float64{b[0], b[1]}, [2]float64{b[2], b[3]})
+	}
+	if segments < len(listed) || len(listed) == 0 {
+		return 1 // some of the strokes may be missing
+	}
+	from, to := around(drawn), around(listed)
+	if (&placement{area: outer(to, width)}).holds(from) {
+		return 1 // drawn in place
+	}
+	// A turned page can swap the sides.
+	fromLong, fromShort := sides(from)
+	toLong, toShort := sides(to)
+	scale := toLong / fromLong
+	if !(width <= thin*fromLong) || !(scale >= clear || scale <= 1/clear) || scale > farthestTip ||
+		math.Abs(toShort-scale*fromShort) > same*toLong {
+		return 1
+	}
+	return scale
+}
+
+func sides(box [4]float64) (long, short float64) {
+	width, height := box[2]-box[0], box[3]-box[1]
+	return max(width, height), min(width, height)
+}
+
+// callout finds the largest closed shape around all of the text, and what it is drawn with. The end of a line that is
+// farthest from it is the tip. Boxes is in the units of the appearance.
+func (r *annotReader) callout(to *placement) (found *paint, edge [4]float64, line *leader) {
+	if to == nil {
+		return nil, edge, nil
+	}
+	type shape struct {
+		object  references.FPDF_PAGEOBJECT
+		box     [4]float64
+		stroked bool
+	}
+	var shapes []shape
+	type open struct {
+		object references.FPDF_PAGEOBJECT
+		points [][2]float64
+	}
+	var opens []open
+	var words [][2]float64
+	textTurns := 0
+	in := r.doc.in
+	objects, err := in.FPDFAnnot_GetObjectCount(&requests.FPDFAnnot_GetObjectCount{Annotation: r.ref})
+	if !r.ok(err) {
+		return nil, edge, nil
+	}
+	for i := range min(objects.Count, maxPaintObjects) {
+		object, err := in.FPDFAnnot_GetObject(&requests.FPDFAnnot_GetObject{Annotation: r.ref, Index: i})
+		if !r.ok(err) {
+			break
+		}
+		kind, err := in.FPDFPageObj_GetType(&requests.FPDFPageObj_GetType{PageObject: object.PageObject})
+		if !r.ok(err) {
+			break
+		}
+		switch kind.Type {
+		case enums.FPDF_PAGEOBJ_TEXT:
+			if b := r.bounds(object.PageObject); b[2] > b[0] && b[3] > b[1] {
+				m := r.matrix(object.PageObject)
+				textTurns = int(math.Round(math.Atan2(m[1], m[0]) / (math.Pi / 2)))
+				words = append(words, [2]float64{(b[0] + b[2]) / 2, (b[1] + b[3]) / 2})
+			}
+		case enums.FPDF_PAGEOBJ_PATH:
+			mode, err := in.FPDFPath_GetDrawMode(&requests.FPDFPath_GetDrawMode{PageObject: object.PageObject})
+			if !r.ok(err) || !mode.Stroke && mode.FillMode == enums.FPDF_FILLMODE_NONE {
+				continue
+			}
+			for _, l := range r.lines(object.PageObject) {
+				if l.closed || !mode.Stroke {
+					if b := around(l.points); onEdge(l.points, b) {
+						shapes = append(shapes, shape{object.PageObject, b, mode.Stroke})
+					}
+				} else if len(l.points) > 1 {
+					opens = append(opens, open{object.PageObject, l.points})
+				}
+			}
+		}
+	}
+	size := func(b [4]float64) float64 { return (b[2] - b[0]) * (b[3] - b[1]) }
+	var box [4]float64
+	for _, s := range shapes {
+		if size(s.box) > size(box) && !slices.ContainsFunc(words, func(at [2]float64) bool { return distance(at, s.box) > 0 }) {
+			box = s.box
+		}
+	}
+	if size(box) <= 0 || !to.holds(box) {
+		return nil, edge, nil
+	}
+	page, err := in.FPDFPage_GetRotation(&requests.FPDFPage_GetRotation{Page: r.page})
+	if !r.ok(err) || !to.turn(((int(page.PageRotation)-textTurns)%4+4)%4) {
+		return nil, edge, nil
+	}
+	// Background and border can be drawn one after the other, a little apart.
+	p := paint{around: &[2]float64{box[2] - box[0], box[3] - box[1]}}
+	near := shorter(box) / 4
+	edge = box
+	for _, s := range shapes {
+		apart := 0.0
+		for i := range box {
+			apart = max(apart, math.Abs(box[i]-s.box[i]))
+		}
+		if apart > near {
+			continue
+		}
+		if s.stroked && p.stroke == "" {
+			edge = s.box
+		}
+		left := 1
+		r.paint(s.object, &p, 1, &left)
+	}
+	edge = outer(edge, p.width/2)
+	p.within = box
+	farthest := near / 4 // a line that ends closer decorates the box
+	for _, l := range opens {
+		for range 2 {
+			end := l.points[0]
+			if away := distance(end, edge); away > farthest && to.holds([4]float64{end[0], end[1], end[0], end[1]}) {
+				farthest = away
+				line = &leader{color: r.strokeColor(l.object)}
+				for _, p := range l.points {
+					at := to.point(p)
+					line.points = append(line.points, at[0], at[1])
+				}
+			}
+			slices.Reverse(l.points)
+		}
+	}
+	return &p, edge, line
+}
+
+// leader is the line of a callout in user space, from the tip on.
+type leader struct {
+	points []float64
+	color  string
+}
+
+func (r *annotReader) strokeColor(object references.FPDF_PAGEOBJECT) string {
+	color, err := r.doc.in.FPDFPageObj_GetStrokeColor(&requests.FPDFPageObj_GetStrokeColor{PageObject: object})
+	if !r.ok(err) {
+		return "#000000"
+	}
+	return hex(color.StrokeColor)
+}
+
+// distance is 0 inside of the box.
+func distance(p [2]float64, box [4]float64) float64 {
+	return math.Hypot(max(box[0]-p[0], p[0]-box[2], 0), max(box[1]-p[1], p[1]-box[3], 0))
+}
+
+// onEdge says whether every line and curve ends on the edge of the area, as those of a rectangle do, round or not.
+func onEdge(points [][2]float64, box [4]float64) bool {
+	near := 0.01 * shorter(box)
+	return len(points) >= 4 && !slices.ContainsFunc(points, func(p [2]float64) bool {
+		return min(p[0]-box[0], box[2]-p[0], p[1]-box[1], box[3]-p[1]) > near
+	})
+}
+
+// dashes is nil for what can't be a pattern, or would draw nothing.
+func dashes(lengths []float64, scale float64) []float64 {
+	var drawn, sum float64
+	scaled := make([]float64, len(lengths))
+	for i, n := range lengths {
+		n = thousandths(n * scale)
+		if n < 0 || n > longestSide {
+			return nil
+		}
+		scaled[i] = n
+		sum += n
+		if i%2 == 0 || len(lengths)%2 == 1 {
+			drawn += n
+		}
+	}
+	if drawn == 0 || sum < shortestDashes {
+		return nil
+	}
+	return scaled
 }
 
 // PDFium says black when there is none.
@@ -756,6 +1217,10 @@ func parseInsets(area [4]float64, text string) (insets [4]float64, ok bool) {
 		return [4]float64{}, false
 	}
 	return insets, true
+}
+
+func outer(box [4]float64, by float64) [4]float64 {
+	return [4]float64{box[0] - by, box[1] - by, box[2] + by, box[3] + by}
 }
 
 func inner(area, insets [4]float64) [4]float64 {
@@ -880,7 +1345,7 @@ func (r *annotReader) look(a *RawAnnot) {
 	// counts.
 	p := r.drawnWith(paint{})
 	if p.width > 0 && a.Subtype == "Ink" {
-		a.Width = min(p.width, longestSide)
+		a.Width = thousandths(min(p.width*r.enlarged(a.Strokes, p.width), longestSide))
 	}
 	a.Covers = closed && r.covers()
 	first, second := p.stroke, p.fill
@@ -973,6 +1438,8 @@ type paint struct {
 	width        float64
 	around       *[2]float64 // look only at paths that are about this wide and high
 	frame        outline     // of the line around, or else of the area
+	dash         []float64   // of the line around
+	within       [4]float64  // what the frame takes without its line
 }
 
 // side is the shorter one, without the line.
@@ -1027,6 +1494,9 @@ func (r *annotReader) paint(object references.FPDF_PAGEOBJECT, p *paint, depth i
 		mode, err := in.FPDFPath_GetDrawMode(&requests.FPDFPath_GetDrawMode{PageObject: object})
 		if r.ok(err) {
 			filled, stroked = mode.FillMode != enums.FPDF_FILLMODE_NONE, mode.Stroke
+			if p.around != nil && stroked && r.isOpen(object) {
+				stroked = false
+			}
 		}
 	}
 	if filled && p.fill == "" {
@@ -1034,7 +1504,7 @@ func (r *annotReader) paint(object references.FPDF_PAGEOBJECT, p *paint, depth i
 			p.fill = hex(color.FillColor)
 		}
 		if p.around != nil && !stroked && p.stroke == "" {
-			p.frame = r.outline(object, 0)
+			p.frame, p.within = r.outline(object, 0)
 		}
 	}
 	if stroked && p.stroke == "" {
@@ -1043,23 +1513,68 @@ func (r *annotReader) paint(object references.FPDF_PAGEOBJECT, p *paint, depth i
 		}
 		if width, err := in.FPDFPageObj_GetStrokeWidth(&requests.FPDFPageObj_GetStrokeWidth{PageObject: object}); r.ok(err) {
 			m := r.matrix(object)
-			p.width = finite(width.StrokeWidth) * math.Sqrt(math.Abs(m[0]*m[3]-m[1]*m[2]))
+			unit := math.Sqrt(math.Abs(m[0]*m[3] - m[1]*m[2]))
+			p.width = finite(width.StrokeWidth) * unit
+			if p.around != nil {
+				p.dash = r.dash(object, unit)
+			}
 		}
 		if p.around != nil {
-			p.frame = r.outline(object, p.width)
+			p.frame, p.within = r.outline(object, p.width)
 		}
 	}
+}
+
+// isOpen says that a path is only lines that lead somewhere, such as that of a callout.
+func (r *annotReader) isOpen(object references.FPDF_PAGEOBJECT) bool {
+	lines := r.lines(object)
+	return lines != nil && !slices.ContainsFunc(lines, func(l line) bool { return l.closed })
 }
 
 // The box may be turned, and the line of a border may lie inside.
 func (r *annotReader) about(object references.FPDF_PAGEOBJECT, size [2]float64) bool {
 	const most = 0.75
+	b := r.bounds(object)
+	w, h := b[2]-b[0], b[3]-b[1]
+	return w >= most*size[0] && h >= most*size[1] || h >= most*size[0] && w >= most*size[1]
+}
+
+// bounds is empty when PDFium knows none.
+func (r *annotReader) bounds(object references.FPDF_PAGEOBJECT) [4]float64 {
 	b, err := r.doc.in.FPDFPageObj_GetBounds(&requests.FPDFPageObj_GetBounds{PageObject: object})
 	if !r.ok(err) {
-		return false
+		return [4]float64{}
 	}
-	w, h := finite(b.Right)-finite(b.Left), finite(b.Top)-finite(b.Bottom)
-	return w >= most*size[0] && h >= most*size[1] || h >= most*size[0] && w >= most*size[1]
+	return [4]float64{finite(b.Left), finite(b.Bottom), finite(b.Right), finite(b.Top)}
+}
+
+// path is what a path takes without its line.
+func (r *annotReader) path(object references.FPDF_PAGEOBJECT, width float64) [4]float64 {
+	// PDFium adds the whole line on every side, not half of it.
+	box := outer(r.bounds(object), -width)
+	for low := range 2 {
+		if high := low + 2; box[low] > box[high] {
+			box[low] = (box[low] + box[high]) / 2
+			box[high] = box[low]
+		}
+	}
+	return box
+}
+
+func (r *annotReader) dash(path references.FPDF_PAGEOBJECT, unit float64) []float64 {
+	count, err := r.doc.in.FPDFPageObj_GetDashCount(&requests.FPDFPageObj_GetDashCount{PageObject: path})
+	if !r.ok(err) || count.DashCount < 1 || count.DashCount > maxDashes {
+		return nil
+	}
+	lengths, err := r.doc.in.FPDFPageObj_GetDashArray(&requests.FPDFPageObj_GetDashArray{PageObject: path})
+	if !r.ok(err) {
+		return nil
+	}
+	dash := make([]float64, len(lengths.DashArray))
+	for i, n := range lengths.DashArray {
+		dash[i] = finite(n) * unit
+	}
+	return dash
 }
 
 // matrix leads from the numbers of a path to the units of the appearance.
@@ -1072,72 +1587,91 @@ func (r *annotReader) matrix(object references.FPDF_PAGEOBJECT) [6]float64 {
 	return [6]float64{finite(m.A), finite(m.B), finite(m.C), finite(m.D), finite(m.E), finite(m.F)}
 }
 
-// outline has a radius only for a rectangle with four equally round corners, each a single curve.
-func (r *annotReader) outline(path references.FPDF_PAGEOBJECT, line float64) outline {
-	const (
-		perCurve    = 3  // control points and the end, each listed as a segment
-		maxSegments = 20 // start, four lines, four curves, and room for what closes it
-	)
+// A rectangle has a start, four lines, four curves with three points each, and room for what closes it.
+const maxSegments = 20
+
+// line is a part of a path that is drawn without a break.
+type line struct {
+	points [][2]float64    // where its lines and curves end
+	curves [][4][2]float64 // start, control points and end
+	closed bool
+}
+
+// lines is nil for a path with more than maxSegments.
+func (r *annotReader) lines(path references.FPDF_PAGEOBJECT) []line {
 	in := r.doc.in
 	count, err := in.FPDFPath_CountSegments(&requests.FPDFPath_CountSegments{PageObject: path})
-	if !r.ok(err) {
-		return outline{}
-	}
-	if count.Count > maxSegments {
-		b, err := in.FPDFPageObj_GetBounds(&requests.FPDFPageObj_GetBounds{PageObject: path})
-		if !r.ok(err) {
-			return outline{}
-		}
-		// PDFium adds the whole line on every side, not half of it.
-		return outline{side: min(finite(b.Right)-finite(b.Left), finite(b.Top)-finite(b.Bottom)) - 2*line}
+	if !r.ok(err) || count.Count > maxSegments {
+		return nil
 	}
 	m := r.matrix(path)
-	var at [2]float64 // where the last line or curve ended
-	low, high := [2]float64{math.Inf(1), math.Inf(1)}, [2]float64{math.Inf(-1), math.Inf(-1)}
-	var curves [][4][2]float64 // start, control points and end
-	var curve [][2]float64
+	var lines []line
+	var curve [][2]float64 // PDFium lists control points and end as a segment each
 	for i := range count.Count {
 		segment, err := in.FPDFPath_GetPathSegment(&requests.FPDFPath_GetPathSegment{PageObject: path, Index: i})
 		if !r.ok(err) {
-			return outline{}
+			return nil
 		}
 		kind, err := in.FPDFPathSegment_GetType(&requests.FPDFPathSegment_GetType{PathSegment: segment.PathSegment})
 		if !r.ok(err) {
-			return outline{}
+			return nil
 		}
 		point, err := in.FPDFPathSegment_GetPoint(&requests.FPDFPathSegment_GetPoint{PathSegment: segment.PathSegment})
 		if !r.ok(err) {
-			return outline{}
+			return nil
+		}
+		end, err := in.FPDFPathSegment_GetClose(&requests.FPDFPathSegment_GetClose{PathSegment: segment.PathSegment})
+		if !r.ok(err) {
+			return nil
 		}
 		x, y := finite(point.X), finite(point.Y)
 		to := [2]float64{m[0]*x + m[2]*y + m[4], m[1]*x + m[3]*y + m[5]}
-		if kind.Type == enums.FPDF_SEGMENT_BEZIERTO {
-			if curve = append(curve, to); len(curve) < perCurve {
-				continue
-			}
-			curves = append(curves, [4][2]float64{at, curve[0], curve[1], to})
-			curve = nil
+		if kind.Type == enums.FPDF_SEGMENT_MOVETO || len(lines) == 0 {
+			lines = append(lines, line{})
 		}
-		at = to
-		for axis := range at {
-			low[axis], high[axis] = min(low[axis], at[axis]), max(high[axis], at[axis])
+		l := &lines[len(lines)-1]
+		if kind.Type == enums.FPDF_SEGMENT_BEZIERTO && len(l.points) > 0 {
+			if curve = append(curve, to); len(curve) == 3 {
+				l.curves = append(l.curves, [4][2]float64{l.points[len(l.points)-1], curve[0], curve[1], to})
+				curve = nil
+			}
+		}
+		if curve == nil {
+			l.points = append(l.points, to)
+			l.closed = end.IsClose || len(l.points) > 2 && to == l.points[0]
 		}
 	}
-	shape := outline{side: min(high[0]-low[0], high[1]-low[1])}
+	return lines
+}
+
+// outline has a radius only for a rectangle with four equally round corners, each a single curve.
+func (r *annotReader) outline(path references.FPDF_PAGEOBJECT, width float64) (shape outline, box [4]float64) {
+	lines := r.lines(path)
+	if lines == nil {
+		box = r.path(path, width)
+		return outline{side: shorter(box)}, box
+	}
+	var points [][2]float64
+	var curves [][4][2]float64
+	for _, l := range lines {
+		points, curves = append(points, l.points...), append(curves, l.curves...)
+	}
+	box = around(points)
+	shape = outline{side: shorter(box)}
 	if len(curves) != 4 {
-		return shape
+		return shape, box
 	}
 	var sides []float64 // width and height of every curve
 	for _, c := range curves {
-		if !bulges(c, [2]float64{(low[0] + high[0]) / 2, (low[1] + high[1]) / 2}) {
-			return shape
+		if !bulges(c, [2]float64{(box[0] + box[2]) / 2, (box[1] + box[3]) / 2}) {
+			return shape, box
 		}
 		sides = append(sides, math.Abs(c[3][0]-c[0][0]), math.Abs(c[3][1]-c[0][1]))
 	}
 	if most := slices.Max(sides); most-slices.Min(sides) <= max(0.05, 0.02*most) {
 		shape.radius = most
 	}
-	return shape
+	return shape, box
 }
 
 // bulges says whether a curve runs on the outer side of the line between its ends, seen from the middle.

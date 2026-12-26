@@ -8,7 +8,7 @@ const vm = require("node:vm");
 
 const read = file => fs.readFileSync(path.join(__dirname, file), "utf8").replace(/^\.(pragma library|import .*)$/gm, "");
 const Content = vm.runInNewContext(read("../Common/PageContent.js") + "\n;({ bounds, inBox, inQuads, onStrokes })");
-const E = vm.runInNewContext(read("../Modules/Edit/EditLogic.js") + "\n;({ hit, clampedMove, resized, boxFor, noteAt, strokePath, translated, belongs, strokePause, onText, lookOf, changed, frameRadius, turnedBox, uprightBox, fitted })", { Content });
+const E = vm.runInNewContext(read("../Modules/Edit/EditLogic.js") + "\n;({ hit, clampedMove, resized, boxFor, noteAt, strokePath, translated, belongs, strokePause, onText, lookOf, changed, frameRadius, turnedBox, uprightBox, fitted, calloutPath })", { Content });
 const plain = value => JSON.parse(JSON.stringify(value));
 
 const note = { id: "note", kind: "note", rect: [100, 100, 20, 20] };
@@ -183,4 +183,16 @@ test("a box around a text keeps the side of its first line", () => {
     assert.deepEqual(plain(E.fitted([100, -10, 40, 40], 60, 0, 600, 800)), [100, -10, 40, 60]);
     assert.deepEqual(plain(E.fitted([-20, 100, 40, 160], 60, 1, 600, 800)), [-20, 100, 60, 160]);
     assert.deepEqual(plain(E.fitted([10, 100, 40, 160], 60, 1, 600, 800)), [0, 100, 60, 160]);
+});
+
+test("a callout leads from its tip to the side of the box that faces it", () => {
+    const annot = { kind: "textbox", padding: 5, callout: [10, 100] };
+    const path = (box, asDrawn = false) => E.calloutPath(annot, box, asDrawn);
+    assert.equal(path([105, 85, 90, 30]), "M10 100L100 100");
+    assert.equal(path([5, 5, 90, 30]), "M10 100L50 40", "moved above the tip");
+    assert.equal(path([5, 80, 90, 30]), "", "none while the box is over the tip");
+    annot.callout = [10, 100, 40, 60, 100, 60];
+    assert.equal(path([105, 45, 90, 30]), "M10 100L100 60");
+    assert.equal(path([105, 45, 90, 30], true), "M10 100 40 60 100 60M10 100L100 60", "with the bend another app drew");
+    assert.equal(E.calloutPath({ kind: "textbox" }, [0, 0, 9, 9], true), "");
 });

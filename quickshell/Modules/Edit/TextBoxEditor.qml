@@ -111,6 +111,15 @@ Item {
         toView: root.toView
     }
 
+    InkPiece {
+        x: -root.x
+        y: -root.y
+        path: root.typing?.before ? Logic.calloutPath(root.typing.before, EditState.typedBox, false) : ""
+        color: EditState.typedLook.borderColor
+        lineWidth: EditState.typedLook.border || 1
+        toView: root.toView
+    }
+
     BoxFrame {
         id: frame
 

@@ -14,5 +14,6 @@ func TestNamesStoredInFilesStay(t *testing.T) {
 	assert.Equal(t, "DuxPDFInsets", engine.InsetsKey)
 	assert.Equal(t, "DuxPDFBorderColor", engine.BorderColorKey)
 	assert.Equal(t, "DuxPDFUpright", engine.UprightKey)
+	assert.Equal(t, "DuxPDFTip", engine.TipKey)
 	assert.Equal(t, "DuxPDFTaken", takenKey)
 }

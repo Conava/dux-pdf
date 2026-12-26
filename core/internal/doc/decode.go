@@ -348,6 +348,9 @@ func decodeAnnotUpdate(raw []byte, env Env) (Operation, error) {
 		return nil, newError(CodeInvalid, "annotation is too far from the page")
 	}
 	look := !after.looksLike(&before)
+	if look {
+		after.Line = nil
+	}
 	same := !look && after.Text == before.Text
 	after.makeRecordable()
 	after.Modified = pdfTime(env.Now)

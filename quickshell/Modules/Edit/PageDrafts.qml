@@ -244,8 +244,10 @@ Item {
             }
 
             DraftShape {
-                x: EditState.heldBox ? 0 : EditState.heldX * root.toView
-                y: EditState.heldBox ? 0 : EditState.heldY * root.toView
+                x: movedX * root.toView
+                y: movedY * root.toView
+                movedX: EditState.heldBox ? 0 : EditState.heldX
+                movedY: EditState.heldBox ? 0 : EditState.heldY
                 annot: EditState.heldBox ? Object.assign({}, root.held, {
                     "rect": EditState.heldBox
                 }) : root.held

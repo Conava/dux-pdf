@@ -15,7 +15,8 @@ Rectangle {
 
     anchors.fill: parent
     // the middle of the line lies on the background's edge, as in the file
-    anchors.margins: -(padding + lineWidth / 2) * toView
+    // a cover also hides the soft edge of the one below
+    anchors.margins: -(padding + lineWidth / 2) * toView - (cover ? 1 : 0)
     visible: cover || fill !== "" || lineWidth > 0
     color: cover ? AnnotationKinds.paper : fill || "transparent"
     border.width: cover ? 0 : lineWidth * toView

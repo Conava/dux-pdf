@@ -182,7 +182,7 @@ func (w *writer) change(d types.Dict, old, a *doc.Annot, look bool) error {
 			delete(d, "RC")
 			delete(d, "DS")
 		}
-		// The line of a callout isn't drawn and would point from the old place.
+		// Only what is drawn is written again. A bend and an arrowhead aren't.
 		for _, key := range []string{"CL", "LE", "IT"} {
 			delete(d, key)
 		}
@@ -224,13 +224,28 @@ func (w *writer) look(d types.Dict, a *doc.Annot) error {
 		if a.Fill != "" {
 			d["C"] = colorArray(a.Fill)
 		}
-		// Without an entry other apps draw a border. The one drawn here is always a plain line.
-		d["BS"] = types.Dict{"Type": types.Name("Border"), "S": types.Name("S"), "W": number(a.Border)}
+		// Without an entry other apps draw a border.
+		border := types.Dict{"Type": types.Name("Border"), "S": types.Name("S"), "W": number(a.Border)}
+		if len(a.Dash) > 0 {
+			border["S"], border["D"] = types.Name("D"), numbers(a.Dash)
+		}
+		d["BS"] = border
 		delete(d, "Border")
 		delete(d, "BE")
 		if a.Radius > 0 {
 			// BS wins over Border, so both say the same. Only Border has room for round corners.
-			d["Border"] = types.Array{number(a.Radius), number(a.Radius), number(a.Border)}
+			line := types.Array{number(a.Radius), number(a.Radius), number(a.Border)}
+			if len(a.Dash) > 0 {
+				line = append(line, numbers(a.Dash))
+			}
+			d["Border"] = line
+		}
+		if form.Callout != nil {
+			d["CL"], d["IT"] = numbers(form.Callout), types.Name("FreeTextCallout")
+		}
+		delete(d, engine.TipKey)
+		if a.Tip != nil {
+			d[engine.TipKey] = types.StringLiteral(engine.TipEntry(*a.Tip, form.BBox))
 		}
 		d[engine.UprightKey] = quarters(a.Rotation)
 		delete(d, engine.BorderColorKey)

@@ -67,6 +67,13 @@ func TestBackgroundAndBorderOfATextBoxAreFound(t *testing.T) {
 		"turned":                 {"", "0 1 -1 0 160 0 cm 1 1 0 rg 0 0 1 RG 2 w 1 1 58 158 re B", lined},
 		"large area":             {"BBox[0 0 1600 600]", times(10, tenRound), round(lined, 10)},
 		"large area, square":     {"BBox[0 0 1600 600]", times(10, square), lined},
+		"half the area":          {"BBox[0 0 80 30]", "1 1 0 rg 0 0 1 RG 1 w .5 .5 79 29 re B", lined},
+		"area elsewhere":         {"BBox[500 500 660 560]", "1 1 0 rg 0 0 1 RG 2 w 501 501 158 58 re B", lined},
+		"part of a large area":   {"BBox[0 0 1600 600]", "1 1 0 rg 0 0 1 RG 2 w 5 5 150 50 re B 0 1 m 1600 1 l S", plain},
+		"its own clip":           {"", "20 20 100 20 re W n 1 1 0 rg 0 0 1 RG 2 w 1 1 158 58 re B", lined},
+		"clip along the frame":   {"", "1 1 158 58 re W n 1 1 0 rg 0 0 1 RG 2 w 1 1 158 58 re B", lined},
+		"empty area":             {"BBox[0 0 0 0]", "1 1 0 rg 0 0 1 RG 2 w 1 1 158 58 re B", lined},
+		"no area":                {"BBox[]", "1 1 0 rg 0 0 1 RG 2 w 1 1 158 58 re B", lined},
 		"inward corners":         {"", inward, lined},
 		"oval":                   {"", oval, lined},
 		// A letter of this app can be as large as its box.

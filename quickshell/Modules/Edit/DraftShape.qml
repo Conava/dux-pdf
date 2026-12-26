@@ -13,6 +13,9 @@ Item {
     property bool cover: false
     property string family: ""
     required property real toView
+    // how far a drag moved it, which the tip of a callout doesn't follow
+    property real movedX: 0
+    property real movedY: 0
 
     readonly property color ink: cover ? AnnotationKinds.paper : annot.color || AnnotationKinds.ink
     // hides the soft edge of the line below as well
@@ -70,6 +73,20 @@ Item {
                     path: "M5 6H15M5 10H15M5 14H11"
                 }
             }
+        }
+    }
+
+    Loader {
+        x: -root.movedX * root.toView
+        y: -root.movedY * root.toView
+        active: (root.annot.callout ?? []).length > 0
+        sourceComponent: InkPiece {
+            readonly property var box: root.annot.rect
+
+            path: Logic.calloutPath(root.annot, [box[0] + root.movedX, box[1] + root.movedY, box[2], box[3]], root.cover)
+            color: root.cover ? root.ink : root.annot.borderColor
+            lineWidth: (root.annot.border || 1) + root.extra
+            toView: root.toView
         }
     }
 

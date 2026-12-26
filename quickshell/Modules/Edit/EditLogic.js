@@ -24,6 +24,24 @@ function frameReach(annot) {
     return annot.kind === "textbox" && (annot.fill || annot.border > 0) ? (annot.padding ?? boxPadding) + (annot.border ?? 0) / 2 : 0;
 }
 
+// The line of a callout, from its tip to the side that faces it, as the backend draws it. asDrawn adds the one another
+// app drew.
+function calloutPath(annot, box, asDrawn) {
+    const line = annot.callout ?? [];
+    if (line.length === 0)
+        return "";
+    const [tipX, tipY] = line;
+    const [x, y, width, height] = grown(box, annot.padding ?? boxPadding);
+    const [away, endX, endY] = [
+        [x - tipX, x, y + height / 2],
+        [tipX - x - width, x + width, y + height / 2],
+        [y - tipY, x + width / 2, y],
+        [tipY - y - height, x + width / 2, y + height]
+    ].reduce((most, side) => side[0] > most[0] ? side : most);
+    const drawn = asDrawn && line.length > 2 ? "M" + line.join(" ") : "";
+    return drawn + (away > 0 ? `M${tipX} ${tipY}L${endX} ${endY}` : "");
+}
+
 function lookOf(annot) {
     return {
         "color": annot.color,

@@ -171,6 +171,25 @@ func TestReplayAfterARestart(t *testing.T) {
 	}
 }
 
+// An app that was updated finds what the version before it kept.
+func TestALogOfVersion1IsReplayed(t *testing.T) {
+	const box = `{"id":"a9","kind":"textbox","rect":[30,30,60,130],"color":"#000000","fontSize":12,"border":1.5,"borderColor":"#ff0000","padding":4,"text":"a","nm":"dux-pdf-A"}`
+	lines := `[{"v":1,"action":"apply","type":"annot.add","op":{"annots":[{"page":"p7",` + box[1:] + `]}},
+		{"v":1,"action":"apply","type":"annot.update","op":{"page":"p7","annot":` + strings.Replace(box, "1.5", "2.5", 1) + `,"look":true}},
+		{"v":1,"action":"saved","rev":1},
+		{"v":1,"action":"undo"},{"v":1,"action":"redo"}]`
+	var records []Record
+	require.NoError(t, json.Unmarshal([]byte(lines), &records))
+	h, err := Replay(t.Context(), testStateWith([]string{"p7"}, 1), records)
+	require.NoError(t, err)
+	want := Annot{
+		ID: "a9", Kind: TextBox, Rect: [4]float64{30, 30, 60, 130}, Color: "#000000", FontSize: 12, Border: 2.5,
+		BorderColor: "#ff0000", Padding: 4, Text: "a", NM: "dux-pdf-A",
+	}
+	require.Equal(t, []Annot{want}, h.State().Pages[0].Added)
+	require.True(t, h.Dirty())
+}
+
 func TestIdsOfTwoProcessesDiffer(t *testing.T) {
 	require.Greater(t, lastID.Load(), int64(1<<20), "the count starts at a random number")
 
@@ -191,7 +210,7 @@ func TestReplayOfAJournalThatDoesNotFit(t *testing.T) {
 	})
 	t.Run("refuses a broken line", func(t *testing.T) {
 		for name, line := range map[string]string{
-			"newer version":    `{"v":2,"action":"apply","type":"meta.set","op":{"title":"a"}}`,
+			"newer version":    `{"v":3,"action":"apply","type":"meta.set","op":{"title":"a"}}`,
 			"no version":       `{"action":"apply","type":"meta.set","op":{"title":"a"}}`,
 			"unknown action":   `{"v":1,"action":"jump"}`,
 			"unknown type":     `{"v":1,"action":"apply","type":"pages.burn","op":{}}`,

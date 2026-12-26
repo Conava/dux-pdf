@@ -1,6 +1,7 @@
 package recovery
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json/v2"
 	"fmt"
@@ -140,6 +141,30 @@ func TestDamageInTheMiddleOfTheLogIsNoticed(t *testing.T) {
 		require.ErrorIs(t, err, ErrDamaged, name)
 	}
 
+	t.Run("in a log of version 1", func(t *testing.T) {
+		start, err := json.Marshal(testStart())
+		require.NoError(t, err)
+		payloads := [][]byte{start}
+		for _, change := range changes {
+			payload, err := json.Marshal(change)
+			require.NoError(t, err)
+			payloads = append(payloads, bytes.Replace(payload, []byte(`{"record":{"v":2`), []byte(`{"record":{"v":1`), 1))
+		}
+		root := t.TempDir()
+		folder := leaveBehind(t, root, "", changes...)
+		sealLog(t, folder, payloads)
+		got, err := readAgain(t, root, "")
+		require.NoError(t, err)
+		require.Equal(t, changes, got.Entries)
+		frames := framesOf(t, folder)
+		for at := range frameHeader {
+			whole := slices.Concat(frames...)
+			whole[len(frames[0])+len(frames[1])+at] ^= 0x10
+			writeLog(t, folder, whole)
+			_, err := readAgain(t, root, "")
+			require.ErrorIs(t, err, ErrDamaged, "byte %d of a length flipped", at)
+		}
+	})
 	t.Run("with a password", func(t *testing.T) {
 		root := t.TempDir()
 		folder := leaveBehind(t, root, "secret", changes...)

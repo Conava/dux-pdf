@@ -82,8 +82,14 @@ func frameSize(data []byte) int {
 	return frameHeader + int(length)
 }
 
-// entryStart begins every entry in the log, and fills exactly one block of the cipher.
-const entryStart = `{"record":{"v":1`
+// entryStart and the first digit of the version begin every entry in the log. Together they fill exactly one block of the
+// cipher.
+const entryStart = `{"record":{"v":`
+
+func startsEntry(block []byte) bool {
+	digit := block[len(entryStart)]
+	return string(block[:len(entryStart)]) == entryStart && digit >= '1' && digit <= '9'
+}
 
 // hasEntry looks for the start of an entry at every byte, since a damaged length hides where the next frame is.
 // Decrypting one block is enough to know it and keeps the search fast.
@@ -92,14 +98,14 @@ func (k *key) hasEntry(data []byte) bool {
 	var counter, start [aes.BlockSize]byte
 	counter[len(counter)-1] = 2
 	const payload = frameHeader + frameNonce
-	for ; len(data) >= frameOverhead+len(entryStart); data = data[1:] {
-		if frameSize(data) < frameOverhead+len(entryStart) {
+	for ; len(data) >= frameOverhead+len(start); data = data[1:] {
+		if frameSize(data) < frameOverhead+len(start) {
 			continue
 		}
 		copy(counter[:], data[frameHeader:payload])
 		k.block.Encrypt(start[:], counter[:])
 		subtle.XORBytes(start[:], start[:], data[payload:payload+len(start)])
-		if string(start[:]) == entryStart {
+		if startsEntry(start[:]) {
 			return true
 		}
 	}

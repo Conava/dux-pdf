@@ -8,7 +8,8 @@ import (
 	"slices"
 )
 
-const recordVersion = 1
+// Version 1 had no dashes and callouts. Its records are read as they are.
+const recordVersion = 2
 
 type Action string
 
@@ -50,8 +51,8 @@ func (r *Record) UnmarshalJSON(raw []byte) error {
 	if err := json.Unmarshal(raw, &line, json.RejectUnknownMembers(true)); err != nil {
 		return err
 	}
-	if line.Version != recordVersion {
-		return fmt.Errorf("record has version %d, not %d", line.Version, recordVersion)
+	if line.Version < 1 || line.Version > recordVersion {
+		return fmt.Errorf("record has version %d, not 1 to %d", line.Version, recordVersion)
 	}
 	*r = Record{Action: line.Action, Rev: line.Rev}
 	if line.Action != ActionApply {

@@ -41,6 +41,9 @@ type Annot struct {
 	BorderColor string       `json:"borderColor,omitempty"`
 	Radius      float64      `json:"radius,omitempty"`
 	Padding     float64      `json:"padding,omitempty"`  // from Rect to the border
+	Dash        []float64    `json:"dash,omitempty"`     // of a text box's border, nil for a plain line
+	Tip         *[2]float64  `json:"tip,omitempty"`      // where the line of a callout points
+	Line        []float64    `json:"line,omitempty"`     // that line as another app drew it, until it is drawn here
 	Rotation    int          `json:"rotation,omitempty"` // quarter turns clockwise
 	Text        string       `json:"text,omitempty"`
 	Author      string       `json:"author,omitempty"`
@@ -98,7 +101,8 @@ func (a *Annot) checkNew() error {
 	if !fits {
 		return newError(CodeInvalid, "annotation of kind %q lacks something or has too much", a.Kind)
 	}
-	if a.Kind != TextBox && (a.Fill != "" || a.Border != 0 || a.BorderColor != "" || a.Radius != 0 || a.Padding != 0) {
+	if a.Kind != TextBox && (a.Fill != "" || a.Border != 0 || a.BorderColor != "" || a.Radius != 0 || a.Padding != 0 ||
+		a.Dash != nil || a.Tip != nil || a.Line != nil) {
 		return newError(CodeInvalid, "a %s has no background or border", a.Kind)
 	}
 	if err := a.checkFrame(); err != nil {
@@ -160,6 +164,7 @@ func (a *Annot) within(limit float64) bool {
 		return !slices.ContainsFunc(numbers, func(n float64) bool { return !(math.Abs(n) <= limit) })
 	}
 	return ok(a.Rect[:]) && ok([]float64{a.Width, a.FontSize, a.Border, a.Radius, a.Padding}) &&
+		ok(a.Dash) && ok(a.Line) && (a.Tip == nil || ok(a.Tip[:])) &&
 		!slices.ContainsFunc(a.Quads, func(quad [8]float64) bool { return !ok(quad[:]) }) &&
 		!slices.ContainsFunc(a.Strokes, func(stroke []float64) bool { return !ok(stroke) })
 }
@@ -220,5 +225,6 @@ func (a *Annot) growTo(height float64, crop [4]float64) {
 func (a *Annot) looksLike(b *Annot) bool {
 	return a.Rect == b.Rect && a.Color == b.Color && a.Width == b.Width && a.FontSize == b.FontSize &&
 		a.Fill == b.Fill && a.Border == b.Border && a.BorderColor == b.BorderColor && a.Radius == b.Radius &&
+		slices.Equal(a.Dash, b.Dash) && (a.Tip == b.Tip || a.Tip != nil && b.Tip != nil && *a.Tip == *b.Tip) &&
 		(a.Kind != TextBox || a.Text == b.Text)
 }

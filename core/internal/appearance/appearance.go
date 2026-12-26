@@ -27,6 +27,8 @@ type Form struct {
 	// Opacity is the ca of that ExtGState.
 	Opacity  float64
 	Pictures []*Picture
+	// Callout is the line from the tip to the box, nil when none is drawn.
+	Callout []float64
 }
 
 func PictureName(i int) string { return "P" + strconv.Itoa(i) }
@@ -34,7 +36,8 @@ func PictureName(i int) string { return "P" + strconv.Itoa(i) }
 func Build(a doc.Annot) (Form, error) { return build(&a, pictures{}) }
 
 func build(a *doc.Annot, decoded pictures) (Form, error) {
-	if !writable(a.Rect[:]) || !writable([]float64{a.Width, a.Border, a.Radius, a.Padding}) {
+	if !writable(a.Rect[:]) || !writable([]float64{a.Width, a.Border, a.Radius, a.Padding}) || !writable(a.Dash) ||
+		a.Tip != nil && !writable(a.Tip[:]) {
 		return Form{}, errNumber
 	}
 	for i := range a.Quads {
@@ -134,6 +137,12 @@ type matrix [6]float64
 
 func (m matrix) apply(x, y float64) (float64, float64) {
 	return m[0]*x + m[2]*y + m[4], m[1]*x + m[3]*y + m[5]
+}
+
+// undo is only for a matrix that moves and turns.
+func (m matrix) undo(x, y float64) (float64, float64) {
+	x, y = x-m[4], y-m[5]
+	return m[0]*x + m[1]*y, m[2]*x + m[3]*y
 }
 
 func (m matrix) box(left, bottom, right, top float64) [4]float64 {

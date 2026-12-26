@@ -51,7 +51,7 @@ func (p *filePage) size() int {
 	bytes := 0
 	for i := range p.annots {
 		a := &p.annots[i]
-		bytes += 256 + len(a.Text) + len(a.Author) + len(a.NM) + 64*len(a.Quads)
+		bytes += 256 + 8*(len(a.Dash)+len(a.Line)) + len(a.Text) + len(a.Author) + len(a.NM) + 64*len(a.Quads)
 		for _, stroke := range a.Strokes {
 			bytes += 24 + 8*len(stroke)
 		}
@@ -133,7 +133,7 @@ func fileAnnots(raw []engine.RawAnnot, rotation int) []doc.FileAnnot {
 		annots[i] = doc.FileAnnot{Parent: r.Parent, Annot: doc.Annot{
 			Kind: kind, Shape: shape, Rect: r.Rect, Quads: r.Quads, Strokes: r.Strokes, Color: r.Color, Width: r.Width,
 			FontSize: r.FontSize, Fill: r.Fill, Border: r.Border, Padding: r.Padding,
-			BorderColor: r.BorderColor, Radius: r.Radius, Rotation: upright, Text: r.Text, Author: r.Author, NM: r.Name,
+			BorderColor: r.BorderColor, Radius: r.Radius, Dash: r.Dash, Tip: r.Tip, Line: r.Line, Rotation: upright, Text: r.Text, Author: r.Author, NM: r.Name,
 			Created: r.Created, Modified: r.Modified, Covers: r.Covers && !r.Remark && r.Parent < 0,
 		}}
 	}
@@ -188,6 +188,7 @@ type Annot struct {
 	Radius      *float64     `json:"radius,omitempty"`
 	Padding     *float64     `json:"padding,omitempty"` // from Rect to the middle of the border
 	Turns       *int         `json:"turns,omitempty"`   // quarter turns clockwise of the text on the page as shown
+	Callout     []float64    `json:"callout,omitempty"` // its line from the tip on, or only the tip when it leads straight to the box
 	Text        string       `json:"text"`
 	Author      string       `json:"author"`
 	Modified    time.Time    `json:"modified,omitzero"`
@@ -221,6 +222,11 @@ func uiAnnot(a *doc.Annot, pageID string, geometry doc.Geometry) Annot {
 		out.BorderColor, out.Radius = &a.BorderColor, &a.Radius
 		turns := ((geometry.Rotation-a.Rotation)%4 + 4) % 4
 		out.Turns = &turns
+		if a.Line != nil {
+			out.Callout = pointsToPage(a.Line, geometry)
+		} else if a.Tip != nil {
+			out.Callout = pointsToPage(a.Tip[:], geometry)
+		}
 	}
 	if len(out.Text) > maxComment {
 		end := maxComment
@@ -233,13 +239,17 @@ func uiAnnot(a *doc.Annot, pageID string, geometry doc.Geometry) Annot {
 		out.Quads = append(out.Quads, geometry.QuadToPage(quad))
 	}
 	for _, stroke := range a.Strokes {
-		points := make([]float64, len(stroke))
-		for i := 0; i+1 < len(stroke); i += 2 {
-			points[i], points[i+1] = geometry.ToPage(stroke[i], stroke[i+1])
-		}
-		out.Strokes = append(out.Strokes, points)
+		out.Strokes = append(out.Strokes, pointsToPage(stroke, geometry))
 	}
 	return out
+}
+
+func pointsToPage(points []float64, geometry doc.Geometry) []float64 {
+	shown := make([]float64, len(points))
+	for i := 0; i+1 < len(points); i += 2 {
+		shown[i], shown[i+1] = geometry.ToPage(points[i], points[i+1])
+	}
+	return shown
 }
 
 type Link struct {
