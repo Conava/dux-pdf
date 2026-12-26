@@ -110,7 +110,13 @@ type typesetter struct {
 	pixels float64
 	// usable has the number of pixels of the emoji pictures checked so far, 0 for unusable ones. The key is the first
 	// byte of the picture in the font.
-	usable map[*byte]int
+	usable       map[*byte]int
+	painted      map[paintedGlyph]painting
+	paintedBytes int
+	// work is what painting emoji has taken for the box being laid out.
+	work int
+	// points is what decoding the outlines for it has taken.
+	points int
 
 	bidi      textbidi.Paragraph
 	segmenter segmenter.Segmenter
@@ -121,7 +127,7 @@ type typesetter struct {
 // locale is a name like ja_JP.UTF-8.
 func newTypesetter(folders func() []string, index, locale string) *typesetter {
 	lang, _, _ := strings.Cut(locale, ".")
-	return &typesetter{folders: folders, index: index, lang: string(language.NewLanguage(lang)), names: map[rune]string{}, usable: map[*byte]int{}}
+	return &typesetter{folders: folders, index: index, lang: string(language.NewLanguage(lang)), names: map[rune]string{}, usable: map[*byte]int{}, painted: map[paintedGlyph]painting{}}
 }
 
 func (t *typesetter) layout(text string, size, width float64) (Result, error) {
@@ -171,11 +177,20 @@ func guard(read func() error) (err error) {
 }
 
 func (t *typesetter) build(b box) (r Result, err error) {
-	t.using = nil
+	t.using, t.work, t.points = nil, 0, 0
+	if t.paintedBytes > maxPaintedBytes {
+		t.forgetPictures()
+	}
 	t.pixels = b.size * 300 / 72
 	lines, height, err := t.arrange(b.text, b.width/b.size*em)
 	if missing := (*MissingError)(nil); errors.As(err, &missing) && time.Since(t.scanned) >= scanInterval && t.updateFonts() {
 		lines, height, err = t.arrange(b.text, b.width/b.size*em)
+	}
+	if t.work > maxLayoutWork {
+		return Result{}, ErrTooManyPictures
+	}
+	if t.points > maxLayoutPoints {
+		return Result{}, ErrTooLong
 	}
 	if err != nil {
 		return Result{}, err
@@ -230,8 +245,14 @@ func (t *typesetter) trim() {
 	}
 	t.recent, t.using = nil, nil
 	t.shaper, t.scripts = shaping.HarfbuzzShaper{}, shaping.Segmenter{}
-	clear(t.usable)
+	t.forgetPictures()
 	clear(t.names)
+}
+
+func (t *typesetter) forgetPictures() {
+	clear(t.usable)
+	clear(t.painted)
+	t.paintedBytes = 0
 }
 
 func (t *typesetter) keep(k kept) {
@@ -255,7 +276,7 @@ func (t *typesetter) updateFonts() bool {
 	t.fonts, t.recent = newCatalog(files), nil
 	// These hold on to the old fonts.
 	t.shaper = shaping.HarfbuzzShaper{}
-	clear(t.usable)
+	t.forgetPictures()
 	writeIndex(t.index, files)
 	return true
 }

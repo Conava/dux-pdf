@@ -27,7 +27,7 @@ import (
 )
 
 // It has to change with the fields of indexedFile and indexedFace, and with the fonts that are left out.
-const indexVersion = 4
+const indexVersion = 5
 
 // Files without a usable font are listed too, so they aren't read again.
 type indexedFile struct {
@@ -43,9 +43,10 @@ type indexedFace struct {
 	Family string
 	// 0 for an upright regular face, growing with the distance from it.
 	Style float64
-	// A face can have both. With color layers, some glyphs may have an empty outline.
-	Outlines, Pictures, Layers bool
-	Runes                      [][2]rune
+	// A face can have several. With color layers or SVG, some glyphs may have an empty outline. Color is for the layers
+	// that can be painted into pictures.
+	Outlines, Pictures, Layers, Color bool
+	Runes                             [][2]rune
 }
 
 type family struct {
@@ -55,8 +56,11 @@ type family struct {
 	outlines  bool
 	pictures  bool
 	layers    bool
+	color     bool
 	runes     [][2]rune
 	face      *font.Face
+	costs     []uint32          // of the TrueType glyphs, from checkGlyphs
+	empty     map[font.GID]bool // whether an emoji's outline has nothing in it
 	broken    bool
 	unread    bool // broken only because the file could not be read
 }
@@ -235,7 +239,7 @@ func readFaces(path string) (faces []indexedFace, unread bool) {
 			if about.Aspect.Style != font.StyleNormal {
 				style += 2000
 			}
-			faces = append(faces, indexedFace{i, about.Family, style, outlines, pictures, has("COLR", "SVG "), runes})
+			faces = append(faces, indexedFace{i, about.Family, style, outlines, pictures, has("COLR", "SVG "), has("COLR") && has("CPAL"), runes})
 		}
 		return nil
 	})
@@ -313,7 +317,7 @@ func newCatalog(files []indexedFile) *catalog {
 func newFamily(path string, f indexedFace) family {
 	return family{
 		name: f.Family, key: font.NormalizeFamily(f.Family), file: path, index: f.Index,
-		outlines: f.Outlines, pictures: f.Pictures, layers: f.Layers, runes: f.Runes,
+		outlines: f.Outlines, pictures: f.Pictures, layers: f.Layers, color: f.Color, runes: f.Runes,
 	}
 }
 
@@ -326,15 +330,16 @@ func (f *family) load() *font.Face {
 			return errors.New("the file has changed")
 		}
 		ft, err := font.NewFont(loaders[f.index])
+		var costs []uint32
 		if err == nil {
-			err = checkGlyphs(loaders[f.index])
+			costs, err = checkGlyphs(loaders[f.index])
 		}
 		if err != nil {
 			return err
 		}
 		face := font.NewFace(ft)
 		face.SetVariations([]font.Variation{{Tag: opentype.MustNewTag("wght"), Value: float32(font.WeightNormal)}})
-		f.face = face
+		f.face, f.costs, f.empty = face, costs, map[font.GID]bool{}
 		return nil
 	})
 	if err != nil {
@@ -344,34 +349,91 @@ func (f *family) load() *font.Face {
 	return f.face
 }
 
-// go-text leaves out the TrueType glyphs it can't read without an error.
-func checkGlyphs(ld *opentype.Loader) error {
+// What decoding one glyph may take, in points and components. A composite glyph can multiply its parts without end.
+const maxGlyphCost = 100_000
+
+// checkGlyphs finds the TrueType glyphs that go-text would leave out without an error, or that would take it very long,
+// and returns what each one costs.
+func checkGlyphs(ld *opentype.Loader) ([]uint32, error) {
 	glyf, err := ld.RawTable(opentype.MustNewTag("glyf"))
 	if err != nil {
-		return nil // another kind of font
+		return nil, nil // another kind of font
 	}
 	head, _, err := font.LoadHeadTable(ld, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	raw, err := ld.RawTable(opentype.MustNewTag("maxp"))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	maxp, _, err := tables.ParseMaxp(raw)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	raw, err = ld.RawTable(opentype.MustNewTag("loca"))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	loca, err := tables.ParseLoca(raw, int(maxp.NumGlyphs), head.IndexToLocFormat == 1)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	_, err = tables.ParseGlyf(glyf, loca)
-	return err
+	glyphs, err := tables.ParseGlyf(glyf, loca)
+	if err != nil {
+		return nil, err
+	}
+	return glyphCosts(glyphs)
+}
+
+func glyphCosts(glyphs tables.Glyf) ([]uint32, error) {
+	const phantoms = 4 // go-text adds these to every glyph
+	costs, points := make([]uint32, len(glyphs)), make([]uint32, len(glyphs))
+	open := make([]bool, len(glyphs))
+	var visit func(id int) error
+	visit = func(id int) error {
+		if costs[id] > 0 {
+			return nil
+		}
+		if open[id] {
+			return fmt.Errorf("glyph %d is part of itself", id)
+		}
+		open[id] = true
+		cost, own := phantoms, 0
+		switch g := glyphs[id].Data.(type) {
+		case tables.SimpleGlyph:
+			own = len(g.Points)
+			cost += own
+		case tables.CompositeGlyph:
+			for _, part := range g.Glyphs {
+				child := int(part.GlyphIndex)
+				if child >= len(glyphs) {
+					cost += phantoms
+					continue
+				}
+				if err := visit(child); err != nil {
+					return err
+				}
+				// The points of a part are copied once more here.
+				cost += 1 + int(costs[child]) + int(points[child])
+				own += int(points[child])
+				if cost > maxGlyphCost {
+					break
+				}
+			}
+		}
+		if cost > maxGlyphCost {
+			return fmt.Errorf("glyph %d has too many parts", id)
+		}
+		costs[id], points[id] = uint32(cost), uint32(own)
+		return nil
+	}
+	for id := range glyphs {
+		if err := visit(id); err != nil {
+			return nil, err
+		}
+	}
+	return costs, nil
 }
 
 // The font is out of use until the installed fonts change.
@@ -380,7 +442,8 @@ func (f *family) drop(reason error) {
 	log.Warnf("not using the font %s in %s: %v", f.name, f.file, reason)
 }
 
-func (t *typesetter) draws(f *family, r rune) bool {
+// glyph loads the font only when its list has the character.
+func (t *typesetter) glyph(f *family, r rune) (font.GID, bool) {
 	_, ok := slices.BinarySearchFunc(f.runes, r, func(span [2]rune, r rune) int {
 		switch {
 		case span[1] < r:
@@ -391,18 +454,45 @@ func (t *typesetter) draws(f *family, r rune) bool {
 		return 0
 	})
 	if !ok || t.face(f) == nil {
-		return false
+		return 0, false
 	}
 	// Some fonts list characters they only have the box for unknown ones for.
 	id, ok := f.face.NominalGlyph(r)
-	if !ok || id == 0 {
+	return id, ok && id != 0
+}
+
+// emptyEmoji says whether a color or SVG font has the character, so that it is known, even if it can't be drawn.
+func (t *typesetter) emptyEmoji(r rune) bool {
+	return slices.ContainsFunc(t.fonts.families, func(f *family) bool {
+		if !f.layers {
+			return false
+		}
+		_, ok := t.glyph(f, r)
+		return ok
+	})
+}
+
+func (t *typesetter) draws(f *family, r rune) bool {
+	id, ok := t.glyph(f, r)
+	if !ok {
 		return false
 	}
 	if !f.layers && !f.pictures {
 		return true
 	}
-	outline, _ := f.face.GlyphDataOutline(id)
-	return len(outline.Segments) > 0
+	empty, known := f.empty[id]
+	if !known {
+		if int(id) < len(f.costs) {
+			t.points += int(f.costs[id])
+		}
+		if t.points > maxLayoutPoints {
+			return true // nothing more is decoded, and build gives up
+		}
+		outline, _ := f.face.GlyphDataOutline(id)
+		empty = len(outline.Segments) == 0
+		f.empty[id] = empty
+	}
+	return !empty
 }
 
 // Normalized family names. The Chinese ones are per region, because the same character is drawn differently in each.
@@ -444,7 +534,7 @@ func (c *catalog) rank(script string) []*family {
 	}
 	var entries []entry
 	for _, f := range c.families {
-		if script == "emoji" && !f.pictures || script != "emoji" && !f.outlines {
+		if script == "emoji" && !f.pictures && !f.color || script != "emoji" && !f.outlines {
 			continue
 		}
 		e := entry{family: f, place: slices.Index(names, f.key)}
@@ -459,6 +549,10 @@ func (c *catalog) rank(script string) []*family {
 			e.kind = 2
 		case !strings.Contains(f.key, "sans"):
 			e.kind = 1
+		}
+		// Pictures that come with a font before ones that have to be painted.
+		if script == "emoji" && !f.pictures {
+			e.kind += 3
 		}
 		entries = append(entries, e)
 	}

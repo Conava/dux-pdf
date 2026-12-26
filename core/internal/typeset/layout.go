@@ -29,6 +29,8 @@ const (
 	perFixed  = em / float64(shapeSize*64)
 
 	maxOutline = 64 << 20
+	// What decoding the outlines of one box may take. Text in sound fonts stays far below.
+	maxLayoutPoints = 1 << 24
 )
 
 type glyph struct {
@@ -188,6 +190,8 @@ func (t *typesetter) shape(text []rune, base *family, region string) (*paragraph
 	}
 	levels := t.levels(text, p.rtl)
 	t.using = base
+	// shown is what gets shaped: text, with a box for each emoji that no font can draw.
+	shown := text
 	input := shaping.Input{Text: text, RunEnd: n, Direction: dir, Size: fixed.I(shapeSize), Language: lang}
 	for _, run := range t.scripts.Split(input, oneFont{base.face}) {
 		var last *family
@@ -203,7 +207,13 @@ func (t *typesetter) shape(text []rune, base *family, region string) (*paragraph
 					f, emoji = t.choose(text[i:i+1], run.Script, region, base, last)
 				}
 				if f == nil {
-					return nil, &MissingError{text[i]}
+					if !t.emptyEmoji(text[i]) {
+						return nil, &MissingError{text[i]}
+					}
+					if &shown[0] == &text[0] {
+						shown = slices.Clone(text)
+					}
+					shown[i], f, emoji = '\u25a1', t.fonts.builtIn, false
 				}
 				last = f
 				if emoji {
@@ -229,6 +239,7 @@ func (t *typesetter) shape(text []rune, base *family, region string) (*paragraph
 	for i := range p.items {
 		it := &p.items[i]
 		it.input.RunStart, it.input.RunEnd = it.start, it.end
+		it.input.Text = shown
 		t.using = it.font
 		it.glyphs = t.shaper.ShapeNoExtents(it.input).Glyphs
 		it.rise, it.drop = extents(it.input.Face)
@@ -562,6 +573,11 @@ func (e *extent) add(x1, y1, x2, y2 float64) {
 func (t *typesetter) appendOutline(out []byte, f *family, id font.GID) ([]byte, extent, error) {
 	reach := nothing()
 	face := t.face(f)
+	if int(id) < len(f.costs) {
+		if t.points += int(f.costs[id]); t.points > maxLayoutPoints {
+			return out, reach, ErrTooLong
+		}
+	}
 	outline, ok := face.GlyphDataOutline(id)
 	if !ok {
 		return out, reach, fmt.Errorf("%w: its glyph %d can't be read", errDamaged, id)

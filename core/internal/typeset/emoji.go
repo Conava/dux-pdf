@@ -70,7 +70,8 @@ func isEmoji(text []rune) bool {
 // Only one font is used, so that all emoji look alike.
 func (t *typesetter) emojiFont(text []rune) *family {
 	for _, f := range t.fonts.rank("emoji") {
-		if t.face(f) == nil {
+		// A color table can turn out to be unusable when the font is loaded.
+		if t.face(f) == nil || !f.pictures && f.face.COLR == nil {
 			continue
 		}
 		if ppem := uint16(min(math.Ceil(t.pixels*pictureScale(f.face)), math.MaxUint16)); !hasPpem(f.face, ppem) {
@@ -79,7 +80,7 @@ func (t *typesetter) emojiFont(text []rune) *family {
 		found := false
 		input := shaping.Input{Text: text, RunEnd: len(text), Face: f.face, Size: fixed.I(shapeSize), Script: language.Common}
 		for _, g := range t.shaper.ShapeNoExtents(input).Glyphs {
-			if _, pixels := t.picture(f.face, g.GlyphID); pixels > 0 {
+			if _, _, pixels := t.picture(f, g.GlyphID); pixels > 0 {
 				found = true
 			} else if g.Advance != 0 { // selectors and joiners take no room
 				return nil
@@ -112,23 +113,63 @@ func pictureScale(face *font.Face) float64 {
 	return min(1, float64(largest.YPpem)/float64(largest.Height))
 }
 
-func (t *typesetter) picture(face *font.Face, id font.GID) ([]byte, int) {
+// Painted emoji are kept up to this size, so that the same one is the same slice in every box.
+const maxPaintedBytes = 32 << 20
+
+type paintedGlyph struct {
+	face *font.Face
+	id   font.GID
+}
+
+type painting struct {
+	data    []byte // nil for a glyph without a picture
+	extents font.GlyphExtents
+}
+
+// picture is the emoji's PNG with its place in font units, and its number of pixels, 0 when there is none. A picture
+// from the font comes before painting one.
+func (t *typesetter) picture(f *family, id font.GID) ([]byte, font.GlyphExtents, int) {
+	face := t.face(f)
 	bitmap, ok := face.GlyphDataBitmap(id)
-	if !ok || bitmap.Format != font.PNG || len(bitmap.Data) == 0 || len(bitmap.Data) > maxPictureBytes {
-		return nil, 0
+	if ok && bitmap.Format == font.PNG && len(bitmap.Data) > 0 && len(bitmap.Data) <= maxPictureBytes {
+		if pixels := t.pixelsOf(bitmap.Data); pixels > 0 {
+			extents, _ := face.GlyphExtents(id)
+			return bitmap.Data, extents, pixels
+		}
 	}
-	key := &bitmap.Data[0]
+	key := paintedGlyph{face, id}
+	p, known := t.painted[key]
+	if !known {
+		if t.work > maxLayoutWork {
+			return nil, font.GlyphExtents{}, 0
+		}
+		data, extents, work, ok := colorPicture(face, id, f.costs)
+		t.work += work
+		if ok {
+			p = painting{data, extents}
+		}
+		t.painted[key] = p
+		t.paintedBytes += len(p.data)
+	}
+	if p.data == nil {
+		return nil, font.GlyphExtents{}, 0
+	}
+	return p.data, p.extents, t.pixelsOf(p.data)
+}
+
+func (t *typesetter) pixelsOf(data []byte) int {
+	key := &data[0]
 	pixels, known := t.usable[key]
 	if !known {
-		config, err := png.DecodeConfig(bytes.NewReader(bitmap.Data))
+		config, err := png.DecodeConfig(bytes.NewReader(data))
 		if err == nil && config.Width <= maxPictureSide && config.Height <= maxPictureSide {
-			if _, err = png.Decode(bytes.NewReader(bitmap.Data)); err == nil {
+			if _, err = png.Decode(bytes.NewReader(data)); err == nil {
 				pixels = config.Width * config.Height
 			}
 		}
 		t.usable[key] = pixels
 	}
-	return bitmap.Data, pixels
+	return pixels
 }
 
 func (t *typesetter) placePictures(lines []line, size float64) (pictures []Picture, err error) {
@@ -136,7 +177,7 @@ func (t *typesetter) placePictures(lines []line, size float64) (pictures []Pictu
 	total := 0
 	for _, l := range lines {
 		for _, g := range l.pictures {
-			data, pixels := t.picture(t.face(g.font), g.id)
+			data, box, pixels := t.picture(g.font, g.id)
 			if pixels == 0 {
 				continue
 			}
@@ -147,7 +188,6 @@ func (t *typesetter) placePictures(lines []line, size float64) (pictures []Pictu
 			if len(pictures) == maxPictures || total > maxPicturePixels {
 				return nil, ErrTooManyPictures
 			}
-			box, _ := g.font.face.GlyphExtents(g.id)
 			scale := em * pictureScale(g.font.face) / float64(g.font.face.Upem())
 			left, top := g.x+float64(box.XBearing)*scale, g.y-l.baseline+float64(box.YBearing)*scale
 			w, h := float64(box.Width)*scale, -float64(box.Height)*scale

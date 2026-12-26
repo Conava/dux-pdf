@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"go/build"
+	"image"
 	"image/color"
 	"image/png"
 	"math"
@@ -396,6 +397,147 @@ func TestPicturesStandOnTheBaselineAndAreStoredOnce(t *testing.T) {
 	require.NoError(t, err)
 	_, err = ts.layout(strings.Repeat("😀", maxPictures+1), 10, 1000)
 	assert.ErrorIs(t, err, ErrTooManyPictures)
+}
+
+// colorFont is testdata/color.ttf, the only font besides the built-in one.
+func colorFont(t testing.TB) map[string][]byte {
+	data, err := os.ReadFile("testdata/color.ttf")
+	require.NoError(t, err)
+	return readTables(data)
+}
+
+func picture(t *testing.T, r Result) image.Image {
+	t.Helper()
+	require.Len(t, r.Pictures, 1)
+	img, err := png.Decode(bytes.NewReader(r.Pictures[0].PNG))
+	require.NoError(t, err)
+	return img
+}
+
+func TestLayersOfPaintAreDrawnAsPictures(t *testing.T) {
+	ts := typesetterWith(t, colorFont(t))
+	type at struct {
+		x, y int
+		want color.NRGBA
+	}
+	var (
+		red    = color.NRGBA{255, 0, 0, 255}
+		blue   = color.NRGBA{0, 0, 255, 255}
+		green  = color.NRGBA{0, 255, 0, 255}
+		yellow = color.NRGBA{255, 255, 0, 255}
+		purple = color.NRGBA{127, 0, 128, 255}
+		none   = color.NRGBA{}
+	)
+	for _, tc := range []struct {
+		name, text string
+		points     []at
+	}{
+		{"layers", "😀", []at{{40, 120, blue}, {120, 40, red}, {40, 40, red}}},
+		{"linear gradient", "😁", []at{{0, 80, red}, {80, 20, purple}, {159, 140, blue}}},
+		{"radial gradient", "😂", []at{{80, 80, color.NRGBA{253, 253, 253, 255}}, {80, 40, color.NRGBA{126, 126, 126, 255}}, {2, 2, color.NRGBA{0, 0, 0, 255}}}},
+		{"sweep gradient", "😃", []at{{155, 78, red}, {5, 80, purple}, {155, 81, blue}}},
+		{"a transform", "😄", []at{{120, 40, blue}, {40, 120, none}, {40, 40, none}}},
+		{"multiply", "😅", []at{{80, 80, green}}},
+		{"cutting out", "😆", []at{{40, 120, none}, {120, 40, red}}},
+		{"version 0", "😇", []at{{40, 120, yellow}, {120, 40, green}}},
+		// Fading into a transparent black must not darken the color on the way.
+		{"a transparent stop", "😊", []at{{80, 80, color.NRGBA{255, 0, 0, 127}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := ts.layout(tc.text, 100, 1000)
+			require.NoError(t, err)
+			img := picture(t, r)
+			assert.Equal(t, image.Rect(0, 0, 160, 160), img.Bounds())
+			for _, p := range tc.points {
+				got := color.NRGBAModel.Convert(img.At(p.x, p.y)).(color.NRGBA)
+				near := func(a, b uint8) bool { return math.Abs(float64(a)-float64(b)) <= 4 }
+				assert.True(t, near(got.R, p.want.R) && near(got.G, p.want.G) && near(got.B, p.want.B) && near(got.A, p.want.A),
+					"at %d,%d: %v, not %v", p.x, p.y, got, p.want)
+			}
+		})
+	}
+}
+
+func TestAPaintedEmojiStandsOnTheBaselineAndIsStoredOnce(t *testing.T) {
+	ts := typesetterWith(t, colorFont(t))
+	r, err := ts.layout("Hello 😀", 100, 1000)
+	require.NoError(t, err)
+	require.Len(t, r.Pictures, 1)
+	p := r.Pictures[0]
+	assert.InDelta(t, 100, p.W, 0.01)
+	assert.InDelta(t, 100, p.H, 0.01)
+	lines, _, err := ts.arrange("Hello 😀", 10*em)
+	require.NoError(t, err)
+	// The font reaches a tenth of its size below the baseline.
+	assert.InDelta(t, -lines[0].baseline/10-10, p.Y, 0.01)
+
+	r, err = ts.layout("😀 😀", 100, 1000)
+	require.NoError(t, err)
+	require.Len(t, r.Pictures, 2)
+	assert.Same(t, &r.Pictures[0].PNG[0], &r.Pictures[1].PNG[0])
+	again, err := ts.layout("😀", 12, 1000)
+	require.NoError(t, err)
+	assert.Same(t, &r.Pictures[0].PNG[0], &again.Pictures[0].PNG[0])
+	ts.trim()
+	assert.Empty(t, ts.painted)
+}
+
+func TestPaintThatGoesOnForeverEnds(t *testing.T) {
+	ts := typesetterWith(t, colorFont(t))
+	start := time.Now()
+	// The first has an outline to fall back to, the second none.
+	for _, text := range []string{"😈", "😉"} {
+		r, err := ts.layout(text, 100, 1000)
+		require.NoError(t, err, text)
+		assert.Empty(t, r.Pictures, text)
+		assert.Contains(t, string(r.Path), "f\n", text)
+	}
+	assert.Less(t, time.Since(start), 10*time.Second)
+}
+
+func TestADamagedColorTableLeavesTheOutline(t *testing.T) {
+	for name, damage := range map[string]func(map[string][]byte){
+		"cut off":    func(f map[string][]byte) { f["COLR"] = f["COLR"][:len(f["COLR"])/2] },
+		"no palette": func(f map[string][]byte) { f["CPAL"] = f["CPAL"][:4] },
+		"a palette too short": func(f map[string][]byte) {
+			f["CPAL"] = be(uint16(0), uint16(1), uint16(1), uint16(1), uint32(14), uint16(0), uint32(0xff))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			font := colorFont(t)
+			damage(font)
+			// 😈 has an outline, 😁 none.
+			r, err := typesetterWith(t, font).layout("😈😁", 100, 1000)
+			require.NoError(t, err)
+			assert.Empty(t, r.Pictures)
+			assert.Contains(t, string(r.Path), "f\n")
+		})
+	}
+}
+
+func TestAnSVGFontUsesItsOutlines(t *testing.T) {
+	font := fakeFont(t, "Vector Emoji", [2]rune{'😀', '😀'})
+	font["SVG "] = be(uint16(0), uint32(10), uint32(0), uint16(0))
+	r, err := typesetterWith(t, font).layout("😀", 100, 1000)
+	require.NoError(t, err)
+	assert.Empty(t, r.Pictures)
+	assert.Contains(t, string(r.Path), "f\n")
+	assert.Equal(t, []string{"Go", "Vector Emoji"}, r.Families)
+
+	// The color font's glyphs without an outline stand for SVG glyphs without one.
+	empty := colorFont(t)
+	delete(empty, "COLR")
+	delete(empty, "CPAL")
+	empty["SVG "] = font["SVG "]
+	ts := typesetterWith(t, empty)
+	box, err := ts.layout("😀", 100, 1000)
+	require.NoError(t, err)
+	assert.Empty(t, box.Pictures)
+	assert.Contains(t, string(box.Path), "f\n")
+	// The character no font lists is still refused.
+	_, err = ts.layout("🦊", 100, 1000)
+	var missing *MissingError
+	require.ErrorAs(t, err, &missing)
 }
 
 func TestKeptResultsAreLimited(t *testing.T) {
