@@ -257,7 +257,7 @@ func (s *Session) writeLocked(path string, data []byte, original string, allowed
 	return s.overwrite(path, data, allowed)
 }
 
-// atomicfile.Save can keep a copy too, but drops it before it closes the file, and some drives only store it then.
+// atomicfile.Save can keep a copy too, but without a note that says which file it belongs to after a crash.
 func (s *Session) overwrite(path string, data []byte, allowed func() error) (string, error) {
 	backup, inUse, err := copyAside(path)
 	if err != nil {
