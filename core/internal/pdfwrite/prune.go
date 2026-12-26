@@ -27,9 +27,9 @@ var ErrNoID = errors.New("the encrypted file has no identifier")
 
 // Prepare removes what PDFium would leave in the file or write wrongly. It returns nil when there is nothing to change.
 //
-// For pages that aren't kept, that is their form fields, annotations and text for screen readers. PDFium removes the
-// pages themselves. In a file that pages are copied from, missing annotations become empty entries, so that the others
-// keep their places. Append removes those.
+// For pages that aren't kept, that is their form fields, annotations, text for screen readers, labels, names and entries
+// in the table of contents. PDFium removes the pages themselves. In a file that pages are copied from, missing
+// annotations become empty entries, so that the others keep their places. Append removes those.
 func Prepare(ctx context.Context, data *io.SectionReader, password string, p Preparation) (out *io.SectionReader, taken Metadata, err error) {
 	out, err = alone(ctx, func(ctx context.Context) (*io.SectionReader, error) {
 		w, err := open(ctx, data, password, p.Encrypted)
@@ -128,6 +128,9 @@ func (w *writer) withoutPages(kept []bool) error {
 			entry.Object = types.Dict{}
 			p.Write.IncrementWithObjNr(number)
 		}
+	}
+	if err := p.withoutTargets(kept); err != nil {
+		return err
 	}
 	return p.structure()
 }

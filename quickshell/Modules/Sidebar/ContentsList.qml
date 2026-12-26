@@ -57,6 +57,13 @@ Item {
                 root.stale = true;
                 return;
             }
+            const moved = Logic.movedEntries(root.items, answer.items);
+            const closed = {};
+            for (const index in root.collapsed)
+                if (index in moved)
+                    closed[moved[index]] = true;
+            root.chosen = moved[root.chosen] ?? -1;
+            root.collapsed = closed;
             root.items = answer.items;
             root.loaded = true;
         });

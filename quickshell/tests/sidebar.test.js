@@ -7,7 +7,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const source = fs.readFileSync(path.join(__dirname, "../Modules/Sidebar/SidebarLogic.js"), "utf8").replace(/^\.pragma library$/m, "");
-const S = vm.runInNewContext(source + "\n;({ fitWidth, currentSection, outlineRows, annotationRows, textSpan })");
+const S = vm.runInNewContext(source + "\n;({ fitWidth, currentSection, outlineRows, movedEntries, annotationRows, textSpan })");
 // Arrays of another context have other prototypes, which strict comparison counts as different.
 const same = (got, want, name) => assert.deepEqual(JSON.parse(JSON.stringify(got)), want, name);
 
@@ -42,6 +42,15 @@ test("collapsed entries hide what is below them", () => {
     same(closed.rows.map(r => r.index), [0, 3, 4]);
     assert.equal(closed.marked, 0, "a hidden current entry marks its visible parent");
     same(S.outlineRows(outline, { "1": true }, -1).rows.map(r => r.index), [0, 1, 3, 4]);
+});
+
+test("collapsed entries stay collapsed when entries above them come or go", () => {
+    const entry = (level, title) => ({ "title": title, "level": level, "page": null, "y": 0 });
+    const before = [entry(0, "a"), entry(1, "Summary"), entry(0, "b"), entry(1, "Summary"), entry(0, "c")];
+    const without = before.slice(2);
+    same(S.movedEntries(before, without), { "2": 0, "3": 1, "4": 2 });
+    same(S.movedEntries(without, before), { "0": 2, "1": 3, "2": 4 });
+    same(S.movedEntries(before, []), {});
 });
 
 test("annotations are grouped by page in page order, top to bottom", () => {

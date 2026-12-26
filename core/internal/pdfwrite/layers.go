@@ -14,26 +14,38 @@ import (
 // file they come from.
 func (w *writer) imported(ctx context.Context, changes Changes) error {
 	copied := map[*Origin][]int{}
+	var origins []*Origin
 	unusable := false
 	for at, page := range changes.Pages {
-		if page.Origin != nil {
-			copied[page.Origin] = append(copied[page.Origin], at)
+		if page.Origin == nil {
+			continue
 		}
+		if copied[page.Origin] == nil {
+			origins = append(origins, page.Origin)
+		}
+		copied[page.Origin] = append(copied[page.Origin], at)
 	}
-	for origin, pages := range copied {
+	route := w.newRoute(changes)
+	for _, origin := range origins {
+		pages := copied[origin]
 		from, err := read(ctx, origin.File, origin.Password, model.LISTINFO)
 		if err != nil {
 			log.Warnf("can't look for layers and popups in an inserted file: %v", err)
 			from = nil
 		}
+		var guide *guide
+		if from != nil {
+			guide = newGuide(from)
+		}
 		for _, at := range pages {
-			if err := w.parents(from, changes.Pages[at].Index, at); err != nil {
+			if err := w.references(route, guide, at); err != nil {
 				return err
 			}
 		}
 		if from == nil {
 			continue
 		}
+		route.take(guide, pages)
 		if err := w.layers(from, pages, changes); err != nil {
 			return err
 		}
@@ -42,24 +54,26 @@ func (w *writer) imported(ctx context.Context, changes Changes) error {
 	if unusable {
 		log.Warnf("damaged layer settings are left out")
 	}
-	return nil
+	return errors.Join(route.relabel(), route.addContents(), ctx.Err())
 }
 
 // PDFium leaves every /Parent with its number from the other file, where something else has it here. One that leads out
-// of the page, as in form fields, is removed. from is nil when the other file can't be read.
-func (w *writer) parents(from *file, index, at int) error {
+// of the page, as in form fields, is removed. guide is nil when the other file can't be read.
+func (w *writer) references(route *route, guide *guide, at int) error {
 	page, copies, err := w.annots(at)
 	if err != nil {
 		return err
 	}
+	source := route.changes.Pages[at]
 	var originals types.Array
-	if from != nil && index < len(from.pages) {
-		if _, originals, err = from.annots(index); from.stopped(err) {
+	if guide != nil && source.Index < len(guide.pages) {
+		if _, originals, err = guide.annots(source.Index); guide.stopped(err) {
 			return err
 		}
 	}
+	paired := len(originals) == len(copies)
 	places := map[int]int{} // by the number in the other file
-	if len(originals) == len(copies) {
+	if paired {
 		for i, o := range originals {
 			if ref, ok := o.(types.IndirectRef); ok {
 				places[ref.ObjectNumber.Value()] = i
@@ -72,21 +86,28 @@ func (w *writer) parents(from *file, index, at int) error {
 		if err != nil {
 			return err
 		}
-		if annot["Parent"] == nil {
+		if annot == nil {
 			continue
 		}
-		delete(annot, "Parent")
-		if len(places) > 0 {
-			original, err := from.annotation(originals[i])
-			if err != nil {
+		var original types.Dict
+		if paired {
+			if original, err = guide.annotation(originals[i]); err != nil {
 				return err
 			}
+		}
+		changed := route.redirect(annot, original, guide, source.Source)
+		if annot["Parent"] != nil {
+			changed = true
+			delete(annot, "Parent")
 			if ref, ok := original["Parent"].(types.IndirectRef); ok {
 				place, here := places[ref.ObjectNumber.Value()]
 				if here && !leadsNowhere(copies[place], copies[place]) {
 					annot["Parent"] = copies[place]
 				}
 			}
+		}
+		if !changed {
+			continue
 		}
 		if ref, ok := o.(types.IndirectRef); ok {
 			w.rewrite(ref)

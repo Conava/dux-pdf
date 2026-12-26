@@ -219,6 +219,32 @@ click_at "$(side row 2)" "a contents entry"
 wait_until "page of the entry" 5 eval '[ "$(page)" -gt 0 ]'
 shot contents-clicked
 
+# entries of deleted and inserted pages, with one closed all the time
+sed 's/Section/Chapter/g' "$W/pdfs/links.pdf" >"$W/pdfs/chapters.pdf"
+cp "$W/pdfs/links.pdf" "$W/pdfs/mixed.pdf"
+open_pdf "$W/pdfs/mixed.pdf"
+doc=$(dpdf ipc doc.open "path=$W/pdfs/mixed.pdf" | python3 -I -c 'import json, sys; d = json.load(sys.stdin); print(d["docId"], d["pages"][2][0])')
+read -r id third <<<"$doc"
+side view toc
+wait_until "all entries" 10 entries = 4
+click_at "$(side toggle 0)" "the chevron"
+dpdf ipc doc.setMode "docId=$id" mode=edit >/dev/null
+dpdf ipc doc.edit "docId=$id" baseRev=1 "op={\"type\":\"pages.delete\",\"pages\":[\"$third\"]}" >/dev/null
+expect "an entry goes with its page" wait_until "one entry less" 10 entries = 2
+dpdf ipc doc.edit "docId=$id" baseRev=2 "op={\"type\":\"pages.insert\",\"after\":null,\"from\":{\"kind\":\"file\",\"path\":\"$W/pdfs/chapters.pdf\",\"range\":\"1-4\"}}" >/dev/null
+expect "inserted pages bring theirs" wait_until "four more entries" 10 entries = 6
+expect "and only the closed entry is closed" grep -q "Chapter 2" <<<"$(side rowName 1)"
+sleep 0.5
+shot contents-mixed
+names() { for row in 0 1 2 3 4 5; do side rowName "$row"; done; }
+before=$(names)
+dpdf ipc doc.save "docId=$id" >/dev/null
+dpdf ipc doc.close "docId=$id" >/dev/null
+open_pdf "$W/pdfs/mixed.pdf"
+side view toc
+expect "the saved file has the same entries" wait_until "six entries" 10 entries = 6
+expect "with the same names" [ "$(names)" = "$before" ]
+
 side view annots
 sleep 0.6
 expect "a document without annotations says so" [ "$(side counts | cut -d' ' -f2)" = 0 ]

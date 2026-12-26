@@ -198,7 +198,11 @@ func (s *Source) Reader() *io.SectionReader { return io.NewSectionReader(s.reade
 
 func (s *Source) Password() string { return s.password }
 
-const MaxAnnots = maxAnnots
+const (
+	MaxAnnots       = maxAnnots
+	MaxOutline      = maxOutline
+	MaxOutlineLevel = maxOutlineLevel
+)
 
 func (s *Source) ReadsFrom(info os.FileInfo) bool {
 	file, ok := s.reader.(*os.File)

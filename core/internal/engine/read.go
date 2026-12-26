@@ -381,6 +381,11 @@ func (d *pdfiumDoc) dest(ref *references.FPDF_DEST) (Dest, error) {
 	if err != nil || page.Index < 0 {
 		return nowhere, d.lenient(err)
 	}
+	// A file may give a number instead of a page.
+	count, err := d.in.FPDF_GetPageCount(&requests.FPDF_GetPageCount{Document: d.ref})
+	if err != nil || page.Index >= count.PageCount {
+		return nowhere, d.lenient(err)
+	}
 	dest := Dest{Page: page.Index}
 	view, err := d.in.FPDFDest_GetView(&requests.FPDFDest_GetView{Dest: *ref})
 	if err != nil {

@@ -246,7 +246,7 @@ func TestPagesKeepTheirPicturesAnnotationsAndPlaces(t *testing.T) {
 }
 
 func TestWhatOnlyADeletedPageHadLeavesTheFile(t *testing.T) {
-	t.Run("its text, and the outline leads nowhere", func(t *testing.T) {
+	t.Run("its text and its entry in the contents", func(t *testing.T) {
 		st := saveStore(t)
 		// The outline and a link lead to the page, and so would keep it.
 		s := openEditing(t, st, bytes.ReplaceAll(pdftest.Links(), []byte("Section 3) Tj"), []byte("SECRET-31) Tj")), "")
@@ -259,9 +259,8 @@ func TestWhatOnlyADeletedPageHadLeavesTheFile(t *testing.T) {
 		require.NoError(t, err)
 		outline, err := again.Outline(t.Context())
 		require.NoError(t, err)
-		require.Len(t, outline, 4)
-		assert.Nil(t, outline[2].Page)
-		assert.Equal(t, again.Snapshot().State.Pages[2].ID, *outline[3].Page)
+		require.Len(t, outline, 3)
+		assert.Equal(t, again.Snapshot().State.Pages[2].ID, *outline[2].Page)
 	})
 	t.Run("what its form field holds", func(t *testing.T) {
 		whole := bytes.Replace(signed(0, ""), []byte("/Annots[4 0 R]"), []byte("/Annots[4 0 R]/X(SECRET)"), 1)
@@ -571,7 +570,7 @@ func TestReferencesOfInsertedAnnotationsLeadNowhereElse(t *testing.T) {
 		assert.Equal(t, *ref, annot["P"])
 	}
 	assert.Equal(t, *ref, link["Dest"].(types.Array)[0])
-	assert.NotContains(t, link["A"], "D", "the page wasn't inserted")
+	assert.NotContains(t, link, "A", "its page wasn't inserted")
 	assert.NotContains(t, widget, "Parent", "nor was the form")
 	for o, kind := range map[types.Object]string{square["OC"]: "OCG", square["AP"].(types.Dict)["N"]: "XObject"} {
 		found, err := ctx.Dereference(o)
@@ -581,6 +580,33 @@ func TestReferencesOfInsertedAnnotationsLeadNowhereElse(t *testing.T) {
 		}
 		assert.Equal(t, kind, *found.(types.Dict).Type())
 	}
+}
+
+func TestALinkToAPageThatWasNotInsertedLeavesNoInvalidAction(t *testing.T) {
+	st := saveStore(t)
+	other := filepath.Join(t.TempDir(), "other.pdf")
+	require.NoError(t, os.WriteFile(other, written(
+		"<</Type/Catalog/Pages 2 0 R>>",
+		"<</Type/Pages/Count 3/Kids[3 0 R 4 0 R 5 0 R]/MediaBox[0 0 200 200]>>",
+		"<</Type/Page/Parent 2 0 R/Annots[6 0 R 7 0 R<</Type/Annot/Subtype/Link/Rect[0 40 9 49]/A 8 0 R>>]>>",
+		"<</Type/Page/Parent 2 0 R>>", "<</Type/Page/Parent 2 0 R>>",
+		"<</Type/Annot/Subtype/Link/Rect[0 0 9 9]/A<</S/GoTo/D[4 0 R/Fit]>>>>",
+		"<</Type/Annot/Subtype/Link/Rect[0 20 9 29]/A 8 0 R>>",
+		"<</S/GoTo/D[5 0 R/FitR 0 0 9 9]>>",
+	), 0o600))
+	s := openEditing(t, st, pdftest.Text(1), "")
+	edit(t, s, `{"type":"pages.insert","after":null,"from":{"kind":"file","path":"`+other+`","range":"1-2"}}`)
+	saved := save(t, s, SaveOptions{}).Path
+
+	assert.NotContains(t, poppler(t, "pdftotext", saved, "-"), "Warning")
+	again, _, err := st.Open(t.Context(), saved, "")
+	require.NoError(t, err)
+	pages := again.Snapshot().State.Pages
+	info, err := again.PageInfo(t.Context(), pages[0].ID)
+	require.NoError(t, err)
+	require.Len(t, info.Links, 1)
+	assert.Equal(t, pages[1].ID, info.Links[0].Page)
+	assert.Len(t, annotsOf(t, st, again.Source(pages[0].Source), 0), 3)
 }
 
 func TestAnInsertedPageWithBrokenAnnotationsIsSaved(t *testing.T) {

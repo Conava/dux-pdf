@@ -21,6 +21,29 @@ function currentSection(items, pageIndex, currentPage, chosen) {
     return found;
 }
 
+// Tells where the entries of one list are in another. Entries have no ids, so they are known by their titles and those above.
+function movedEntries(before, after) {
+    const places = items => {
+        const path = [];
+        const found = {};
+        const count = {};
+        items.forEach((item, i) => {
+            path.length = Math.min(path.length, item.level);
+            path.push(item.title.slice(0, 100));
+            const key = JSON.stringify(path);
+            count[key] = (count[key] ?? 0) + 1;
+            found[count[key] + key] = i;
+        });
+        return found;
+    };
+    const now = places(after);
+    const moved = {};
+    for (const [key, index] of Object.entries(places(before)))
+        if (key in now)
+            moved[index] = now[key];
+    return moved;
+}
+
 function outlineRows(items, collapsed, current) {
     const rows = [];
     let marked = -1;

@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -37,6 +38,8 @@ type source struct {
 	pages map[int]*filePage
 	kept  int
 	boxes map[int]engine.PageBox // of link targets
+	// noContents is set once it is known that the file has no table of contents.
+	noContents bool
 	// report is what the file is compared with after a save, nil before the first one.
 	report *pdfwrite.Report
 }
@@ -382,18 +385,26 @@ type OutlineItem struct {
 	Y     float64 `json:"y"`
 }
 
-// Entries of deleted pages stay, without a target.
-func (s *Session) Outline(ctx context.Context) ([]OutlineItem, error) {
-	file := s.Source(s.base)
-	if file == nil {
-		return nil, noDocument(s.ID)
+type outline struct {
+	items []engine.OutlineItem
+	boxes map[int]engine.PageBox
+}
+
+func (s *Session) outlineOf(ctx context.Context, sourceID string) (outline, error) {
+	s.mu.Lock()
+	src := s.sources[sourceID]
+	s.mu.Unlock()
+	if src == nil {
+		return outline{}, noDocument(s.ID)
 	}
-	type outline struct {
-		items []engine.OutlineItem
-		boxes map[int]engine.PageBox
+	src.mu.Lock()
+	none := src.noContents
+	src.mu.Unlock()
+	if none {
+		return outline{}, nil
 	}
 	read := make(chan outline, 1)
-	err := s.store.Engine.With(ctx, file, engine.Interactive, func(d engine.Doc) error {
+	err := s.store.Engine.With(ctx, src.file, engine.Interactive, func(d engine.Doc) error {
 		items, err := d.Outline()
 		if err != nil {
 			return err
@@ -406,25 +417,65 @@ func (s *Session) Outline(ctx context.Context) ([]OutlineItem, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return outline{}, err
 	}
 	found := <-read
-	targets := map[int]*doc.Page{}
-	for _, page := range s.Snapshot().State.Pages {
-		if page.Source == s.base && targets[page.Index] == nil {
-			targets[page.Index] = page
+	src.mu.Lock()
+	src.noContents = len(found.items) == 0
+	src.mu.Unlock()
+	return found, nil
+}
+
+// Outline returns the entries that a saved file would have.
+func (s *Session) Outline(ctx context.Context) ([]OutlineItem, error) {
+	type place struct {
+		source string
+		index  int
+	}
+	places := map[place]int{}
+	sources := []string{s.base}
+	pages := s.Snapshot().State.Pages
+	for at, page := range pages {
+		if _, known := places[place{page.Source, page.Index}]; !known {
+			places[place{page.Source, page.Index}] = at
+		}
+		if !slices.Contains(sources, page.Source) {
+			sources = append(sources, page.Source)
 		}
 	}
-	items := make([]OutlineItem, len(found.items))
-	for i, item := range found.items {
-		items[i] = OutlineItem{Title: cleanLine(item.Title), Level: item.Level}
-		page := targets[item.Dest.Page]
-		if page == nil {
-			continue
+	found := make([]outline, len(sources))
+	entries := make([][]pdfwrite.Entry, len(sources))
+	for i, source := range sources {
+		var err error
+		found[i], err = s.outlineOf(ctx, source)
+		if err != nil && (i == 0 || ctx.Err() != nil) {
+			return nil, err
 		}
-		items[i].Page = &page.ID
-		if item.Dest.At != nil {
-			items[i].Y = height(page, found.boxes, *item.Dest.At)
+		if err != nil {
+			log.Warnf("%s: contents of source %s: %v", s.ID, source, err)
+		}
+		entries[i] = make([]pdfwrite.Entry, len(found[i].items))
+		for k, item := range found[i].items {
+			at, here := places[place{source, item.Dest.Page}]
+			switch {
+			case item.Dest.Page < 0:
+				at = pdfwrite.NoPage
+			case !here:
+				at = pdfwrite.Gone
+			}
+			entries[i][k] = pdfwrite.Entry{Level: item.Level, Page: at}
+		}
+	}
+	lines := pdfwrite.Contents(entries[0], entries[1:]...)
+	items := make([]OutlineItem, len(lines))
+	for i, line := range lines {
+		item := found[line.File].items[line.Index]
+		items[i] = OutlineItem{Title: cleanLine(item.Title), Level: item.Level}
+		if at := entries[line.File][line.Index].Page; at >= 0 {
+			items[i].Page = &pages[at].ID
+			if item.Dest.At != nil {
+				items[i].Y = height(pages[at], found[line.File].boxes, *item.Dest.At)
+			}
 		}
 	}
 	return items, nil

@@ -271,7 +271,11 @@ func (s *Session) rewrite(ctx context.Context, state *doc.State, files map[strin
 				}
 				made = append(made, prepared)
 				copied[page.Source] = prepared
-				origins[page.Source] = &pdfwrite.Origin{File: files[page.Source].Reader(), Password: prepared.Password()}
+				from := files[page.Source]
+				if _, err := originals[page.Source](); err != nil {
+					from = prepared // put together, so that it can be read
+				}
+				origins[page.Source] = &pdfwrite.Origin{File: from.Reader(), Password: prepared.Password()}
 			}
 			file = copied[page.Source]
 			changes.Pages[i].Origin = origins[page.Source]
