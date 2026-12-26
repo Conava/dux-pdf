@@ -62,9 +62,11 @@ type Session struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	base     string
-	info     engine.DocInfo // of the source the document was opened from
-	password string
+	base string
+	info engine.DocInfo // of the source the document was opened from
+	// signaturesRead is closed when info has the signatures.
+	signaturesRead chan struct{}
+	password       string
 	// protected says that the file can't be opened without a password.
 	protected bool
 
@@ -133,6 +135,9 @@ func (s *Session) Mutate(ctx context.Context, m Mutation, build func(env doc.Env
 	}
 	op, err := build(s.env(ctx, state))
 	if err != nil {
+		return Result{}, err
+	}
+	if err := s.awaitSignatures(ctx); err != nil {
 		return Result{}, err
 	}
 

@@ -156,7 +156,9 @@ func (st *Store) newSession(ctx context.Context, file *engine.Source) (*Session,
 		return nil, err
 	}
 	o := <-read
-	o.info = engine.WithSignatures(ctx, file, o.info)
+	if !file.OnDisk() {
+		o.info = engine.WithSignatures(ctx, file, o.info)
+	}
 	protected := o.info.Encrypted && file.Password() != "" && st.needsPassword(ctx, file)
 	if err := ctx.Err(); err != nil {
 		// Nobody waits for the document any more, and what was found of its signatures may be a guess.
@@ -169,16 +171,16 @@ func (st *Store) newSession(ctx context.Context, file *engine.Source) (*Session,
 		sizes[i] = doc.Box{Width: box.Width, Height: box.Height}
 	}
 	s := &Session{store: st, info: o.info, protected: protected, savedRev: 1, mode: Browse, sources: map[string]*source{}}
+	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.base = s.AddSource(file)
 	state, err := doc.NewState(s.base, sizes, fileMeta(o.info), nil)
 	if err != nil {
-		st.Engine.Forget(file)
-		file.Close()
+		st.release(s)
 		return nil, err
 	}
 	s.history = doc.NewHistory(state)
 	s.kept.opened = state
-	s.ctx, s.cancel = context.WithCancel(context.Background())
+	s.readSignatures(file)
 	st.mu.Lock()
 	st.lastDoc++
 	s.ID = "d" + strconv.Itoa(st.lastDoc)
@@ -453,8 +455,50 @@ func (st *Store) Locate(docID, pageID string) (path string, index int, ok bool) 
 	return "", 0, false
 }
 
+// readSignatures lets a large file be shown before it is read completely. Whatever needs its signatures calls
+// awaitSignatures. Shutdown doesn't wait for the reading, which changes nothing.
+func (s *Session) readSignatures(file *engine.Source) {
+	s.signaturesRead = make(chan struct{})
+	if !file.OnDisk() {
+		close(s.signaturesRead)
+		return
+	}
+	info := s.info
+	go func() {
+		info = engine.WithSignatures(s.ctx, file, info)
+		if s.ctx.Err() != nil {
+			return // awaitSignatures gives up as well
+		}
+		s.mu.Lock()
+		s.info.Signatures, s.info.Certification = info.Signatures, info.Certification
+		s.mu.Unlock()
+		close(s.signaturesRead)
+	}()
+}
+
+// The caller must not hold mu.
+func (s *Session) awaitSignatures(ctx context.Context) error {
+	select {
+	case <-s.signaturesRead:
+		return nil
+	default:
+	}
+	select {
+	case <-s.signaturesRead:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-s.ctx.Done():
+		return noDocument(s.ID)
+	}
+}
+
 // The document closes the file, or DropSource when no page came to use it.
 func (s *Session) AddSource(file *engine.Source) string {
+	if file.OnDisk() {
+		// Until its checksum is known, a new date counts as a change.
+		go func() { _, _ = file.Checksum(s.ctx) }()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.lastSource++

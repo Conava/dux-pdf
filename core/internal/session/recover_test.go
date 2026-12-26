@@ -67,10 +67,10 @@ func TestTheUsersAnswerAboutASignatureComesBack(t *testing.T) {
 		s, _ = cameBack(t, st, root)
 		assert.NoError(t, tryEdit(t.Context(), s, rotateFirst, false))
 		save(t, s, SaveOptions{})
-		assert.Equal(t, false, s.Document()["signed"])
+		assert.False(t, isSigned(t, s))
 		edit(t, s, `{"type":"meta.set","title":"after the save"}`)
 		next, _ := cameBack(t, s.store, root)
-		assert.Equal(t, false, next.Document()["signed"], "the file was written without it")
+		assert.False(t, isSigned(t, next), "the file was written without it")
 		assert.NoError(t, tryEdit(t.Context(), next, rotateFirst, false))
 	})
 	t.Run("not asked", func(t *testing.T) {
@@ -300,7 +300,9 @@ func TestADocumentWhoseNameIsNoTextComesBackAtExactlyThatPath(t *testing.T) {
 			before, shown, files := s.Snapshot(), s.Document(), filesIn(t, base)
 			assert.Equal(t, path, before.Path)
 			assert.Equal(t, pathname.Address(path), shown["path"])
-			assert.Equal(t, pathname.Address(path), s.Properties()["file"].(map[string]any)["path"])
+			facts, err := s.Properties(t.Context())
+			require.NoError(t, err)
+			assert.Equal(t, pathname.Address(path), facts["file"].(map[string]any)["path"])
 
 			next := keepingStore(t, root)
 			left := leftBy(t, st, next, root)

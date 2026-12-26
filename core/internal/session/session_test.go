@@ -279,7 +279,7 @@ func signedIn(fields string, level int, contents string) []byte {
 		"<</Type/Pages/Count 2/Kids[3 0 R 6 0 R]>>",
 		"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Annots[4 0 R]>>",
 		"<</Type/Annot/Subtype/Widget/FT/Sig/T(Sig)/Rect[0 0 0 0]/P 3 0 R/V 5 0 R>>",
-		"<</Type/Sig/Filter/Adobe.PPKLite/SubFilter/adbe.pkcs7.detached/ByteRange[0 10 20 10]/Contents<" + contents + ">" + reference + ">>",
+		"<</Type/Sig/Filter/Adobe.PPKLite/SubFilter/adbe.pkcs7.detached/ByteRange" + pdftest.Unfitted + "/Contents<" + contents + ">" + reference + ">>",
 		"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>",
 	} {
 		offsets = append(offsets, b.Len())
@@ -291,7 +291,7 @@ func signedIn(fields string, level int, contents string) []byte {
 		fmt.Fprintf(&b, "%010d 00000 n \n", offset)
 	}
 	fmt.Fprintf(&b, "trailer\n<</Size 7/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n", start)
-	return b.Bytes()
+	return pdftest.Fitted(b.Bytes())
 }
 
 func TestWhatBreaksASignatureNeedsAnAnswerOnce(t *testing.T) {

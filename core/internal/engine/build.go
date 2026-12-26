@@ -4,12 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"hash/maphash"
 	"io"
 	"os"
 	"slices"
 
-	"github.com/duxlabs-dev/dux-go/atomicfile"
 	"github.com/klippa-app/go-pdfium/enums"
 	"github.com/klippa-app/go-pdfium/references"
 	"github.com/klippa-app/go-pdfium/requests"
@@ -201,46 +199,6 @@ func (s *Source) Reader() *io.SectionReader { return io.NewSectionReader(s.reade
 func (s *Source) Password() string { return s.password }
 
 const MaxAnnots = maxAnnots
-
-// stamp is empty for anything held in memory, which can't change.
-type stamp struct {
-	identity string
-	size     int64
-	ends     uint64 // hash of the first and last bytes
-}
-
-const (
-	stampedBytes = 64 << 10
-	unknown      = "unknown"
-)
-
-var stampSeed = maphash.MakeSeed()
-
-func newStamp(reader io.ReaderAt) stamp {
-	file, ok := reader.(*os.File)
-	if !ok {
-		return stamp{}
-	}
-	info, err := file.Stat()
-	if err != nil {
-		return stamp{identity: unknown}
-	}
-	size := info.Size()
-	head, tail := make([]byte, min(stampedBytes, size)), make([]byte, min(stampedBytes, size))
-	_, headErr := file.ReadAt(head, 0)
-	_, tailErr := file.ReadAt(tail, size-int64(len(tail)))
-	if headErr != nil || tailErr != nil {
-		return stamp{identity: unknown}
-	}
-	return stamp{atomicfile.Identity(info), size, maphash.Bytes(stampSeed, append(head, tail...))}
-}
-
-// A large source is read from disk, where another program may have written into it. A new date alone is no change: a
-// PDF saved by another program has a different size or end.
-func (s *Source) Intact() bool {
-	now := newStamp(s.reader)
-	return now.identity != unknown && (now.identity == s.stamp.identity || now.size == s.stamp.size && now.ends == s.stamp.ends)
-}
 
 func (s *Source) ReadsFrom(info os.FileInfo) bool {
 	file, ok := s.reader.(*os.File)

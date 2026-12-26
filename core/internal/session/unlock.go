@@ -29,6 +29,9 @@ func (st *Store) Unlock(ctx context.Context, docID string, o UnlockOptions) (unl
 	if err != nil {
 		return nil, "", err
 	}
+	if err := s.awaitSignatures(ctx); err != nil {
+		return nil, "", err
+	}
 	s.saving.Lock()
 	defer s.saving.Unlock()
 	snap := s.Snapshot()

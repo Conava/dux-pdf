@@ -100,8 +100,8 @@ func (m *documentsModule) outline(ctx context.Context, s *session.Session, _ map
 	return map[string]any{"items": items}, err
 }
 
-func (m *documentsModule) properties(_ context.Context, s *session.Session, _ map[string]any) (map[string]any, error) {
-	return s.Properties(), nil
+func (m *documentsModule) properties(ctx context.Context, s *session.Session, _ map[string]any) (map[string]any, error) {
+	return s.Properties(ctx)
 }
 
 func (m *documentsModule) pageInfo(ctx context.Context, s *session.Session, p map[string]any) (map[string]any, error) {

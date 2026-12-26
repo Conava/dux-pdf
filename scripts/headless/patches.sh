@@ -224,10 +224,18 @@ expect "its Undo doesn't stay for another document" is toast active false
 
 python3 -I - "$W/pdfs/certified.pdf" <<'PY'
 import sys
+# each /ByteRange has to leave out the /Contents after it, or the signature counts as broken
+def fitted(data):
+    unfitted = b"[0 0000000 0000000 0000000]"
+    while (at := data.find(unfitted)) >= 0:
+        start = data.index(b"/Contents", at) + 9
+        end = data.index(b">", start) + 1
+        data = data[:at] + b"[0 %07d %07d %07d]" % (start, end, len(data) - end) + data[at + len(unfitted):]
+    return data
 page = "<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]"
 objects = ["<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[4 0 R]/SigFlags 3>>>>", "<</Type/Pages/Count 1/Kids[3 0 R]>>",
     page + "/Annots[4 0 R 6 0 R]>>", "<</Type/Annot/Subtype/Widget/FT/Sig/T(Sig)/Rect[0 0 0 0]/P 3 0 R/V 5 0 R>>",
-    "<</Type/Sig/Filter/Adobe.PPKLite/SubFilter/adbe.pkcs7.detached/ByteRange[0 10 20 10]/Contents<3080>/Reference[<</Type/SigRef/TransformMethod/DocMDP/TransformParams<</Type/TransformParams/P 2/V/1.2>>>>]>>",
+    "<</Type/Sig/Filter/Adobe.PPKLite/SubFilter/adbe.pkcs7.detached/ByteRange[0 0000000 0000000 0000000]/Contents<3080>/Reference[<</Type/SigRef/TransformMethod/DocMDP/TransformParams<</Type/TransformParams/P 2/V/1.2>>>>]>>",
     "<</Type/Annot/Subtype/Text/Rect[400 600 420 620]/Contents(Old)/C[1 .8 0]/F 4/P 3 0 R>>"]
 data, places = b"%PDF-1.7\n", []
 for number, body in enumerate(objects, 1):
@@ -235,7 +243,7 @@ for number, body in enumerate(objects, 1):
     data += f"{number} 0 obj\n{body}\nendobj\n".encode()
 table = "".join(f"{place:010d} 00000 n \n" for place in places)
 end = f"xref\n0 {len(objects) + 1}\n0000000000 65535 f \n{table}trailer\n<</Size {len(objects) + 1}/Root 1 0 R>>\nstartxref\n{len(data)}\n%%EOF\n"
-open(sys.argv[1], "wb").write(data + end.encode())
+open(sys.argv[1], "wb").write(fitted(data + end.encode()))
 PY
 open_pdf "$W/pdfs/certified.pdf"
 sleep 0.4

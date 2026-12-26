@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"time"
 
 	"github.com/duxlabs-dev/dux-go/log"
@@ -28,6 +29,7 @@ const (
 	maxFormElements = 4_000_000
 	maxFormVisits   = 1_000_000
 	maxFormDepth    = 64
+	maxMentions     = 100_000
 )
 
 const (
@@ -43,14 +45,16 @@ var parsing = make(chan struct{}, 1)
 //
 // A signature's /ByteRange is never compressed, so a file without that name isn't signed. A file with it is parsed for
 // what the signature allows, and what stays unclear counts as signed against any change.
+//
+// A source on disk is read completely, which can take long.
 func WithSignatures(ctx context.Context, src *Source, info DocInfo) DocInfo {
-	mentions, err := countByteRanges(ctx, src)
-	if err == nil && mentions == 0 && info.Signatures == 0 {
+	mentions, err := src.byteRanges(ctx)
+	if err == nil && len(mentions) == 0 && info.Signatures == 0 {
 		return info
 	}
 	count, certification := 0, 0
 	if err == nil {
-		count, certification, err = readSignatures(ctx, src, mentions)
+		count, certification, err = readSignatures(ctx, src, mentions, info.Rebuilt)
 	}
 	if err != nil {
 		log.Warnf("counts as signed against any change: %v", err)
@@ -69,27 +73,39 @@ func stricter(a, b int) int {
 	return min(a, b)
 }
 
-// The name counts in whatever context it stands.
-func countByteRanges(ctx context.Context, src *Source) (int, error) {
+func (s *Source) byteRanges(ctx context.Context) ([]int64, error) {
+	if !s.OnDisk() {
+		return findByteRanges(ctx, s.Reader(), s.size)
+	}
+	found, err := s.readThrough(ctx)
+	switch {
+	case err != nil:
+		return nil, err
+	case found.changed:
+		return nil, errChanged
+	}
+	return found.mentions, nil
+}
+
+// It returns where the name stands, in whatever context, and stops counting after maxMentions.
+func findByteRanges(ctx context.Context, r io.Reader, size int64) (mentions []int64, err error) {
 	const longest = 3 * len(byteRange) // each letter may be written as #42
 	block := make([]byte, longest+searchBlock)
-	count, kept := 0, 0
-	for at := int64(0); at < src.size; {
+	kept := 0
+	for at := int64(0); at < size; {
 		if err := ctx.Err(); err != nil {
-			return 0, err
+			return nil, err
 		}
-		n, err := src.reader.ReadAt(block[kept:min(int64(len(block)), int64(kept)+src.size-at)], at)
-		if err != nil && !errors.Is(err, io.EOF) {
-			return 0, err
+		n, err := io.ReadFull(r, block[kept:min(int64(len(block)), int64(kept)+size-at)])
+		if err != nil {
+			return nil, err
 		}
-		if n == 0 {
-			return 0, io.ErrUnexpectedEOF
-		}
+		start := at - int64(kept)
 		at += int64(n)
 		data := block[:kept+n]
 		// A name that starts near the end of a block may go on in the next, so it is left to that one.
 		sure := len(data)
-		if at < src.size {
+		if at < size {
 			sure = max(0, len(data)-longest)
 		}
 		for i := 0; ; i++ {
@@ -98,13 +114,13 @@ func countByteRanges(ctx context.Context, src *Source) (int, error) {
 				break
 			}
 			i += slash
-			if startsWithByteRange(data[i+1:]) {
-				count++
+			if startsWithByteRange(data[i+1:]) && len(mentions) <= maxMentions {
+				mentions = append(mentions, start+int64(i))
 			}
 		}
 		kept = copy(block, data[sure:])
 	}
-	return count, nil
+	return mentions, nil
 }
 
 func startsWithByteRange(data []byte) bool {
@@ -136,9 +152,9 @@ func hexDigit(c byte) byte {
 	return 0
 }
 
-// It fails unless it comes across each of the mentions of /ByteRange: pdfcpu puts a damaged or too large table together
-// from what it finds, so a part of the form may be missing without an error.
-func readSignatures(ctx context.Context, src *Source, mentions int) (count, certification int, err error) {
+// It fails when a mention of /ByteRange may belong to a signature it hasn't come across: pdfcpu puts a damaged or too
+// large table together from what it finds, so a part of the form may be missing without an error.
+func readSignatures(ctx context.Context, src *Source, mentions []int64, rebuilt bool) (count, certification int, err error) {
 	select {
 	case parsing <- struct{}{}:
 		defer func() { <-parsing }()
@@ -163,14 +179,17 @@ func readSignatures(ctx context.Context, src *Source, mentions int) (count, cert
 	if err != nil {
 		return 0, 0, err
 	}
-	w := signatureWalk{ctx: ctx, file: file, weighed: map[int]bool{}, seen: map[int]bool{}, signed: map[int]bool{}}
+	w := signatureWalk{
+		ctx: ctx, src: src, file: file, weighed: map[int]bool{}, seen: map[int]bool{}, broken: map[uintptr]bool{},
+		gaps: gapReader{src: src, left: maxGapBytes},
+	}
 	if err := w.everything(); err != nil {
 		return 0, 0, err
 	}
-	switch {
-	case w.ranges < mentions:
-		return 0, 0, fmt.Errorf("the file mentions %d signatures and %d are found", mentions, w.ranges)
-	case w.count > 0:
+	if err := w.explain(mentions, rebuilt); err != nil {
+		return 0, 0, err
+	}
+	if w.count > 0 {
 		return w.count, stricter(w.certification, w.lock), nil
 	}
 	return 0, 0, nil
@@ -194,13 +213,17 @@ func parseFile(ctx context.Context, src *Source, password string) (*model.Contex
 
 type signatureWalk struct {
 	ctx  context.Context
+	src  *Source
 	file *model.Context
+	gaps gapReader
 
-	// By object number: what was measured, fields and pages, signatures.
-	weighed, seen, signed map[int]bool
-	elements, visits      int
+	// By object number: what was measured, fields and pages.
+	weighed, seen    map[int]bool
+	elements, visits int
 
-	ranges        int // signatures with a /ByteRange, signed or only prepared
+	// The signatures the walk came across, by the address of their dictionary, and whether each is broken.
+	broken map[uintptr]bool
+
 	count         int
 	certification int
 	lock          int // what the fields want once they are signed
@@ -225,23 +248,25 @@ func (w *signatureWalk) everything() error {
 	if err != nil {
 		return err
 	}
-	if err := w.signature(permissions["DocMDP"]); err != nil {
+	broken, err := w.signature(permissions["DocMDP"])
+	if err != nil {
 		return err
 	}
-	if permissions["DocMDP"] != nil && w.certification == 0 {
+	if permissions["DocMDP"] != nil && !broken && w.certification == 0 {
 		w.certification = noChanges
 	}
-	if permissions["UR3"] != nil {
+	broken, err = w.signature(permissions["UR3"])
+	if permissions["UR3"] != nil && !broken {
 		// It lists what may change in its own way, which isn't read.
 		w.certification = noChanges
-		if err := w.signature(permissions["UR3"]); err != nil {
-			return err
-		}
 	}
-	return nil
+	return err
 }
 
-var errDangling = errors.New("reference to a missing object")
+var (
+	errDangling = errors.New("reference to a missing object")
+	errRemoved  = errors.New("the signature is missing")
+)
 
 // Compressed objects unfold only here, so this is where their size counts.
 func (w *signatureWalk) resolve(o types.Object) (types.Object, error) {
@@ -342,12 +367,12 @@ func (w *signatureWalk) field(entry types.Object, depth int) error {
 	}
 	d, err := w.dict(entry)
 	if errors.Is(err, errDangling) {
-		return nil // a signature missing here is noticed at the end
+		return nil // a signature missing here is noticed by explain
 	}
 	if err != nil || d == nil {
 		return err
 	}
-	if err := w.signature(d["V"]); err != nil {
+	if _, err := w.signature(d["V"]); err != nil && !errors.Is(err, errRemoved) {
 		return err
 	}
 	lock, err := w.dict(d["Lock"])
@@ -380,28 +405,66 @@ func known(seen map[int]bool, o types.Object) bool {
 	return before
 }
 
-func (w *signatureWalk) signature(value types.Object) error {
+// A broken signature limits nothing.
+func (w *signatureWalk) signature(value types.Object) (broken bool, err error) {
 	resolved, err := w.resolve(value)
+	if errors.Is(err, errDangling) {
+		return false, errRemoved
+	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	d, ok := resolved.(types.Dict)
-	if !ok || known(w.signed, value) {
-		return nil
+	if !ok {
+		return false, nil
 	}
-	if d["ByteRange"] != nil {
-		w.ranges++
+	if broken, before := w.broken[address(d)]; before {
+		return broken, nil
+	}
+	if broken, err = w.misfit(d); err != nil {
+		return false, err
+	}
+	w.broken[address(d)] = broken
+	if broken {
+		return true, nil
 	}
 	contents, err := w.resolve(d["Contents"])
 	if err != nil {
-		return err
+		return false, err
 	}
 	switch contents {
 	case nil, types.HexLiteral(""), types.StringLiteral(""):
-		return nil // prepared, but nobody has signed yet
+		return false, nil // prepared, but nobody has signed yet
 	}
 	w.count++
-	return w.each(d["Reference"], w.reference, 0)
+	return false, w.each(d["Reference"], w.reference, 0)
+}
+
+func address(d types.Dict) uintptr { return reflect.ValueOf(d).Pointer() }
+
+// A list that can't be read says nothing about the signature.
+func (w *signatureWalk) misfit(d types.Dict) (bool, error) {
+	list, err := w.resolve(d["ByteRange"])
+	if err != nil {
+		return false, err
+	}
+	entries, _ := list.(types.Array)
+	if len(entries) > maxRanges {
+		return false, nil
+	}
+	ranges := make([]int, len(entries))
+	for i, entry := range entries {
+		number, err := w.resolve(entry)
+		if err != nil {
+			return false, err
+		}
+		n, ok := number.(types.Integer)
+		if !ok {
+			return false, nil
+		}
+		ranges[i] = n.Value()
+	}
+	return w.gaps.misfit(ranges)
 }
 
 func (w *signatureWalk) reference(entry types.Object, _ int) error {

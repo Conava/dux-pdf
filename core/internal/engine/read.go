@@ -172,6 +172,7 @@ func (d *pdfiumDoc) signatures(stop func() bool) (count, certification int, err 
 	if err != nil {
 		return 0, 0, d.check(err)
 	}
+	gaps := gapReader{src: d.src, left: maxGapBytes}
 	for i := range fields.Count {
 		if stop() {
 			return 0, 0, errTimeout
@@ -186,6 +187,17 @@ func (d *pdfiumDoc) signatures(stop func() bool) (count, certification int, err 
 			return 0, 0, d.check(err)
 		}
 		if len(signed.Contents) == 0 {
+			continue
+		}
+		covered, err := d.in.FPDFSignatureObj_GetByteRange(&requests.FPDFSignatureObj_GetByteRange{Signature: field.Signature})
+		if err != nil {
+			return 0, 0, d.check(err)
+		}
+		broken, err := gaps.misfit(covered.ByteRange)
+		if err != nil {
+			return 0, 0, err
+		}
+		if broken {
 			continue
 		}
 		count++

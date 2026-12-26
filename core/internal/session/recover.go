@@ -265,6 +265,9 @@ func (s *Session) replay(ctx context.Context, content recovery.Content, secret b
 	for i, entry := range content.Entries {
 		records[i] = entry.Record
 	}
+	s.mu.Lock() // the signatures of a large file may just be read
+	restricted := s.info.Restricted()
+	s.mu.Unlock()
 	opened, err := doc.NewState(s.base, boxes, content.Start.Meta, content.Start.Pages)
 	if err == nil {
 		s.kept.opened = opened
@@ -278,7 +281,7 @@ func (s *Session) replay(ctx context.Context, content recovery.Content, secret b
 		return fmt.Errorf("%w: the changes don't fit the opened file", recovery.ErrDamaged)
 	case err != nil:
 		return fmt.Errorf("%w: %v", recovery.ErrDamaged, err)
-	case s.info.Restricted():
+	case restricted:
 		return fmt.Errorf("%w: the opened file doesn't allow changes", recovery.ErrDamaged)
 	}
 	return nil

@@ -29,7 +29,6 @@ QtObject {
     property bool canEdit: false
     property string editBlock: ""
     property bool needsPassword: false
-    property bool signed: false
     property int tilePx: 1024
     // [id, width, height, rev, quarter turns] each, the size in points as displayed
     property var pages: []
@@ -110,7 +109,6 @@ QtObject {
         stage = "loading";
         docId = answer.docId;
         needsPassword = answer.protected ?? false;
-        signed = answer.signed ?? false;
         canEdit = answer.canEdit ?? false;
         editBlock = answer.editBlock ?? "";
         tilePx = answer.tilePx;

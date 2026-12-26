@@ -440,7 +440,10 @@ func targetBoxes(d engine.Doc, dests []engine.Dest) map[int]engine.PageBox {
 	return boxes
 }
 
-func (s *Session) Properties() map[string]any {
+func (s *Session) Properties(ctx context.Context) (map[string]any, error) {
+	if err := s.awaitSignatures(ctx); err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	state, info, path, signed := s.history.State(), s.info, s.path, s.signed()
 	s.mu.Unlock()
@@ -465,7 +468,7 @@ func (s *Session) Properties() map[string]any {
 				"assemble": info.Allows(engine.MayAssemble),
 			},
 		},
-	}
+	}, nil
 }
 
 func date(t time.Time) string {
@@ -480,7 +483,7 @@ func (s *Session) Document() map[string]any {
 	defer s.mu.Unlock()
 	answer := s.status()
 	maps.Copy(answer, map[string]any{
-		"canEdit": !s.info.Restricted(), "encrypted": s.info.Encrypted, "protected": s.protected, "signed": s.signed(),
+		"canEdit": !s.info.Restricted(), "encrypted": s.info.Encrypted, "protected": s.protected,
 		"tilePx": tiles.TileSize, "pages": pageList(s.history.State()),
 	})
 	if s.info.Restricted() {

@@ -148,6 +148,9 @@ func (s *Session) target(snap Snapshot, path string) (string, error) {
 // Whatever can be added behind the opened file is, since that keeps signatures. Page changes write it anew, so nothing
 // of a deleted page stays. anew tells which.
 func (s *Session) build(ctx context.Context, state *doc.State, effect Effect, confirmed bool) (data []byte, anew bool, err error) {
+	if err := s.awaitSignatures(ctx); err != nil {
+		return nil, false, err
+	}
 	s.mu.Lock()
 	info := s.info
 	s.mu.Unlock()
@@ -413,8 +416,11 @@ func (s *Session) files(ctx context.Context, state *doc.State) (files map[string
 			release()
 			return nil, nil, noDocument(s.ID)
 		}
-		if !file.Intact() {
+		if intact, err := file.Intact(ctx); err != nil || !intact {
 			release()
+			if err != nil {
+				return nil, nil, err
+			}
 			return nil, nil, newError(CodeIO, "another program wrote into the opened file %s", id)
 		}
 		if err := pdfwrite.CheckSize(ctx, file.Reader()); errors.Is(err, pdfwrite.ErrTooLarge) {

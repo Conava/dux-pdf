@@ -6,6 +6,9 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
 	goruntime "runtime"
 	"slices"
 	"strings"
@@ -204,11 +207,11 @@ func pdf(objects ...string) []byte {
 
 // The further objects are numbered from 4 on.
 func signable(catalog, page string, more ...string) []byte {
-	return pdf(append([]string{
+	return pdftest.Fitted(pdf(append([]string{
 		"<</Type/Catalog/Pages 2 0 R" + catalog + ">>",
 		"<</Type/Pages/Count 1/Kids[3 0 R]>>",
 		"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]" + page + ">>",
-	}, more...)...)
+	}, more...)...))
 }
 
 func signaturesIn(t *testing.T, file []byte) (count, certification int) {
@@ -227,14 +230,14 @@ func signaturesIn(t *testing.T, file []byte) (count, certification int) {
 
 func TestSignaturesAreFoundWhereverTheyAre(t *testing.T) {
 	const (
-		signature = "<</Type/Sig/Filter/Adobe.PPKLite/ByteRange[0 1 2 3]/Contents<3080>>>"
+		signature = "<</Type/Sig/Filter/Adobe.PPKLite/ByteRange" + pdftest.Unfitted + "/Contents<3080>>>"
 		empty     = "<</Type/Sig/ByteRange[0 0 0 0]/Contents<>>>"
 		form      = "/AcroForm<</Fields[4 0 R]>>"
 		noFields  = "/AcroForm<</Fields[]>>"
 		annot     = "/Annots[4 0 R]"
 	)
 	limited := func(method, params string) string {
-		return "<</Type/Sig/ByteRange[0 1 2 3]/Contents<3080>/Reference[<</TransformMethod/" + method + "/TransformParams<<" + params + ">>>>]>>"
+		return "<</Type/Sig/ByteRange" + pdftest.Unfitted + "/Contents<3080>/Reference[<</TransformMethod/" + method + "/TransformParams<<" + params + ">>>>]>>"
 	}
 	deep := []string{}
 	for i := range 100 {
@@ -276,19 +279,155 @@ func TestSignaturesAreFoundWhereverTheyAre(t *testing.T) {
 		},
 		"escaped name":      {signable("", annot, "<</FT/Sig/V 5 0 R>>", strings.Replace(signature, "/ByteRange", "/#42yte#52ang#65", 1)), 1, 0},
 		"too deep":          {signable(form, "", append(deep, signature)...), 1, 1},
-		"one isn't reached": {signable(form, "", "<</FT/Sig/V 5 0 R>>", empty, signature), 1, 1},
+		"one isn't reached": {signable(form, "", "<</FT/Sig/V 5 0 R>>", empty, signature, "<</Old 6 0 R>>"), 1, 1},
 		"its limits are missing": {
-			signable(form, "", "<</FT/Sig/V 5 0 R>>", "<</ByteRange[0 1 2 3]/Contents<3080>/Reference 9 0 R>>"), 1, 1,
+			signable(form, "", "<</FT/Sig/V 5 0 R>>", "<</ByteRange"+pdftest.Unfitted+"/Contents<3080>/Reference 9 0 R>>"), 1, 1,
 		},
 		"can't be read":    {signable(form, "", "[1 2]", signature), 1, 1},
 		"too many objects": {signable(form, "", many...), 1, 1},
 		// Here the question isn't needed.
-		"only written about": {signable("", "", "<</Length 27>>\nstream\nBT (see /ByteRange) Tj ET   \nendstream"), 1, 1},
+		"only written about": {signable("", "/Contents 4 0 R", "<</Length 27>>\nstream\nBT (see /ByteRange) Tj ET   \nendstream"), 1, 1},
 	} {
 		count, certification := signaturesIn(t, test.file)
 		assert.Equal(t, test.count, count, name)
 		assert.Equal(t, test.certification, certification, name)
 	}
+}
+
+// added is file with objects added at its end, as other programs save changes. An empty object is freed.
+func added(file []byte, objects map[int]string) []byte {
+	b := bytes.NewBuffer(bytes.Clone(file))
+	before := file[bytes.LastIndex(file, []byte("startxref\n"))+len("startxref\n"):]
+	prev, _, _ := bytes.Cut(before, []byte("\n"))
+	var table bytes.Buffer
+	for _, number := range slices.Sorted(maps.Keys(objects)) {
+		if objects[number] == "" {
+			fmt.Fprintf(&table, "%d 1\n0000000000 00001 f \n", number)
+			continue
+		}
+		fmt.Fprintf(&table, "%d 1\n%010d 00000 n \n", number, b.Len())
+		fmt.Fprintf(b, "%d 0 obj\n%s\nendobj\n", number, objects[number])
+	}
+	start := b.Len()
+	fmt.Fprintf(b, "xref\n%strailer\n<</Size 20/Root 1 0 R/Prev %s>>\nstartxref\n%d\n%%%%EOF\n", &table, prev, start)
+	return b.Bytes()
+}
+
+func TestASignatureThatIsGoneOrBrokenDoesNotCount(t *testing.T) {
+	const (
+		form      = "/AcroForm<</Fields[4 0 R]>>"
+		annot     = "/Annots[4 0 R]"
+		field     = "<</FT/Sig/T(a)/V 5 0 R>>"
+		signature = "<</Type/Sig/ByteRange" + pdftest.Unfitted + "/Contents<3080>>>"
+		certified = "<</Type/Sig/ByteRange" + pdftest.Unfitted + "/Contents<3080>/Reference[<</TransformMethod/DocMDP/TransformParams<</P 1>>>>]>>"
+		noForm    = "<</Type/Catalog/Pages 2 0 R>>"
+	)
+	moved := func(file []byte) []byte {
+		return bytes.ReplaceAll(file, []byte("ByteRange[0 0"), []byte("ByteRange[0 1"))
+	}
+	plain := signable(form, "", field, signature)
+	for name, test := range map[string]struct {
+		file                 []byte
+		count, certification int
+	}{
+		"broken":                       {moved(plain), 0, 0},
+		"broken, on a page":            {moved(signable("", annot, field, signature)), 0, 0},
+		"certified, broken":            {moved(signable(form+"/Perms<</DocMDP 5 0 R>>", "", field, certified)), 0, 0},
+		"usage rights, broken":         {moved(signable("/Perms<</UR3 4 0 R>>", "", signature)), 0, 0},
+		"broken, form can't be read":   {moved(signable(form, "", "[1 2]", signature)), 1, 1},
+		"broken, next to a valid one":  {signable("/AcroForm<</Fields[4 0 R 6 0 R]>>", "", field, "<</ByteRange[0 9 12 9]/Contents<3080>>>", "<</V 7 0 R>>", signature), 1, 0},
+		"cut off":                      {signable(form, "", field, "<</ByteRange[0 9 12 9999]/Contents<3080>>>"), 0, 0},
+		"list can't be read":           {signable(form, "", field, "<</ByteRange[0 1.5 2 3]/Contents<3080>>>"), 1, 0},
+		"brackets are covered":         {bracketsCovered(plain), 1, 0},
+		"counted from the header":      {append([]byte("junk\n"), plain...), 1, 0},
+		"removed, left behind":         {added(plain, map[int]string{1: noForm, 4: "<<>>"}), 0, 0},
+		"removed, freed":               {added(plain, map[int]string{1: noForm, 4: "", 5: ""}), 0, 0},
+		"freed, field still names it":  {added(plain, map[int]string{5: ""}), 1, 0},
+		"removed, but still in use":    {added(plain, map[int]string{1: noForm}), 1, 1},
+		"replaced by itself":           {added(plain, map[int]string{4: field}), 1, 0},
+		"replaced, form can't be read": {added(plain, map[int]string{4: "[1 2]"}), 1, 1},
+		"table doesn't know it": {
+			bytes.Replace(signable("", "", "<</Old 5 0 R>>", signature), []byte("0 6\n"), []byte("0 5\n"), 1), 1, 1,
+		},
+		"table has it elsewhere": {added(signable("", "", "<<>>", signature), map[int]string{4: "<</Old 5 0 R>>"}), 1, 1},
+		"another number in front of it": {
+			added(signable("", "", "<</Old 5 0 R>>", "<</Reason(9 0 obj)/ByteRange"+pdftest.Unfitted+"/Contents<3080>>>"), map[int]string{9: ""}), 1, 1,
+		},
+		"in a list of objects": {signable("", "", objectStream("6 0 "+signature)), 1, 1},
+	} {
+		count, certification := signaturesIn(t, test.file)
+		assert.Equal(t, test.count, count, name)
+		assert.Equal(t, test.certification, certification, name)
+	}
+}
+
+func TestAFileOnDiskIsKnownByItsContent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.pdf")
+	data := pdftest.Text(3)
+	onDisk := func() *Source {
+		require.NoError(t, os.WriteFile(path, data, 0o600))
+		file, err := os.Open(path)
+		require.NoError(t, err)
+		src, err := NewSource(file, int64(len(data)), "")
+		require.NoError(t, err)
+		t.Cleanup(func() { src.Close() })
+		return src
+	}
+	write := func(at int, text string, date time.Time) {
+		file, err := os.OpenFile(path, os.O_WRONLY, 0)
+		require.NoError(t, err)
+		_, err = file.WriteAt([]byte(text), int64(at))
+		require.NoError(t, err)
+		require.NoError(t, file.Close())
+		require.NoError(t, os.Chtimes(path, date, date))
+	}
+	later := time.Now().Add(time.Hour)
+	intact := func(src *Source) bool {
+		same, err := src.Intact(t.Context())
+		require.NoError(t, err)
+		return same
+	}
+
+	src := onDisk()
+	sum, err := src.Checksum(t.Context())
+	require.NoError(t, err)
+	inMemory, err := openFixture(t, data).Checksum(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, inMemory, sum)
+	write(0, "%PDF", later)
+	assert.True(t, intact(src), "only the date is new")
+	write(len(data)/2, "other", later.Add(time.Hour))
+	assert.False(t, intact(src))
+	write(0, string(data), later.Add(2*time.Hour))
+	assert.True(t, intact(src), "and back again")
+
+	src = onDisk()
+	write(len(data)/2, "other", later)
+	_, err = src.Checksum(t.Context())
+	require.Error(t, err, "changed before anybody read it")
+	assert.False(t, intact(src))
+	assert.Equal(t, 1, WithSignatures(t.Context(), src, DocInfo{}).Signatures)
+
+	src = onDisk()
+	given, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = src.Checksum(given)
+	require.ErrorIs(t, err, context.Canceled)
+	again, err := src.Checksum(t.Context())
+	require.NoError(t, err, "one that gives up doesn't spoil it for the others")
+	assert.Equal(t, sum, again)
+}
+
+func objectStream(content string) string {
+	return fmt.Sprintf("<</Type/ObjStm/N 1/First 4/Length %d>>\nstream\n%s\nendstream", len(content), content)
+}
+
+// bracketsCovered has the signature cover the brackets of its /Contents too, which some programs do.
+func bracketsCovered(file []byte) []byte {
+	at := bytes.Index(file, []byte("/ByteRange[")) + len("/ByteRange")
+	var from, to, length int
+	_, _ = fmt.Sscanf(string(file[at:]), "[0 %d %d %d]", &from, &to, &length)
+	return bytes.Replace(file, file[at:at+len(pdftest.Unfitted)], fmt.Appendf(nil, "[0 %07d %07d %07d]", from+1, to-1, length+1), 1)
 }
 
 // Each of many cross-reference entries leads to the same object.
@@ -303,7 +442,7 @@ func unfolding(entries int) []byte {
 	put(0, 0)
 	for i, object := range []string{
 		"<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[4 0 R]>>>>", "<</Type/Pages/Count 1/Kids[3 0 R]>>",
-		"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>", "<</FT/Sig/V<</ByteRange[0 1 2 3]/Contents<3080>>>>>",
+		"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>", "<</FT/Sig/V<</ByteRange" + pdftest.Unfitted + "/Contents<3080>>>>>",
 	} {
 		put(1, file.Len())
 		fmt.Fprintf(&file, "%d 0 obj\n%s\nendobj\n", i+1, object)
@@ -319,7 +458,7 @@ func unfolding(entries int) []byte {
 	_ = z.Close()
 	fmt.Fprintf(&file, "5 0 obj\n<</Type/XRef/W[1 4 2]/Size %d/Root 1 0 R/Length %d/Filter/FlateDecode>>\nstream\n%s\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n",
 		entries+6, packed.Len(), packed.Bytes(), start)
-	return file.Bytes()
+	return pdftest.Fitted(file.Bytes())
 }
 
 // signedAt is a certified file whose only /ByteRange starts at the given byte.
@@ -327,7 +466,7 @@ func signedAt(at int, name string) []byte {
 	build := func(padding int) []byte {
 		return signable("/Perms<</DocMDP 5 0 R>>", "",
 			pdfStream("", strings.Repeat("/", padding)),
-			"<</Type/Sig"+name+"[0 1 2 3]/Contents<3080>/Reference[<</TransformMethod/DocMDP/TransformParams<</P 3>>>>]>>")
+			"<</Type/Sig"+name+pdftest.Unfitted+"/Contents<3080>/Reference[<</TransformMethod/DocMDP/TransformParams<</P 3>>>>]>>")
 	}
 	padding := at
 	for range 3 { // the length of the padding is written in front of it

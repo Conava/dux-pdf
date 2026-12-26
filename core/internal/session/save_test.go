@@ -989,6 +989,13 @@ func signature(t *testing.T, path string) string {
 
 const valid = "Signature is Valid."
 
+func isSigned(t *testing.T, s *Session) bool {
+	t.Helper()
+	facts, err := s.Properties(t.Context())
+	require.NoError(t, err)
+	return facts["file"].(map[string]any)["signed"].(bool)
+}
+
 func TestASignatureIsKeptOrAskedAbout(t *testing.T) {
 	for name, data := range signedFiles(t) {
 		t.Run(name, func(t *testing.T) {
@@ -1006,16 +1013,116 @@ func TestASignatureIsKeptOrAskedAbout(t *testing.T) {
 
 			assert.Equal(t, CodeSigned, code(tryEdit(t.Context(), s, rotateFirst, false)))
 			require.NoError(t, tryEdit(t.Context(), s, rotateFirst, true))
-			assert.True(t, s.Document()["signed"].(bool), "the file still is")
+			assert.True(t, isSigned(t, s), "the file still is")
 			save(t, s, SaveOptions{})
 			assert.NotContains(t, signature(t, path), valid)
-			assert.False(t, s.Document()["signed"].(bool))
-			assert.False(t, s.Properties()["file"].(map[string]any)["signed"].(bool))
+			assert.False(t, isSigned(t, s))
 			_, err := s.Undo(s.Snapshot().Rev)
 			require.NoError(t, err)
 			save(t, s, SaveOptions{})
 			assert.Contains(t, signature(t, path), valid)
-			assert.True(t, s.Document()["signed"].(bool))
+			assert.True(t, isSigned(t, s))
+		})
+	}
+}
+
+func TestAFileWhoseSignatureWasBrokenAsksNothing(t *testing.T) {
+	files := signedFiles(t)
+	files["certified"] = signed(1, "3080")
+	for name, data := range files {
+		t.Run(name, func(t *testing.T) {
+			st := saveStore(t)
+			s := openEditing(t, st, data, "")
+			require.Equal(t, CodeSigned, code(tryEdit(t.Context(), s, rotateFirst, false)))
+			require.NoError(t, tryEdit(t.Context(), s, rotateFirst, true))
+			path := save(t, s, SaveOptions{}).Path
+			require.Contains(t, string(contents(t, path)), "/ByteRange", "the broken signature is still in the file")
+
+			again := openEditing(t, st, contents(t, path), "")
+			assert.False(t, isSigned(t, again))
+			edit(t, again, `{"type":"meta.set","title":"New"}`)
+			edit(t, again, rotateFirst)
+			save(t, again, SaveOptions{})
+		})
+	}
+}
+
+// inMemory lets only files up to this size be read into memory.
+func inMemory(t *testing.T, size int64) {
+	t.Helper()
+	before := engine.MaxInMemory
+	engine.MaxInMemory = size
+	t.Cleanup(func() { engine.MaxInMemory = before })
+}
+
+func TestALargeSignedFileOpensBeforeItIsRead(t *testing.T) {
+	inMemory(t, 1000)
+	nested := signedFiles(t)["nested field"] // PDFium alone misses its signature
+	st := saveStore(t)
+	s := openEditing(t, st, nested, "")
+	require.True(t, s.Source(s.base).OnDisk())
+	assert.Equal(t, CodeSigned, code(tryEdit(t.Context(), s, rotateFirst, false)))
+	assert.True(t, isSigned(t, s))
+	edit(t, s, addHighlight)
+	path := save(t, s, SaveOptions{}).Path
+	assert.Contains(t, signature(t, path), valid)
+
+	t.Run("and what needs its signatures waits", func(t *testing.T) {
+		s := openEditing(t, st, nested, "")
+		require.NoError(t, s.awaitSignatures(t.Context()))
+		s.signaturesRead = make(chan struct{}) // as if the file was still being read
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+		assert.NotEmpty(t, s.Document()["pages"])
+		require.ErrorIs(t, tryEdit(ctx, s, rotateFirst, true), context.DeadlineExceeded)
+		_, err := s.Properties(ctx)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		_, err = s.Save(ctx, SaveOptions{Path: filepath.Join(t.TempDir(), "copy.pdf")})
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		waiting := make(chan error, 1)
+		go func() { waiting <- tryEdit(context.WithoutCancel(t.Context()), s, rotateFirst, true) }()
+		require.NoError(t, st.Close(s.ID, true))
+		assert.Equal(t, CodeNoDocument, code(<-waiting))
+	})
+}
+
+// Another program writes into the opened file, which keeps its inode.
+func TestAChangeInTheMiddleOfALargeFileIsNoticed(t *testing.T) {
+	inMemory(t, 1000)
+	data := pdftest.Text(300)
+	require.Greater(t, len(data), 200_000)
+	for name, test := range map[string]struct {
+		at   int64
+		text string
+		code string
+	}{
+		"other content": {int64(len(data) / 2), "other", CodeIO},
+		"only its date": {0, "%PDF", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := saveStore(t)
+			s := openEditing(t, st, data, "")
+			edit(t, s, addHighlight)
+			path := s.Snapshot().Path
+			_, err := s.Source(s.base).Checksum(t.Context())
+			require.NoError(t, err)
+			file, err := os.OpenFile(path, os.O_WRONLY, 0)
+			require.NoError(t, err)
+			_, err = file.WriteAt([]byte(test.text), test.at)
+			require.NoError(t, err)
+			require.NoError(t, file.Close())
+			later := time.Now().Add(time.Hour)
+			require.NoError(t, os.Chtimes(path, later, later))
+			before := contents(t, path)
+			for _, o := range []SaveOptions{{Path: filepath.Join(t.TempDir(), "copy.pdf")}, {Overwrite: true}} {
+				_, err = s.Save(t.Context(), o)
+				if test.code == "" {
+					require.NoError(t, err)
+					continue
+				}
+				require.Equal(t, test.code, code(err))
+				assert.Equal(t, before, contents(t, path))
+			}
 		})
 	}
 }
@@ -1029,7 +1136,7 @@ func TestAnUnsignedCopyDoesNotAskAgain(t *testing.T) {
 	_, err := s.Save(t.Context(), SaveOptions{Path: path})
 	require.Equal(t, CodeSigned, code(err))
 	save(t, s, SaveOptions{Path: path, ConfirmSigned: true})
-	assert.False(t, s.Document()["signed"].(bool))
+	assert.False(t, isSigned(t, s))
 	require.NoError(t, tryEdit(t.Context(), s, rotateFirst, false))
 	save(t, s, SaveOptions{})
 	assert.Contains(t, string(contents(t, original)), "%PDF-1.3")
@@ -1675,6 +1782,8 @@ func readFromDisk(t *testing.T, s *Session, source, path string) *os.File {
 	require.NoError(t, err)
 	onDisk, err := engine.NewSource(file, info.Size(), "")
 	require.NoError(t, err)
+	_, err = onDisk.Checksum(t.Context())
+	require.NoError(t, err)
 	s.sources[source].file = onDisk
 	return file
 }
@@ -1882,12 +1991,29 @@ func TestAnUnlockThatFailsChangesNothing(t *testing.T) {
 	assert.Equal(t, CodeInvalid, code(err))
 }
 
+// refitted has the signature leave out its /Contents again after the file was written anew.
+func refitted(t *testing.T, file []byte) []byte {
+	t.Helper()
+	contents := regexp.MustCompile(`/Contents\s*(<[0-9a-fA-F]{1000,}>)`).FindSubmatchIndex(file)
+	numbers := regexp.MustCompile(`/ByteRange\s*\[0 (\d+) (\d+)`).FindSubmatchIndex(file)
+	require.NotNil(t, contents)
+	require.NotNil(t, numbers)
+	file = bytes.Clone(file)
+	for i := 2; i < 6; i += 2 {
+		width := numbers[i+1] - numbers[i]
+		place := fmt.Sprintf("%0*d", width, contents[i/2+1])
+		require.Len(t, place, width)
+		copy(file[numbers[i]:], place)
+	}
+	return file
+}
+
 func TestUnlockingASignedDocumentAsks(t *testing.T) {
 	for name, data := range signedFiles(t) {
 		t.Run(name, func(t *testing.T) {
 			st := saveStore(t)
 			// pdfsig can't sign a file and then restrict it. Encrypting it afterwards keeps the signature's field.
-			data = encrypted(t, data, ciphers["AES-256"], "", model.PermissionsPrint)
+			data = refitted(t, encrypted(t, data, ciphers["AES-256"], "", model.PermissionsPrint))
 			s := openData(t, st, data)
 			for effect, copied := range map[Effect]bool{EffectFile: false, EffectCopy: true} {
 				_, _, err := st.Unlock(t.Context(), s.ID, UnlockOptions{Copy: copied})
