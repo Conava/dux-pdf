@@ -106,7 +106,7 @@ Singleton {
     signal strokeJoined(int key)
     signal drawingReturned
 
-    readonly property alias layout: layout
+    readonly property alias layout: boxLayout
 
     function annotsOf(page: string): var {
         const annots = view?.overlays[page]?.annots ?? [];
@@ -367,7 +367,7 @@ Singleton {
     function hold(annot: var, handle: string): void {
         settle();
         annot = chosen?.id === annot.id ? chosen : annot;
-        heldFits = layout.settled && Logic.textHeight(annot.rect, annot.turns ?? 0) <= layout.height + 1;
+        heldFits = boxLayout.settled && Logic.textHeight(annot.rect, annot.turns ?? 0) <= boxLayout.height + 1;
         held = annot;
         heldX = 0;
         heldY = 0;
@@ -389,13 +389,13 @@ Singleton {
         heldX = dx;
         heldY = dy;
         const turns = held.turns ?? 0;
-        const least = layout.ready ? layout.height : Logic.textHeight(held.rect, turns);
+        const least = boxLayout.ready ? boxLayout.height : Logic.textHeight(held.rect, turns);
         heldBox = Logic.resized(held.rect, heldHandle, dx, dy, Logic.leastBoxWidth, least, width, height, turns, heldFits);
     }
 
     // A box waits for the height its text needs at the new width.
     function letGo(): void {
-        if (held && heldBox && !layout.settled)
+        if (held && heldBox && !boxLayout.settled)
             letting = true;
         else
             release();
@@ -989,7 +989,7 @@ Singleton {
 
     function typeNew(page: string, from: var, to: var): void {
         const [width, height] = sizeOf(page);
-        const line = layout.ready ? layout.height : Logic.usualFontSize * 1.4;
+        const line = boxLayout.ready ? boxLayout.height : Logic.usualFontSize * 1.4;
         const box = Logic.boxFor(from, to, Logic.usualBoxWidth, Logic.leastBoxWidth, line, width, height);
         startTyping({
             "document": document,
@@ -1315,7 +1315,7 @@ Singleton {
 
     // without a text box an empty one, to have the main font and its line height at hand
     TextLayout {
-        id: layout
+        id: boxLayout
 
         readonly property var box: root.chosen?.kind === "textbox" ? root.chosen : null
 
@@ -1329,7 +1329,7 @@ Singleton {
         onAnswered: {
             if (root.held && root.heldHandle !== "")
                 root.drag(root.heldX, root.heldY);
-            if (root.letting && layout.settled)
+            if (root.letting && boxLayout.settled)
                 root.release();
         }
     }

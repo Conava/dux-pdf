@@ -635,7 +635,7 @@ FloatingWindow {
                 z: 1
                 document: window.current
                 view: pageView
-                travel: travel
+                travel: travel // qmllint disable id-shadows-member
                 compact: window.compact
                 sidebarOpen: window.sidebarOpen
                 gridOpen: window.gridOpen
