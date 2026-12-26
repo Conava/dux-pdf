@@ -511,8 +511,9 @@ func (t *typesetter) draw(lines []line, size float64) (out []byte, bounds extent
 	drawn := map[shape]outline{}
 	for _, l := range lines {
 		for _, g := range l.glyphs {
-			// Glyph 0 is the box for an unknown character, here only ever an invisible one.
-			if g.id == 0 {
+			// Glyph 0 is the box for an unknown character, here only ever an invisible one. A font without a space has
+			// the empty glyph for those.
+			if g.id == 0 || g.id == font.EmptyGlyph {
 				continue
 			}
 			before := len(out)
@@ -525,7 +526,9 @@ func (t *typesetter) draw(lines []line, size float64) (out []byte, bounds extent
 			if ok {
 				out = append(out, out[o.start:o.end]...)
 			} else {
-				out, o.extent = t.appendOutline(out, g.font, g.id)
+				if out, o.extent, err = t.appendOutline(out, g.font, g.id); err != nil {
+					return nil, extent{}, err
+				}
 				o.start, o.end = start, len(out)
 				drawn[shape{g.font, g.id}] = o
 			}
@@ -556,10 +559,13 @@ func (e *extent) add(x1, y1, x2, y2 float64) {
 }
 
 // How far the shape reaches comes from its points, since a font can claim any extents.
-func (t *typesetter) appendOutline(out []byte, f *family, id font.GID) ([]byte, extent) {
+func (t *typesetter) appendOutline(out []byte, f *family, id font.GID) ([]byte, extent, error) {
 	reach := nothing()
 	face := t.face(f)
-	outline, _ := face.GlyphDataOutline(id)
+	outline, ok := face.GlyphDataOutline(id)
+	if !ok {
+		return out, reach, fmt.Errorf("%w: its glyph %d can't be read", errDamaged, id)
+	}
 	perUnit := em / float64(face.Upem())
 	var last opentype.SegmentPoint
 	for _, s := range outline.Segments {
@@ -587,5 +593,5 @@ func (t *typesetter) appendOutline(out []byte, f *family, id font.GID) ([]byte, 
 		out = append(out, op, '\n')
 		last = points[len(points)-1]
 	}
-	return out, reach
+	return out, reach, nil
 }

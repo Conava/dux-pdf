@@ -27,7 +27,7 @@ import (
 )
 
 // It has to change with the fields of indexedFile and indexedFace, and with the fonts that are left out.
-const indexVersion = 3
+const indexVersion = 4
 
 // Files without a usable font are listed too, so they aren't read again.
 type indexedFile struct {
@@ -224,10 +224,6 @@ func readFaces(path string) (faces []indexedFace, unread bool) {
 			if err != nil {
 				continue
 			}
-			if err := checkCFF2(ld); err != nil {
-				log.Debugf("skipping font %d in %s: %v", i, path, err)
-				continue
-			}
 			about, _ := font.Describe(ld, nil)
 			style := math.Abs(float64(about.Aspect.Weight - font.WeightNormal))
 			if has("fvar") {
@@ -330,6 +326,9 @@ func (f *family) load() *font.Face {
 			return errors.New("the file has changed")
 		}
 		ft, err := font.NewFont(loaders[f.index])
+		if err == nil {
+			err = checkGlyphs(loaders[f.index])
+		}
 		if err != nil {
 			return err
 		}
@@ -343,6 +342,36 @@ func (f *family) load() *font.Face {
 		f.unread = errors.Is(err, errUnread)
 	}
 	return f.face
+}
+
+// go-text leaves out the TrueType glyphs it can't read without an error.
+func checkGlyphs(ld *opentype.Loader) error {
+	glyf, err := ld.RawTable(opentype.MustNewTag("glyf"))
+	if err != nil {
+		return nil // another kind of font
+	}
+	head, _, err := font.LoadHeadTable(ld, nil)
+	if err != nil {
+		return err
+	}
+	raw, err := ld.RawTable(opentype.MustNewTag("maxp"))
+	if err != nil {
+		return err
+	}
+	maxp, _, err := tables.ParseMaxp(raw)
+	if err != nil {
+		return err
+	}
+	raw, err = ld.RawTable(opentype.MustNewTag("loca"))
+	if err != nil {
+		return err
+	}
+	loca, err := tables.ParseLoca(raw, int(maxp.NumGlyphs), head.IndexToLocFormat == 1)
+	if err != nil {
+		return err
+	}
+	_, err = tables.ParseGlyf(glyf, loca)
+	return err
 }
 
 // The font is out of use until the installed fonts change.

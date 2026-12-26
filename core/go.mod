@@ -4,7 +4,7 @@ go 1.27.3
 
 require (
 	github.com/duxlabs-dev/dux-go v1.6.3-0.20261216154352-fb41940152d7
-	github.com/go-text/typesetting v0.3.5
+	github.com/go-text/typesetting v0.3.6-0.20261226135024-3ff6526bb861
 	github.com/godbus/dbus/v5 v5.2.4
 	github.com/hhrutter/tiff v1.0.7
 	github.com/klippa-app/go-pdfium v1.22.0

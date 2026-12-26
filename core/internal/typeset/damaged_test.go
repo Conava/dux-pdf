@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -78,10 +79,19 @@ func oneCharacter(glyph uint32) []byte {
 
 // removing is a GSUB table that replaces glyph 1 by glyph 0 in all text.
 func removing() []byte {
+	return substitution(1, be(uint16(1), uint16(6), int16(-1), uint16(1), uint16(1), uint16(1)))
+}
+
+// callingItself is a GSUB table with a rule for glyph 40 that applies the same rule again.
+func callingItself() []byte {
+	return substitution(5, be(uint16(3), uint16(1), uint16(1), uint16(12), uint16(0), uint16(0), uint16(1), uint16(1), uint16(40)))
+}
+
+// substitution is a GSUB table with one rule for all text.
+func substitution(kind uint16, rule []byte) []byte {
 	scripts := be(uint16(1), []byte("DFLT"), uint16(8), uint16(4), uint16(0), uint16(0), uint16(0xffff), uint16(1), uint16(0))
 	features := be(uint16(1), []byte("ccmp"), uint16(8), uint16(0), uint16(1), uint16(0))
-	lookups := be(uint16(1), uint16(4), uint16(1), uint16(0), uint16(1), uint16(8),
-		uint16(1), uint16(6), int16(-1), uint16(1), uint16(1), uint16(1))
+	lookups := be(uint16(1), uint16(4), kind, uint16(0), uint16(1), uint16(8), rule)
 	return be(uint32(0x10000), uint16(10), uint16(10+len(scripts)), uint16(10+len(scripts)+len(features)), scripts, features, lookups)
 }
 
@@ -102,13 +112,13 @@ func cffIndex(items ...[]byte) []byte {
 var square = []byte{139, 139, 21, 239, 6, 239, 7, 39, 6} // rmoveto, hlineto, vlineto, hlineto
 
 // cff2Table makes a CFF2 table in which glyph 1 has the given program and the others are squares. There is
-// one local and one global program to call, and variations of one region if asked for.
-func cff2Table(glyphs int, program []byte, variable bool) []byte {
+// one local and one global program to call.
+func cff2Table(glyphs int, program []byte) []byte {
 	programs := slices.Repeat([][]byte{square}, glyphs)
 	programs[1] = program
 	number := func(v int) []byte { return be(byte(29), uint32(v)) }
 
-	const dictSize = 19
+	const dictSize = 13
 	global, chars := cffIndex(square), cffIndex(programs...)
 	private := append(number(6), 19) // the local programs follow right behind it
 	charsAt := 5 + dictSize + len(global)
@@ -116,49 +126,68 @@ func cff2Table(glyphs int, program []byte, variable bool) []byte {
 	body := slices.Concat(global, chars, private, cffIndex(square))
 	fontsAt := 5 + dictSize + len(body)
 	body = append(body, cffIndex(slices.Concat(number(len(private)), number(privateAt), []byte{18}))...)
-	variationsAt := 0
-	if variable {
-		variationsAt = 5 + dictSize + len(body)
-		regions := be(uint16(1), uint16(1), int16(0), int16(1<<14), int16(1<<14))
-		store := be(uint16(1), uint32(12), uint16(1), uint32(12+len(regions)), regions, uint16(0), uint16(0), uint16(1), uint16(0))
-		body = append(body, be(uint16(len(store)), store)...)
-	}
-	dict := slices.Concat(number(charsAt), []byte{17}, number(fontsAt), []byte{12, 36}, number(variationsAt), []byte{24})
+	dict := slices.Concat(number(charsAt), []byte{17}, number(fontsAt), []byte{12, 36})
 	return slices.Concat(be(byte(2), byte(0), byte(5), uint16(len(dict))), dict, body)
 }
 
-func TestAFontThatWouldLosePartsOfLettersIsNotUsed(t *testing.T) {
-	const zero, hstem, hintmask, blend, callLocal, callGlobal = 139, 1, 19, 16, 10, 29
-	// 5 hints with one delta for each of their 10 numbers. Their mask, 28, would read the call as part of a number.
-	blended := append(bytes.Repeat([]byte{zero}, 20), zero+10, blend, hstem)
-	for _, tc := range []struct {
-		name    string
+// drawnWith is Roboto with one letter, a, whose CFF2 program is the given one.
+func drawnWith(t testing.TB, program []byte) map[string][]byte {
+	font := testFont(t, "Roboto-Regular.ttf")
+	font["CFF2"] = cff2Table(int(binary.BigEndian.Uint16(font["maxp"][4:])), program)
+	font["cmap"] = oneCharacter(1)
+	binary.BigEndian.PutUint32(font["cmap"][12+16+8:], 1)
+	for _, table := range []string{"glyf", "loca", "GSUB", "GPOS"} {
+		delete(font, table)
+	}
+	return font
+}
+
+const zero, callLocal, callGlobal = 139, 10, 29
+
+func TestLettersAreDrawnWhole(t *testing.T) {
+	for name, tc := range map[string]struct {
 		program []byte
-		blends  bool   // only a variable font can
-		family  string // Go is the built-in font
+		squares int
 	}{
-		{"no call", square, false, "Roboto"},
-		{"local call", []byte{zero - 107, callLocal}, false, "Go"},
-		{"global call", []byte{zero - 107, callGlobal}, false, "Go"},
-		{"hint mask that looks like a call", slices.Concat([]byte{zero, zero, hstem, hintmask, callLocal}, square), false, "Roboto"},
-		{"call behind the mask of blended hints", slices.Concat(blended, []byte{hintmask, 28, callLocal}, square), true, "Go"},
-		{"variable font without a call", square, true, "Roboto"},
-		{"blended hints without a call", slices.Concat(blended, []byte{hintmask, 28}, square), true, "Roboto"},
+		"no call":     {square, 1},
+		"local call":  {slices.Concat(square, []byte{zero - 107, callLocal}, square), 3},
+		"global call": {slices.Concat(square, []byte{zero - 107, callGlobal}, square), 3},
+		"empty":       {nil, 0},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			font := testFont(t, "Roboto-Regular.ttf")
-			font["CFF2"] = cff2Table(int(binary.BigEndian.Uint16(font["maxp"][4:])), tc.program, tc.blends)
-			font["cmap"] = oneCharacter(1)
-			for _, table := range []string{"glyf", "loca", "GSUB", "GPOS"} {
-				delete(font, table)
-			}
+		t.Run(name, func(t *testing.T) {
+			r, err := typesetterWith(t, drawnWith(t, tc.program)).layout("a", 10, 100)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"Roboto"}, r.Families)
+			assert.Equal(t, tc.squares, strings.Count(string(r.Path), "m\n")-strings.Count(string(r.Path), "cm\n"))
+		})
+	}
+}
+
+// go-text reports the first of these when the letter is drawn, and leaves out the others without a word.
+func TestAFontWithALetterThatCannotBeReadGivesWay(t *testing.T) {
+	// glyphs makes a font whose only letter, a, is glyph 1 and has the given data. Glyph 2 has the second one.
+	glyphs := func(first, second []byte) map[string][]byte {
+		font := drawnWith(t, nil)
+		delete(font, "CFF2")
+		font["head"][51] = 1 // long offsets
+		font["glyf"] = slices.Concat(first, second)
+		font["loca"] = be(uint32(0), uint32(0), uint32(len(first)))
+		for range binary.BigEndian.Uint16(font["maxp"][4:]) - 2 {
+			font["loca"] = append(font["loca"], be(uint32(len(font["glyf"])))...)
+		}
+		return font
+	}
+	cut := be(int16(1), make([]byte, 8), uint16(200)) // one contour of 201 points that aren't there
+	for name, font := range map[string]map[string][]byte{
+		"CFF2":      drawnWith(t, []byte{callLocal}),
+		"glyf":      glyphs(cut, nil),
+		"component": glyphs(be(int16(-1), make([]byte, 8), uint16(2), uint16(2), uint16(0)), cut),
+	} {
+		t.Run(name, func(t *testing.T) {
 			r, err := typesetterWith(t, font).layout("a", 10, 100)
 			require.NoError(t, err)
-			assert.Equal(t, tc.family, r.Family)
-			// The made-up variable fonts have no axes, and nothing of them gets drawn.
-			if !tc.blends || tc.family == "Go" {
-				assert.Contains(t, string(r.Path), "f\n")
-			}
+			assert.Equal(t, []string{"Go"}, r.Families)
+			assert.Contains(t, string(r.Path), "f\n")
 		})
 	}
 }
@@ -194,6 +223,25 @@ func TestADamagedFontGivesWayToAnother(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestARuleThatCallsItselfEnds(t *testing.T) {
+	font := testFont(t, "Roboto-Regular.ttf")
+	font["cmap"] = oneCharacter(40)
+	font["GSUB"] = callingItself()
+	r, err := typesetterWith(t, font).layout("中中中", 10, 100)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"Roboto"}, r.Families)
+	assert.Equal(t, 3, strings.Count(string(r.Path), "f\n"))
+}
+
+func TestAnInvisibleCharacterDoesNotCostAFontWithoutASpace(t *testing.T) {
+	font := testFont(t, "Roboto-Regular.ttf")
+	font["cmap"] = oneCharacter(40)
+	r, err := typesetterWith(t, font).layout("中\u200d中", 10, 100)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"Roboto"}, r.Families)
+	assert.Equal(t, 2, strings.Count(string(r.Path), "f\n"))
 }
 
 func TestAFontWithoutAGlyphForACharacterGivesWay(t *testing.T) {

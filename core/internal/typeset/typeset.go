@@ -29,7 +29,7 @@ const (
 	minSize        = 0.01
 	maxSize        = 10_000
 	maxWidth       = 1e6
-	maxKept        = 100
+	maxKept        = 1000
 	maxKeptOutline = 32 << 20
 
 	// Looking through the font folders for a character nobody has takes longer than the layout.

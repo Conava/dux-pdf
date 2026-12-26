@@ -406,9 +406,9 @@ func TestKeptResultsAreLimited(t *testing.T) {
 	require.Len(t, ts.recent, maxKept)
 	assert.Equal(t, 5.0, ts.recent[0].size, "the oldest go first")
 
-	ts.keep(kept{box{size: 1000}, Result{Path: make([]byte, maxKeptOutline-15)}})
+	ts.keep(kept{box{size: maxKept + 10}, Result{Path: make([]byte, maxKeptOutline-15)}})
 	assert.Len(t, ts.recent, 2)
-	ts.keep(kept{box{size: 1001}, Result{Path: make([]byte, maxKeptOutline+1)}})
+	ts.keep(kept{box{size: maxKept + 11}, Result{Path: make([]byte, maxKeptOutline+1)}})
 	assert.Empty(t, ts.recent, "a huge one is not kept")
 }
 
