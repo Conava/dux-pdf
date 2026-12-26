@@ -119,14 +119,17 @@ func (m *originalModule) told(_ context.Context, w *ipc.ConnWriter, req ipc.Requ
 // answer: the user may have closed the message meanwhile.
 func (m *originalModule) restore(_ context.Context, w *ipc.ConnWriter, req ipc.Request, _ *ipc.Subscriber) {
 	original, err := m.take(req)
+	var fields map[string]any
 	if err == nil {
 		if err = m.store.Restore(m.ended, original); err != nil {
 			var failed *session.Error
 			m.found(untold{original, errorCode(err), errors.As(err, &failed) && failed.Kept != ""})
+		} else if original.Replaced != "" {
+			fields = map[string]any{"replaced": pathname.Text(original.Replaced)}
 		}
 		m.taken.Done()
 	}
-	answer(w, req, nil, err)
+	answer(w, req, fields, err)
 }
 
 func (m *originalModule) show(ctx context.Context, w *ipc.ConnWriter, req ipc.Request, _ *ipc.Subscriber) {

@@ -16,10 +16,14 @@ Popup {
     default property alias content: dialog.content
     property alias actions: dialog.actions
     property bool covered: false
+    // whether the button of a toast can be used while the dialog is open
+    property bool toastActions: false
     property bool shown: false
 
     signal accepted
     signal rejected
+    // a character that no field took
+    signal characterEntered
 
     parent: Overlay.overlay
     width: parent?.width ?? 0
@@ -76,6 +80,10 @@ Popup {
         readonly property Item focused: Window.activeFocusItem
         property Item field: null
 
+        Keys.onPressed: event => {
+            if (event.text >= " " && event.text !== "\x7f" && !event.isAutoRepeat)
+                root.characterEntered();
+        }
         onFocusedChanged: {
             if (root.inside(focused))
                 field = focused instanceof TextInput ? focused : null;
@@ -104,7 +112,9 @@ Popup {
             anchors.bottom: parent.bottom
             anchors.bottomMargin: Style.buttonHeightM + Style.spacingXL * 2
             message: ToastService.message
+            actionLabel: root.toastActions ? ToastService.actionLabel : ""
             shown: ToastService.active && root.shown
+            onActionTriggered: ToastService.runAction()
         }
     }
 }

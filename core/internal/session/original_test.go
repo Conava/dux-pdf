@@ -464,6 +464,7 @@ func TestAnOriginalGoesBackIntoItsFile(t *testing.T) {
 			if c.code != "" {
 				require.Equal(t, c.code, code(err), "%v", err)
 				original.Release()
+				assert.Empty(t, original.Replaced)
 				assert.Equal(t, before, look(), "the file is as it was")
 				if c.code != CodeNotFound {
 					assert.ElementsMatch(t, []string{"1/.path", "1/" + filepath.Base(backup)}, keptFiles(t))
@@ -478,12 +479,15 @@ func TestAnOriginalGoesBackIntoItsFile(t *testing.T) {
 			switch kept := keptFiles(t); {
 			case c.stays:
 				assert.Equal(t, []string{"1/report.pdf"}, kept)
+				assert.Empty(t, original.Replaced)
 			case c.replaced == "":
 				assert.Empty(t, kept)
+				assert.Empty(t, original.Replaced)
 			default:
 				require.Len(t, kept, 1)
+				assert.Equal(t, filepath.Join(backupFolder(), kept[0]), original.Replaced)
 				assert.Equal(t, filepath.Base(backup), filepath.Base(kept[0]))
-				assert.Equal(t, c.replaced, string(contents(t, filepath.Join(backupFolder(), kept[0]))))
+				assert.Equal(t, c.replaced, string(contents(t, original.Replaced)))
 			}
 		})
 	}

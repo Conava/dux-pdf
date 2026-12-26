@@ -1110,13 +1110,15 @@ ShellRoot {
                     for (const id of ["o3", "o4"])
                         Backend.handlers.original(interrupted(id));
                 }, () => named("Restore original")?.enabled ?? false, () => {
-                    eq("Enter reaches neither button", [focused(named("Restore original")), focused(named("Close"))], [false, false]);
                     named("Restore original").click();
-                    eq("the second half of a double click doesn't count", sent("original.restore"), []);
+                    pressEnter();
+                    named("Close").click();
+                    eq("a click or Enter for something else doesn't count", [sent("original.restore"), sent("original.told")], [[], []]);
+                    eq("such a click leaves no focus behind", focused(named("Close")), false);
                 }, longerThanADoubleClick, () => {
-                    eq("Enter reaches neither button after it", [focused(named("Restore original")), focused(named("Close"))], [false, false]);
                     const width = named("Restore original").width;
-                    named("Restore original").click();
+                    pressEnter();
+                    pressEnter();
                     named("Restore original").click();
                     eq("the spinner has its place", named("Restore original").width, width);
                     eq("once", [sent("original.restore"), named("Restore original").enabled], [[
@@ -1130,38 +1132,56 @@ ShellRoot {
                     Backend.handlers.original(interrupted("o3"));
                     eq("sent again, it stays", named("The disk is full. The original is kept here:") !== null, true);
                     named("Close").click();
-                    eq("a click as the buttons move doesn't count", sent("original.told"), []);
+                    pressEnter();
+                    eq("a click as the buttons move doesn't count, nor Enter", [sent("original.told"), sent("original.restore").length], [[], 1]);
                 }, longerThanADoubleClick, () => {
-                    named("Restore original").click();
+                    pressEnter();
+                    eq("later Enter tries again", sent("original.restore").length, 2);
                     fail("o3", "NOSPACE", true);
                     eq("damaged", named("The disk is full, and the file is damaged now. The original is kept here:") !== null, true);
-                    eq("Enter doesn't try again", focused(named("Restore original")), false);
-                }, longerThanADoubleClick, () => {
-                    named("Restore original").click();
-                    fail("o3", "NOTFOUND", false);
-                    eq("the copy is gone", named("The original is gone. The file may be damaged.") !== null, true);
-                    eq("no path", named("/state/o3/report.pdf") === null, true);
                 }, longerThanADoubleClick, () => {
                     named("Restore original").click();
                     reply("original.restore", {
-                        "ok": true
+                        "ok": true,
+                        "replaced": "/state/r3/report.pdf"
                     });
                     eq("toast", ToastService.message, "Original restored");
                 }, () => named("/state/o4/report.pdf") !== null && (named("Restore original")?.enabled ?? false), () => {
+                    named("Show replaced version")?.click();
+                    eq("its button is there although the next message is open", sent("original.show").map(params => params.path), ["/state/r3/report.pdf"]);
                     named("Restore original").click();
-                    eq("a stray click on the next message", sent("original.restore").length, 4);
+                    eq("a stray click on the next message", sent("original.restore").length, 3);
                 }, longerThanADoubleClick, () => {
                     named("Restore original").click();
                     named("Close").click();
-                    eq("nothing is told while it goes on", [sent("original.restore").length, sent("original.told")], [5, []]);
+                    eq("nothing is told while it goes on", [sent("original.restore").length, sent("original.told")], [4, []]);
                 }, () => named("Close") === null, () => {
                     fail("o4", "TIMEOUT", false);
                 }, () => named("Restore original")?.enabled ?? false, () => {
                     eq("a closed one is back with the reason", named("The drive of this file doesn't answer. The original is kept here:") !== null, true);
                 }, longerThanADoubleClick, () => {
+                    pressEnter();
+                    fail("o4", "NOTFOUND", false);
+                    eq("the copy is gone", named("The original is gone. The file may be damaged.") !== null, true);
+                    eq("no path", named("/state/o4/report.pdf") === null, true);
+                }, longerThanADoubleClick, () => {
+                    pressEnter();
+                    eq("nothing to restore", [sent("original.restore").length, named("Restore original").enabled], [5, false]);
                     named("Close").click();
                     eq("told", sent("original.told").map(params => params.id), ["o4"]);
                 }, () => named("Close") === null],
+            "an action of a toast can't be reached in a question": [() => {
+                    open("/a.pdf");
+                    Backend.handlers.doc(sized(2));
+                    ToastService.show("Deleted", {
+                        "actionLabel": "Bring it back"
+                    });
+                    window.closeDocument(Documents.current);
+                }, () => (named("Cancel")?.enabled ?? false) && named("Bring it back") === null, () => {
+                    eq("the text is there", named("Deleted") !== null, true);
+                    named("Cancel").click();
+                    ToastService.dismiss();
+                }, () => named("Cancel") === null],
             "a restore that outlives the connection isn't called a failure": [() => Backend.handlers.original(interrupted("o6")), () => named("Restore original")?.enabled ?? false, longerThanADoubleClick, () => {
                     ToastService.dismiss();
                     named("Restore original").click();
@@ -1188,6 +1208,27 @@ ShellRoot {
                     find(item => item.objectName === "kept-show" && item.visible).click();
                     eq("asked", sent("original.show").map(params => params.path), ["file:///st%FFate/o7/caf_.pdf"]);
                 }, longerThanADoubleClick, () => named("Close").click(), () => named("Close") === null],
+            "what a restore replaced can be shown, if there is something": [() => Backend.handlers.original(interrupted("o8")), () => named("Restore original")?.enabled ?? false, longerThanADoubleClick, () => {
+                    named("Restore original").click();
+                    reply("original.restore", {
+                        "ok": true,
+                        "replaced": "file:///st%FFate/r8/caf_.pdf"
+                    });
+                }, () => named("Show replaced version")?.enabled ?? false, () => {
+                    eq("toast", ToastService.message, "Original restored");
+                    named("Show replaced version").click();
+                    eq("asked", sent("original.show").map(params => params.path), ["file:///st%FFate/r8/caf_.pdf"]);
+                    eq("used once", ToastService.active, false);
+                    Backend.handlers.original(interrupted("o9"));
+                }, () => named("Restore original")?.enabled ?? false, longerThanADoubleClick, () => {
+                    named("Restore original").click();
+                    reply("original.restore", {
+                        "ok": true
+                    });
+                }, () => named("Original restored") !== null && named("Close") === null, () => {
+                    eq("nothing was replaced", named("Show replaced version") === null, true);
+                    ToastService.dismiss();
+                }],
             "the folder of a kept original can be opened": [() => Backend.handlers.original(interrupted("o5")), () => named("Restore original")?.enabled ?? false, () => {
                     ToastService.dismiss();
                     const show = find(item => item.objectName === "kept-show" && item.visible);
@@ -1299,6 +1340,18 @@ ShellRoot {
             "path": "/docs/report.pdf",
             "kept": `/state/${id}/report.pdf`
         };
+    }
+
+    // as a button with the focus takes it, or DDialog
+    function pressEnter(): void {
+        const pressed = ["Close", "Restore original"].map(named).find(button => button && focused(button));
+        if (pressed) {
+            pressed.click();
+            return;
+        }
+        const dialog = find(item => item.overlayOpen === true && item.enabled);
+        if (dialog?.acceptEnabled)
+            dialog.accepted();
     }
 
     // the backend sends it again before it answers

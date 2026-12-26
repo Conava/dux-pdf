@@ -89,7 +89,12 @@ func TestAnOriginalIsPutBackOverTheSocket(t *testing.T) {
 
 	require.NoError(t, os.Remove(path))
 	require.NoError(t, os.WriteFile(path, []byte("cut"), 0o600))
-	ok(t, b, "original.restore", map[string]any{"id": event["id"]})
+	replaced := ok(t, b, "original.restore", map[string]any{"id": event["id"]})["replaced"]
+	require.IsType(t, "", replaced)
+	assert.Equal(t, "cut", read(t, replaced.(string)))
+	opened := fakeOpener(t)
+	ok(t, b, "original.show", map[string]any{"path": replaced})
+	assert.Equal(t, filepath.Dir(replaced.(string))+"\n", opened())
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, "the original", string(data))
@@ -97,11 +102,37 @@ func TestAnOriginalIsPutBackOverTheSocket(t *testing.T) {
 		assert.Equal(t, "NOTFOUND", call(t, b, method, map[string]any{"id": event["id"]})["code"])
 	}
 	b = again(t, b)
+	told = events(t, b, "original")
 	select {
-	case event := <-events(t, b, "original"):
+	case event := <-told:
 		t.Fatalf("another message: %v", event)
 	case <-time.After(300 * time.Millisecond):
 	}
+	b.Close()
+
+	require.NoError(t, os.Remove(path))
+	leaveOriginal(t, "2", path, "the original")
+	b = again(t, b)
+	next(t, events(t, b, "original"))
+	assert.NotContains(t, ok(t, b, "original.restore", map[string]any{"id": "2"}), "replaced", "the file was gone")
+	assert.Equal(t, "the original", read(t, path))
+}
+
+func read(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return string(data)
+}
+
+// fakeOpener is the only xdg-open there is.
+func fakeOpener(t *testing.T) (opened func() string) {
+	t.Helper()
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	log := filepath.Join(bin, "log")
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "xdg-open"), []byte("#!/bin/sh\necho \"$*\" >>'"+log+"'\n"), 0o700))
+	return func() string { return read(t, log) }
 }
 
 func TestTheOriginalOfAFileWithAnUnreadableName(t *testing.T) {
@@ -136,8 +167,18 @@ func TestTheOriginalOfAFileWithAnUnreadableName(t *testing.T) {
 	assert.Equal(t, filepath.Dir(kept)+"\n", string(opened))
 
 	want := contents(t, dir)
+	cut := want[filepath.Base(files[0].path)]
 	want[filepath.Base(files[0].path)] = string(original)
-	ok(t, b, "original.restore", map[string]any{"id": event["id"]})
+	replaced := ok(t, b, "original.restore", map[string]any{"id": event["id"]})["replaced"]
+	require.IsType(t, "", replaced)
+	folder, found := strings.CutPrefix(replaced.(string), "file://"+home+"/st%FF/dpdf/backup/")
+	require.True(t, found, replaced)
+	path := home + "/st\xff/dpdf/backup/" + folder
+	assert.Equal(t, cut, read(t, path))
+	ok(t, b, "original.show", map[string]any{"path": replaced})
+	opened, err = os.ReadFile(log)
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Dir(kept)+"\n"+filepath.Dir(path)+"\n", string(opened))
 	assert.Equal(t, want, contents(t, dir))
 }
 

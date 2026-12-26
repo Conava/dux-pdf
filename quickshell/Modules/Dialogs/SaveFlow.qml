@@ -315,11 +315,10 @@ Item {
     }
 
     function present(): void {
-        // The reason why it couldn't be restored has come. It moves the buttons, and Enter must not try again.
+        // The reason why it couldn't be restored has come. It moves the buttons.
         if (dialog.visible && question?.kind === "interrupted" && question.id === shown.id) {
             shown = question;
             dialog.shownAt = Date.now();
-            dialog.takeFocus();
             return;
         }
         if (dialog.visible && shown !== question) {
@@ -341,6 +340,10 @@ Item {
         if (!dialog.answerable)
             return;
         const asked = question;
+        if (asked.kind === "interrupted") {
+            restore();
+            return;
+        }
         if (asked.kind !== "close") {
             drop(asked);
             storeElsewhere(asked.document, asked.kind === "failed" ? picker.documentsFolder : "", asked.done);
@@ -393,13 +396,9 @@ Item {
         }), asked.done);
     }
 
+    // The message comes by itself, so also an Enter meant for something else must not count.
     function restore(): void {
-        if (!dialog.answerable)
-            return;
-        // The stray click gave the button the focus, and Enter would press it.
-        if (justShown())
-            dialog.takeFocus();
-        else
+        if (dialog.answerable && !justShown())
             Documents.restoreOriginal(question.id);
     }
 
@@ -409,8 +408,11 @@ Item {
         if (!dialog.opened || shown !== asked)
             return;
         if (asked.kind === "interrupted") {
-            if (justShown())
+            // A stray click must not leave the focus on Close, where Enter would press it.
+            if (justShown()) {
+                dialog.takeFocus();
                 return;
+            }
             Documents.dropOriginal(asked.id);
             return;
         }
@@ -474,6 +476,7 @@ Item {
         // changes that aren't back yet can only be given up
         readonly property bool pending: kind === "close" && (root.shown?.document?.recovery ?? "") !== ""
         readonly property bool restoring: kind === "interrupted" && Documents.restoring.includes(root.shown.id)
+        readonly property bool restorable: !restoring && root.shown?.code !== "NOTFOUND"
         readonly property bool settling: root.storing && kind === "close"
         readonly property bool answerable: opened && !settling && root.question !== null && root.shown === root.question
 
@@ -502,9 +505,15 @@ Item {
             }
             return I18n.tr("Unsaved changes will be lost.", "question before closing a document");
         }
-        acceptEnabled: answerable && savable && !pending
+        acceptEnabled: answerable && (kind === "interrupted" ? restorable : savable && !pending)
         // a click next to it would dismiss a message for good that nobody has read
         closeEnabled: kind !== "interrupted"
+        toastActions: kind === "interrupted"
+        // somebody who was typing when the message came may go on with Enter
+        onCharacterEntered: {
+            if (kind === "interrupted")
+                shownAt = Date.now();
+        }
         onAccepted: root.accept()
         onRejected: root.cancel()
         onClosed: root.present()
@@ -533,8 +542,7 @@ Item {
             DButton {
                 objectName: "save-restore"
                 visible: dialog.kind === "interrupted"
-                variant: "tonal"
-                enabled: !dialog.restoring
+                enabled: dialog.restorable
                 busy: dialog.restoring
                 // it always has room for the spinner
                 property real idleWidth: 0
@@ -544,7 +552,7 @@ Item {
                         idleWidth = implicitWidth + iconSize + Style.spacingS;
                 }
                 text: I18n.tr("Restore original", "button that puts the kept original back into the file")
-                onClicked: root.restore()
+                onClicked: root.accept()
             },
             DButton {
                 objectName: "save-give-up"

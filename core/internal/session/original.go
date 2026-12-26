@@ -82,6 +82,9 @@ type Original struct {
 	Path string // of the file, which may be damaged
 	Kept string // where the copy is
 
+	// where Restore put what was in the file, empty when it kept nothing
+	Replaced string
+
 	note *os.File
 }
 

@@ -357,7 +357,10 @@ Singleton {
             restoring = restoring.filter(other => other !== id);
             originals = originals.filter(original => original.id !== id);
             if (answer.ok)
-                ToastService.show(I18n.tr("Original restored", "toast"));
+                ToastService.show(I18n.tr("Original restored", "toast"), answer.replaced ? {
+                    "actionLabel": I18n.tr("Show replaced version", "button that shows a file in the file manager"),
+                    "action": () => showKept(answer.replaced)
+                } : null);
         });
     }
 

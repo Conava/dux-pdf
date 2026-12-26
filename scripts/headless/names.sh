@@ -52,9 +52,9 @@ QtObject {
         function closeWindow(): void {
             root.window.requestClose();
         }
-        // by objectName, or a recent file by its path
+        // by objectName or text, or a recent file by its path
         function middle(name: string): string {
-            const item = root.all(root.content, item => item.objectName === name || item.modelData?.path === name, [])[0];
+            const item = root.all(root.content, item => item.objectName === name || item.text === name || item.modelData?.path === name, [])[0];
             const at = item?.mapToItem(null, item.width / 2, item.height / 2);
             return at ? Math.round(at.x) + " " + Math.round(at.y) : "";
         }
@@ -291,4 +291,12 @@ click save-restore
 soon "Restore original ends the message" says "" dialog
 changed "it changes only that file" $'b\xff d/caf\xe9.pdf'
 expect "which is whole again" cmp -s "$W/whole.pdf" "$broken"
+placed() { [ -n "$(probe middle "$1")" ]; }
+soon "a button is there for what was replaced" placed "Show replaced version"
+sleep 0.5
+tidy replaced
+click "Show replaced version"
+replaced=$(ls -d "$state"/dpdf/backup/*/caf_.pdf)
+soon "the file manager shows it" grep -qxF "file://$W/st%FFte/dpdf/backup/$(basename "$(dirname "$replaced")")/caf_.pdf" "$W/out/shown.txt"
+expect "it is what was in the file" [ "$(stat -c %s "$replaced")" = 300 ]
 finish

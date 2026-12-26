@@ -72,7 +72,7 @@ func (st *Store) restoreLocked(o *Original) error {
 	case st.protectSources(file) != nil:
 		err = newError(CodeIO, "%s is open and read from disk", o.Path)
 	default:
-		err = st.exchange(o.Path, o.Kept, file)
+		err = st.exchange(o, file)
 	}
 	if err != nil {
 		return err
@@ -108,7 +108,8 @@ func createFrom(path, original string) error {
 
 // exchange writes in place, which keeps hard links, owner and mode. It opens the file once, so what another program
 // puts at the path meanwhile is never written to.
-func (st *Store) exchange(path, original string, before os.FileInfo) error {
+func (st *Store) exchange(o *Original, before os.FileInfo) error {
+	path, original := o.Path, o.Kept
 	// A device that has taken its place may let opening wait.
 	file, err := os.OpenFile(path, os.O_RDWR|unix.O_NONBLOCK, 0)
 	if err != nil {
@@ -154,6 +155,7 @@ func (st *Store) exchange(path, original string, before os.FileInfo) error {
 		}
 		return errChanged
 	case err == nil:
+		o.Replaced = replaced
 		return nil
 	}
 	if !asKept() {
