@@ -355,6 +355,45 @@ func TestSaveAsNeverReplacesAFileThatAppearsMeanwhile(t *testing.T) {
 	})
 }
 
+func TestTheSecondNameThatADeathLeftGoes(t *testing.T) {
+	st := saveStore(t)
+	s := openEditing(t, st, pdftest.Text(1), "")
+	path := s.Snapshot().Path
+	dir := filepath.Dir(path)
+	link := func(from, name string) string {
+		require.NoError(t, os.Link(from, filepath.Join(dir, name)))
+		return name
+	}
+	put := func(name string) string {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600))
+		return name
+	}
+	link(path, ".dpdf-0123456789abcdef.tmp")
+	notes, running := put("notes.txt"), put(".dpdf-1111111111111111.tmp")
+	require.NoError(t, os.Mkdir(filepath.Join(dir, ".dpdf-2222222222222222.tmp"), 0o700))
+	require.NoError(t, os.Symlink(notes, filepath.Join(dir, ".dpdf-3333333333333333.tmp")))
+	kept := []string{
+		notes, running, ".dpdf-2222222222222222.tmp", ".dpdf-3333333333333333.tmp",
+		link(filepath.Join(dir, notes), "notes (2).txt"), link(filepath.Join(dir, notes), ".dpdf-notes.tmp"),
+		link(filepath.Join(dir, notes), ".dpdf-0123456789abcdez.tmp"), link(filepath.Join(dir, notes), ".dpdf-0123456789abcdef0.tmp"),
+		link(filepath.Join(dir, notes), "dpdf-0123456789abcdef.tmp"), link(filepath.Join(dir, notes), "a.dpdf-0123456789abcdef.tmp"), link(filepath.Join(dir, notes), ".dpdf-0123456789abcdef.tmp~"),
+		link(filepath.Join(dir, running), "being linked.pdf"),
+	}
+	lock, err := os.Open(filepath.Join(dir, running))
+	require.NoError(t, err)
+	defer lock.Close()
+	require.NoError(t, unix.Flock(int(lock.Fd()), unix.LOCK_EX))
+
+	edit(t, s, addHighlight)
+	save(t, s, SaveOptions{})
+	st.running.Wait()
+	assert.ElementsMatch(t, kept, leftovers(t, path))
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, info.Sys().(*syscall.Stat_t).Nlink)
+	assert.Equal(t, "x", string(contents(t, filepath.Join(dir, notes))))
+}
+
 func TestARunningSaveKeepsItsFileWhateverTheClockSays(t *testing.T) {
 	st := saveStore(t)
 	s := openEditing(t, st, pdftest.Text(1), "")
@@ -569,8 +608,12 @@ func TestAFileThatCanNotBeClosedIsNotSaved(t *testing.T) {
 	require.Len(t, kept, 1, "neither the new file nor the old one could be written")
 	var failed *Error
 	require.ErrorAs(t, err, &failed)
-	assert.Equal(t, filepath.Join(backups, kept[0].Name()), failed.Kept)
+	assert.Equal(t, filepath.Join(backups, kept[0].Name(), filepath.Base(path)), failed.Kept)
 	assert.Equal(t, before, contents(t, failed.Kept))
+	closeFile = (*os.File).Close
+	found := foundOriginals(t)
+	require.Len(t, found, 1, "the app may end before the user has read it")
+	assert.Equal(t, []string{path, failed.Kept}, []string{found[0].Path, found[0].Kept})
 }
 
 func TestAFileRenamedOutsideIsSavedUnderItsNewName(t *testing.T) {

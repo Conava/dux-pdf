@@ -98,6 +98,9 @@ type Session struct {
 	scanID     any // of the scan that stopScan ends, as the client sent it
 
 	kept kept // guarded by changing
+
+	// damaged has the folders with the copies of files that failed saves damaged, by path. Guarded by mu.
+	damaged map[string][]string
 }
 
 type Mutation struct {

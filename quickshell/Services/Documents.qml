@@ -28,6 +28,11 @@ Singleton {
     readonly property var leaving: new Set()
     // {docId, path} of documents whose tab was gone when they arrived
     property var orphans: []
+    // {kind, id, path, kept} of files whose saving a crash cut off, until the user has read where the original is. They
+    // are questions of SaveFlow. After a try to put one back that failed they also have {code, damaged}.
+    property var originals: []
+    // ids of those that are being put back into their files
+    property var restoring: []
 
     readonly property bool connected: Backend.connected
     // what to do once it is known what a crash left behind, null while nothing asks for that
@@ -316,6 +321,55 @@ Singleton {
         });
     }
 
+    // The backend sends all of them again after a lost connection, and one that couldn't be put back.
+    function addOriginal(original: var): void {
+        const added = Object.assign({
+            "kind": "interrupted"
+        }, original);
+        if (original.code)
+            restoring = restoring.filter(id => id !== original.id);
+        if (!originals.some(known => known.id === original.id))
+            originals = [...originals, added];
+        else if (original.code)
+            originals = originals.map(known => known.id === original.id ? added : known);
+    }
+
+    // One that is being put back isn't told: if that fails, the backend sends it again.
+    function dropOriginal(id: string): void {
+        originals = originals.filter(original => original.id !== id);
+        if (!restoring.includes(id))
+            Backend.call("original.told", {
+                "id": id
+            }, null);
+    }
+
+    function restoreOriginal(id: string): void {
+        if (restoring.includes(id))
+            return;
+        restoring = [...restoring, id];
+        Backend.call("original.restore", {
+            "id": id
+        }, answer => {
+            // it was sent again
+            if (!restoring.includes(id))
+                return;
+            // After a lost connection nobody knows how it ends. If it fails, it is sent again.
+            restoring = restoring.filter(other => other !== id);
+            originals = originals.filter(original => original.id !== id);
+            if (answer.ok)
+                ToastService.show(I18n.tr("Original restored", "toast"));
+        });
+    }
+
+    function showKept(path: string): void {
+        Backend.call("original.show", {
+            "path": path
+        }, answer => {
+            if (!answer.ok)
+                ToastService.show(I18n.tr("Couldn't open the folder", "toast"));
+        });
+    }
+
     function tellRecovered(draftLost: bool): void {
         if (draftLost)
             ToastService.show(I18n.tr("An unfinished text or drawing couldn't be brought back", "toast after a crash"));
@@ -370,6 +424,7 @@ Singleton {
         Backend.subscribe("doc", event => find(event.docId)?.applyEvent(event));
         Backend.subscribe("annots", event => find(event.docId)?.annotsFound(event));
         Backend.subscribe("search", event => find(event.docId)?.searchFound(event));
+        Backend.subscribe("original", addOriginal);
         Backend.subscribe("recovery", event => ToastService.show(event.code === "NOSPACE" ? I18n.tr("The disk is full. Changes can't be kept in case of a crash.", "toast") : I18n.tr("Changes can't be kept in case of a crash. Save your work.", "toast")));
     }
 

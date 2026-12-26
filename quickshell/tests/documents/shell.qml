@@ -739,6 +739,7 @@ ShellRoot {
                     });
                 }, () => named("Close") !== null, () => {
                     eq("path", named("/state/.inplace-1.orig") !== null, true);
+                    eq("its folder", find(item => item.objectName === "kept-show" && item.visible) !== null, true);
                     eq("reason", named("The disk is full, and the file is damaged now. The original is kept here:") !== null, true);
                     eq("nothing to try again", [named("Remove restrictions") === null, named("Create copy") === null], [true, true]);
                     named("Close").click();
@@ -1028,7 +1029,139 @@ ShellRoot {
                     annotationList.parent = null;
                     annotationList.active = false;
                     annotationList.document = null;
-                }]
+                }],
+            "where the original of an interrupted save is stays until it was read": [() => {
+                    const tell = Backend.handlers.original;
+                    const report = {
+                        "id": "o1",
+                        "path": "/docs/report.pdf",
+                        "kept": "/state/report (original).pdf"
+                    };
+                    tell(report);
+                    tell({
+                        "id": "o2",
+                        "path": "/docs/other.pdf",
+                        "kept": "/state/other (original).pdf"
+                    });
+                    tell(report);
+                }, () => named("/state/report (original).pdf") !== null && named("Close")?.enabled, () => {
+                    eq("title", named("Saving report.pdf was interrupted") !== null, true);
+                    eq("nothing to save", [named("Save as…"), named("Overwrite"), named("Don't save")], [null, null, null]);
+                    eq("a closed window stays closed", window.asking, false);
+                    eq("not read yet", sent("original.told"), []);
+                    open("/a.pdf");
+                    Backend.handlers.doc(sized(2));
+                    window.closeDocument(Documents.current);
+                }, () => named("Save changes to a.pdf?") !== null && named("Cancel")?.enabled, () => {
+                    eq("the question goes first", window.asking, true);
+                    named("Cancel").click();
+                }, () => named("Saving report.pdf was interrupted") !== null && named("Close")?.enabled, () => {
+                    named("Close").click();
+                    eq("the second click on Cancel doesn't count", sent("original.told"), []);
+                }, longerThanADoubleClick, () => {
+                    named("Close").click();
+                }, () => named("Saving other.pdf was interrupted") !== null && named("Close")?.enabled, () => {
+                    named("Close").click();
+                    eq("nor the second one on Close", sent("original.told"), [
+                        {
+                            "id": "o1"
+                        }
+                    ]);
+                }, longerThanADoubleClick, () => {
+                    named("Close").click();
+                }, () => named("Close") === null, () => {
+                    eq("both, once", sent("original.told").map(params => params.id), ["o1", "o2"]);
+                    eq("the document is still there", Documents.tabs.length, 1);
+                }],
+            "a restored original ends its message, a failure stays in it": [() => {
+                    for (const id of ["o3", "o4"])
+                        Backend.handlers.original(interrupted(id));
+                }, () => named("Restore original")?.enabled ?? false, () => {
+                    eq("Enter reaches neither button", [focused(named("Restore original")), focused(named("Close"))], [false, false]);
+                    named("Restore original").click();
+                    eq("the second half of a double click doesn't count", sent("original.restore"), []);
+                }, longerThanADoubleClick, () => {
+                    eq("Enter reaches neither button after it", [focused(named("Restore original")), focused(named("Close"))], [false, false]);
+                    const width = named("Restore original").width;
+                    named("Restore original").click();
+                    named("Restore original").click();
+                    eq("the spinner has its place", named("Restore original").width, width);
+                    eq("once", [sent("original.restore"), named("Restore original").enabled], [[
+                            {
+                                "id": "o3"
+                            }
+                        ], false]);
+                    fail("o3", "NOSPACE", false);
+                    eq("why", named("The disk is full. The original is kept here:") !== null, true);
+                    eq("where it is", named("/state/o3/report.pdf") !== null, true);
+                    Backend.handlers.original(interrupted("o3"));
+                    eq("sent again, it stays", named("The disk is full. The original is kept here:") !== null, true);
+                    named("Close").click();
+                    eq("a click as the buttons move doesn't count", sent("original.told"), []);
+                }, longerThanADoubleClick, () => {
+                    named("Restore original").click();
+                    fail("o3", "NOSPACE", true);
+                    eq("damaged", named("The disk is full, and the file is damaged now. The original is kept here:") !== null, true);
+                    eq("Enter doesn't try again", focused(named("Restore original")), false);
+                }, longerThanADoubleClick, () => {
+                    named("Restore original").click();
+                    fail("o3", "NOTFOUND", false);
+                    eq("the copy is gone", named("The original is gone. The file may be damaged.") !== null, true);
+                    eq("no path", named("/state/o3/report.pdf") === null, true);
+                }, longerThanADoubleClick, () => {
+                    named("Restore original").click();
+                    reply("original.restore", {
+                        "ok": true
+                    });
+                    eq("toast", ToastService.message, "Original restored");
+                }, () => named("/state/o4/report.pdf") !== null && (named("Restore original")?.enabled ?? false), () => {
+                    named("Restore original").click();
+                    eq("a stray click on the next message", sent("original.restore").length, 4);
+                }, longerThanADoubleClick, () => {
+                    named("Restore original").click();
+                    named("Close").click();
+                    eq("nothing is told while it goes on", [sent("original.restore").length, sent("original.told")], [5, []]);
+                }, () => named("Close") === null, () => {
+                    fail("o4", "TIMEOUT", false);
+                }, () => named("Restore original")?.enabled ?? false, () => {
+                    eq("a closed one is back with the reason", named("The drive of this file doesn't answer. The original is kept here:") !== null, true);
+                }, longerThanADoubleClick, () => {
+                    named("Close").click();
+                    eq("told", sent("original.told").map(params => params.id), ["o4"]);
+                }, () => named("Close") === null],
+            "a restore that outlives the connection isn't called a failure": [() => Backend.handlers.original(interrupted("o6")), () => named("Restore original")?.enabled ?? false, longerThanADoubleClick, () => {
+                    ToastService.dismiss();
+                    named("Restore original").click();
+                    loseConnection();
+                    Backend.connected = true;
+                }, () => named("Close") === null, () => {
+                    eq("nobody knows how it ends", [ToastService.active, sent("original.told")], [false, []]);
+                    Backend.handlers.original(Object.assign(interrupted("o6"), {
+                        "code": "EIO",
+                        "damaged": false
+                    }));
+                }, () => named("Restore original")?.enabled ?? false, () => {
+                    eq("why", named("The original couldn't be restored. It is kept here:") !== null, true);
+                }, longerThanADoubleClick, () => named("Close").click(), () => named("Close") === null],
+            "the folder of a kept original can be opened": [() => Backend.handlers.original(interrupted("o5")), () => named("Restore original")?.enabled ?? false, () => {
+                    ToastService.dismiss();
+                    const show = find(item => item.objectName === "kept-show" && item.visible);
+                    show.click();
+                    reply("original.show", {
+                        "ok": true
+                    });
+                    eq("no message", ToastService.active, false);
+                    show.click();
+                    reply("original.show", {
+                        "ok": false,
+                        "code": "NOAPP"
+                    });
+                    eq("asked", sent("original.show").map(params => params.path), ["/state/o5/report.pdf", "/state/o5/report.pdf"]);
+                    eq("nobody there", [ToastService.active, ToastService.message], [true, "Couldn't open the folder"]);
+                }, longerThanADoubleClick, () => {
+                    eq("still open", named("Close") !== null, true);
+                    named("Close").click();
+                }, () => named("Close") === null]
         })
     readonly property MainWindow window: windowLoader.item as MainWindow
     readonly property var textBox: ({
@@ -1113,6 +1246,26 @@ ShellRoot {
         return state(rev, Object.assign({
             "pages": [["p1", 600, 800, 1]]
         }, extra));
+    }
+
+    function interrupted(id: string): var {
+        return {
+            "id": id,
+            "path": "/docs/report.pdf",
+            "kept": `/state/${id}/report.pdf`
+        };
+    }
+
+    // the backend sends it again before it answers
+    function fail(id: string, code: string, damaged: bool): void {
+        Backend.handlers.original(Object.assign(interrupted(id), {
+            "code": code,
+            "damaged": damaged
+        }));
+        reply("original.restore", {
+            "ok": false,
+            "code": code
+        });
     }
 
     function sent(method: string): var {

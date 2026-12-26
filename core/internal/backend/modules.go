@@ -77,6 +77,7 @@ func (b *Backend) newModules() []module {
 	return []module{
 		ui,
 		left, // ends before the documents do
+		newOriginalModule(store, b.bus),
 		&documentsModule{store: store, lines: texts.text.Lines},
 		texts,
 		&editModule{store: store, text: texts.text},

@@ -1,0 +1,125 @@
+package backend
+
+import (
+	"maps"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestAStartSaysWhereTheOriginalOfAnInterruptedSaveIsUntilThatWasRead(t *testing.T) {
+	b := startBackend(t)
+	backups := filepath.Join(os.Getenv("XDG_STATE_HOME"), "dpdf", "backup")
+	require.NoError(t, os.MkdirAll(filepath.Join(backups, "1"), 0o700))
+	// Whoever opens a pipe to look into it waits forever.
+	path := filepath.Join(t.TempDir(), "report.pdf")
+	require.NoError(t, syscall.Mkfifo(path, 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(backups, "1", "report.pdf"), []byte("the original"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(backups, "1", ".path"), []byte(path), 0o600))
+	kept := filepath.Join(backups, "1", "report.pdf")
+
+	told := func(b *Backend) map[string]any {
+		t.Helper()
+		select {
+		case event := <-events(t, b, "original"):
+			return event
+		case <-time.After(time.Minute):
+			t.Fatal("no message")
+		}
+		return nil
+	}
+	event := told(b)
+	assert.Equal(t, []any{path, kept}, []any{event["path"], event["kept"]})
+	assert.Empty(t, listed(t, b))
+	assert.Equal(t, event, told(b), "an interface that lost its connection gets it again")
+	b = again(t, b)
+	assert.Equal(t, event, told(b), "nobody has read it")
+
+	ok(t, b, "original.told", map[string]any{"id": event["id"]})
+	assert.Equal(t, "NOTFOUND", call(t, b, "original.told", map[string]any{"id": event["id"]})["code"])
+	for range 2 {
+		select {
+		case event := <-events(t, b, "original"):
+			t.Fatalf("another message: %v", event)
+		case <-time.After(300 * time.Millisecond):
+		}
+		b = again(t, b)
+	}
+	data, err := os.ReadFile(kept)
+	require.NoError(t, err)
+	assert.Equal(t, "the original", string(data))
+}
+
+// leaveOriginal is what a save of path leaves when a crash cuts it off.
+func leaveOriginal(t *testing.T, id, path, content string) (kept string) {
+	t.Helper()
+	folder := filepath.Join(os.Getenv("XDG_STATE_HOME"), "dpdf", "backup", id)
+	require.NoError(t, os.MkdirAll(folder, 0o700))
+	kept = filepath.Join(folder, "report.pdf")
+	require.NoError(t, os.WriteFile(kept, []byte(content), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(folder, ".path"), []byte(path), 0o600))
+	return kept
+}
+
+func TestAnOriginalIsPutBackOverTheSocket(t *testing.T) {
+	b := startBackend(t)
+	path := filepath.Join(t.TempDir(), "report.pdf")
+	require.NoError(t, os.Mkdir(path, 0o700))
+	kept := leaveOriginal(t, "1", path, "the original")
+	told := events(t, b, "original")
+	event := next(t, told)
+
+	refused := call(t, b, "original.restore", map[string]any{"id": event["id"]})
+	assert.Equal(t, []any{false, "INVALID"}, []any{refused["ok"], refused["code"]})
+	why := maps.Clone(event)
+	why["code"], why["damaged"] = "INVALID", false
+	assert.Equal(t, why, next(t, told), "a window that closed the message shows it again")
+	assert.Equal(t, why, next(t, events(t, b, "original")), "also one that lost its connection meanwhile")
+	assert.FileExists(t, kept)
+	b = again(t, b)
+	assert.Equal(t, event, next(t, events(t, b, "original")), "and so does the next start")
+
+	require.NoError(t, os.Remove(path))
+	require.NoError(t, os.WriteFile(path, []byte("cut"), 0o600))
+	ok(t, b, "original.restore", map[string]any{"id": event["id"]})
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, "the original", string(data))
+	for _, method := range []string{"original.restore", "original.told"} {
+		assert.Equal(t, "NOTFOUND", call(t, b, method, map[string]any{"id": event["id"]})["code"])
+	}
+	b = again(t, b)
+	select {
+	case event := <-events(t, b, "original"):
+		t.Fatalf("another message: %v", event)
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+func TestTheFolderOfAKeptOriginalOpens(t *testing.T) {
+	b := startBackend(t)
+	bin := t.TempDir()
+	log := filepath.Join(bin, "log")
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "xdg-open"), []byte("#!/bin/sh\necho \"$*\" >>'"+log+"'\n"), 0o700))
+	t.Setenv("PATH", bin)
+	kept := leaveOriginal(t, "1", "/gone/report.pdf", "the original")
+
+	ok(t, b, "original.show", map[string]any{"path": kept})
+	other := filepath.Join(t.TempDir(), "report.pdf")
+	require.NoError(t, os.WriteFile(other, nil, 0o600))
+	for _, path := range []string{other, filepath.Dir(kept), ""} {
+		assert.Equal(t, "NOTFOUND", call(t, b, "original.show", map[string]any{"path": path})["code"], path)
+	}
+	opened, err := os.ReadFile(log)
+	require.NoError(t, err)
+	assert.Equal(t, []string{filepath.Dir(kept)}, strings.Fields(string(opened)))
+
+	t.Setenv("PATH", t.TempDir())
+	assert.Equal(t, "NOAPP", call(t, b, "original.show", map[string]any{"path": kept})["code"])
+}

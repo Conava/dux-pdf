@@ -29,7 +29,7 @@ FloatingWindow {
     readonly property real dropAlpha: 0.9
     readonly property bool dialogOpen: propertiesDialog.opened || saveFlow.opened || signatureDialog.opened || restrictedDialog.opened
     // these need the window, even after the compositor closed it
-    readonly property bool asking: saveFlow.question !== null || signatureDialog.visible
+    readonly property bool asking: (saveFlow.question !== null && saveFlow.question.kind !== "interrupted") || signatureDialog.visible
     property bool quitting: false
     // a wait that began before the latest request to close, or before staying, no longer counts
     property int closeRound: 0

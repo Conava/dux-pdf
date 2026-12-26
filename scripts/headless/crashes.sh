@@ -1,5 +1,5 @@
 # The app killed at bad moments: right after a change, during a save, with two windows and on a full disk.
-# headless-timeout: 240
+# headless-timeout: 300
 # headless-scale: 1.5
 
 export DPDF_SHELL_DIR=$W/tree
@@ -34,6 +34,7 @@ import Quickshell.Io
 import qs.Services
 
 QtObject {
+    property var window: null
     property IpcHandler handler: IpcHandler {
         target: "crashes"
 
@@ -44,13 +45,24 @@ QtObject {
         function toast(): string {
             return ToastService.active ? ToastService.message : "";
         }
+        // where the originals are that the window has a message about
+        function originals(): string {
+            return Documents.originals.map(original => original.kept).join(" ");
+        }
+        // the middle of the dialog's button or field of this name
+        function place(name: string): string {
+            const find = item => item.objectName === name && item.visible ? item : [...item.children].reduce((found, child) => found ?? find(child), null);
+            const item = find(window.contentItem.Window.window.contentItem);
+            const at = item?.mapToItem(null, item.width / 2, item.height / 2);
+            return at ? `${Math.round(at.x)} ${Math.round(at.y)}` : "";
+        }
     }
 }
 Q
 stop "$APP"
-trap 'shot end 2>/dev/null; cleanup; kill "${disk:-}" 2>/dev/null' EXIT
+trap 'shot end 2>/dev/null; cleanup; kill ${disk:-} ${manager:-} 2>/dev/null' EXIT
 sed -i '$d' "$W/tree/shell.qml"
-printf '\n    CrashesProbe {}\n}\n' >>"$W/tree/shell.qml"
+printf '\n    CrashesProbe {\n        window: windowLoader.item\n    }\n}\n' >>"$W/tree/shell.qml"
 
 docs=$W/home/Documents
 mkdir -p "$docs" "$W/config/dpdf" "$W/config/dms" "$W/state/dms"
@@ -155,6 +167,171 @@ back "but at a start where they can" "later.pdf*"
 look "$file" after
 expect "as they were" same before after
 forget
+
+# a file that was being written in place, because it has a second name
+file=$docs/linked.pdf
+backups=$W/state/dpdf/backup
+told() { [ "$(DPDF_LOG_LEVEL=warn dpdf qs ipc --pid "$(app_windows | tail -1)" call crashes originals 2>/dev/null)" = "$1" ]; }
+mkdir -p "$backups/1"
+cp "$W/pdfs/links.pdf" "$backups/1/linked.pdf"
+printf %s "$file" >"$backups/1/.path"
+head -c 1000 "$W/pdfs/links.pdf" >"$file"
+for n in 1 2; do
+    launch_app
+    wait_until "the message about its original at start $n" 20 told "$backups/1/linked.pdf"
+    sleep 0.6
+    shot "original-$n"
+    [ "$n" = 2 ] || crash_app
+done
+fact "ok   the message about a save that was cut off comes again after a crash"
+pointer m 300 700
+pointer c
+sleep 0.5
+expect "a click next to it doesn't close it" told "$backups/1/linked.pdf"
+wtype -k Escape
+wait_until "the message to be gone" 5 told ""
+wait_until "its note to be deleted" 5 eval '[ ! -e "$backups/1/.path" ]'
+crash_app
+launch_app
+sleep 1
+expect "once it was closed it doesn't come back" told ""
+expect "and the original is still there" cmp -s "$W/pdfs/links.pdf" "$backups/1/linked.pdf"
+crash_app
+
+# such a file gets its original back, while its document is open with changes
+leave() { # ID FILE: what a crash leaves that cuts off writing to FILE
+    mkdir -p "$backups/$1"
+    cp "$W/pdfs/links.pdf" "$backups/$1/${2##*/}"
+    printf %s "$2" >"$backups/$1/.path"
+}
+place() { DPDF_LOG_LEVEL=warn dpdf qs ipc --pid "$(app_windows | tail -1)" call crashes place "$1" 2>/dev/null; }
+at() { pointer m $(place "$1"); }
+click() {
+    at "$1"
+    pointer c
+}
+nothing_done() { told "$backups/2/linked.pdf" && [ "$(hash "$file")" = "$cut" ]; }
+long=$docs/$(printf 'Minutes of the meeting %.0s' $(seq 5)).pdf
+printf '#!/bin/sh\nexit 3\n' >"$W/bin/xdg-open"
+chmod +x "$W/bin/xdg-open"
+rm -rf "$backups"
+cp "$W/pdfs/links.pdf" "$file"
+ln "$file" "$docs/twin.pdf"
+launch_app "$file"
+back "a file with two names is open" linked.pdf
+backend apply "$file" edit "$(note 0)"
+sleep 1
+look "$file" before
+crash_app
+leave 2 "$file"
+{ head -c 1000 "$W/pdfs/links.pdf"; echo newer; } >"$file"
+cut=$(hash "$file")
+launch_app
+back "its changes are back" "linked.pdf*"
+wait_until "the message about its original" 20 told "$backups/2/linked.pdf"
+sleep 1
+wtype -k Return
+sleep 0.5
+expect "Enter doesn't restore it" nothing_done
+click kept-show
+wait_until "a message that no file manager is there" 5 toasted "$UI" "Couldn't open the folder"
+shot original-no-manager
+setpriv --pdeathsig TERM python3 -I "$(dirname "$LIB")/filemanager.py" "$W/out/shown.txt" 2>"$W/out/manager.log" &
+manager=$!
+manages() { gdbus call --session -d org.freedesktop.DBus -o /org/freedesktop/DBus -m org.freedesktop.DBus.NameHasOwner org.freedesktop.FileManager1 | grep -q true; }
+wait_until "a file manager" 10 manages
+click kept-show
+wait_until "it to show the original" 5 grep -qxF "file://$backups/2/linked.pdf" "$W/out/shown.txt"
+sleep 1
+shot original-tooltip
+pointer m 5 5
+wtype -k Tab -k Tab
+sleep 0.5
+shot original-focus
+wtype -k Return
+shown_twice() { [ "$(grep -cxF "file://$backups/2/linked.pdf" "$W/out/shown.txt")" = 2 ]; }
+wait_until "it to show the original again, for the keyboard" 5 shown_twice
+expect "the message is still there" nothing_done
+leave 3 "$long"
+crash_app
+launch_app
+back "its changes are back again" "linked.pdf*"
+both_told() { told "$backups/2/linked.pdf $1" || told "$1 $backups/2/linked.pdf"; }
+wait_until "two messages" 20 both_told "$backups/3/${long##*/}"
+sleep 1
+at save-restore
+pointer c
+pointer s 100
+pointer c
+one_left() { told "$backups/2/linked.pdf" || told "$backups/3/${long##*/}"; }
+wait_until "the first message to be gone" 10 one_left
+sleep 1
+expect "a double click restores only one" one_left
+if told "$backups/2/linked.pdf"; then
+    click save-restore
+else
+    crash_app
+    rm -rf "$backups/3"
+    launch_app
+fi
+wait_until "no message" 20 told ""
+expect "the file is whole again" cmp -s "$W/pdfs/links.pdf" "$file"
+expect "it still has two names" [ "$file" -ef "$docs/twin.pdf" ]
+expect "what was in it is kept" eval 'sha256sum "$backups"/*/* | grep -q "^$cut "'
+back "the document still has its changes" "linked.pdf*"
+look "$file" after
+expect "as they were" same before after
+expect "and saving it asks" eval 'backend apply "$file" save 2>&1 | grep -q CHANGED'
+crash_app
+rm -rf "$backups" "$kept"
+
+# a failure stays in the message, here in a narrow window and with a long path
+leave 4 "$long"
+rm -f "$long"
+mkdir -p "$long"
+launch_app
+wait_until "the message with a long path" 20 told "$backups/4/${long##*/}"
+hyprctl dispatch 'hl.dsp.window.float({action="set"})' >/dev/null
+hyprctl dispatch 'hl.dsp.window.resize({x=420,y=600})' >/dev/null
+hyprctl dispatch 'hl.dsp.window.move({x=0,y=0})' >/dev/null
+sleep 1
+shot original-narrow
+click save-restore
+sleep 1
+shot original-refused
+expect "a file whose place is taken isn't restored" told "$backups/4/${long##*/}"
+expect "and its original is still there" cmp -s "$W/pdfs/links.pdf" "$backups/4/${long##*/}"
+rmdir "$long"
+# another window that saves the file
+saver=$XDG_RUNTIME_DIR/dpdf.$(id -u).save-$(printf %s "$long" | sha256sum | cut -d' ' -f1).lock
+flock "$saver" sleep 8 &
+holder=$!
+sleep 0.3
+before=$(place save-restore)
+click save-restore
+sleep 1
+shot original-restoring
+expect "the button keeps its place while it restores" [ "$(place save-restore)" = "$before" ]
+wait "$holder"
+sleep 1
+shot original-busy
+wtype -k Return
+sleep 0.5
+expect "after a failure Enter doesn't try again" eval 'told "$backups/4/${long##*/}" && [ ! -e "$long" ]'
+mv "$backups/4/${long##*/}" "$W/moved.pdf"
+click save-restore
+sleep 1
+shot original-gone
+expect "a message about an original that is gone has no path" [ -z "$(place kept-show)" ]
+mv "$W/moved.pdf" "$backups/4/${long##*/}"
+click save-restore
+wait_until "the message to be gone" 10 told ""
+expect "a file that is gone is made again" cmp -s "$W/pdfs/links.pdf" "$long"
+sleep 0.3
+shot original-restored
+kill "$manager"
+crash_app
+rm -f "$long" "$docs/twin.pdf"
 
 # two windows
 echo '{"openIn": "window"}' >"$W/config/dpdf/config.json"

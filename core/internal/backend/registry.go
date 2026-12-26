@@ -23,7 +23,7 @@ var Methods = spec.Methods{
 	{Name: "ping", Group: "core", Desc: "Liveness check"},
 	{Name: "version", Group: "core", Desc: "Backend and API version"},
 	{Name: "describe", Group: "core", Desc: "List all IPC methods and their params"},
-	{Name: "subscribe", Group: "core", Desc: "Subscribe to event topics", Params: []spec.Param{optList("topics", "ui, doc, annots, search, tiles, recovery, colorScheme; default ui")}},
+	{Name: "subscribe", Group: "core", Desc: "Subscribe to event topics", Params: []spec.Param{optList("topics", "ui, doc, annots, search, tiles, recovery, original, colorScheme; default ui")}},
 	{Name: "unsubscribe", Group: "core", Desc: "Unsubscribe from event topics", Params: []spec.Param{optList("topics", "topics to drop")}},
 
 	{Name: "ui.show", Group: "ui", Desc: "Bring the window to the front"},
@@ -65,6 +65,9 @@ var Methods = spec.Methods{
 	{Name: "recovery.list", Group: "recovery", Desc: "Documents with unsaved changes from a crash"},
 	{Name: "recovery.open", Group: "recovery", Desc: "Open one of them; RECOVERY when that is impossible", Params: []spec.Param{req("id", "from recovery.list"), opt("password", "for the file named by PASSWORD")}},
 	{Name: "recovery.discard", Group: "recovery", Desc: "Give up its changes, also while it is being opened or after that", Params: []spec.Param{req("id", "from recovery.list")}},
+	{Name: "original.told", Group: "recovery", Desc: "The user has read where the original of a file is whose saving a crash cut off; each of these follows on the original topic, at every start until then", Params: []spec.Param{req("id", "from the original topic")}},
+	{Name: "original.restore", Group: "recovery", Desc: "Put this original back into its file and keep what it replaces; after a failure it follows on the original topic again, with code and damaged", Params: []spec.Param{req("id", "from the original topic")}},
+	{Name: "original.show", Group: "recovery", Desc: "Show a kept original in the file manager; NOAPP when none answers", Params: []spec.Param{req("path", "kept, from the original topic or a failed doc.save or doc.unlock")}},
 
 	{Name: "dialog.open", Group: "system", Desc: "File dialog of the desktop", Params: []spec.Param{opt("title", "dialog title"), opt("kind", "pdf, image or pdfOrImage; default pdf"), opt("multiple", "allow several files")}},
 	{Name: "dialog.save", Group: "system", Desc: "File dialog for saving", Params: []spec.Param{opt("title", "dialog title"), opt("name", "suggested file name"), opt("folder", "starting folder")}},

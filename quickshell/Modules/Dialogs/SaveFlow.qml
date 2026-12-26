@@ -13,7 +13,7 @@ Item {
     property CommentCard card: null
 
     property var questions: []
-    readonly property var question: yielding || signing ? null : questions[0] ?? null
+    readonly property var question: yielding || signing ? null : questions[0] ?? Documents.originals[0] ?? null
     property var shown: null
     property var closing: null
     property PdfDocument leaving: null
@@ -22,7 +22,7 @@ Item {
     // what runs once nothing of the document is on its way any more
     property var waiting: []
 
-    readonly property bool opened: questions.length > 0 || closing !== null
+    readonly property bool opened: questions.length > 0 || Documents.originals.length > 0 || closing !== null
     // the pages being inserted have a question of their own, and saving waits for them
     readonly property bool yielding: storing && (Inserts.current(leaving)?.question ?? null) !== null
     // A question about closing brings its document to the front, a plain save waits until it is there.
@@ -283,6 +283,30 @@ Item {
         return I18n.tr("The changes are still here. Another place may work.", "why a document couldn't be saved");
     }
 
+    function interruption(original: var): string {
+        if (original.damaged)
+            return kept.reason(original.code);
+        switch (original.code) {
+        case undefined:
+            return I18n.tr("The file may be damaged. The original is kept here:", "after a crash while saving, a path follows");
+        case "EACCES":
+            return I18n.tr("No permission to write to this file. The original is kept here:", "why the original of a file couldn't be restored, a path follows");
+        case "NOSPACE":
+            return I18n.tr("The disk is full. The original is kept here:", "why the original of a file couldn't be restored, a path follows");
+        case "TIMEOUT":
+            return I18n.tr("The drive of this file doesn't answer. The original is kept here:", "why the original of a file couldn't be restored, a path follows");
+        case "CHANGED":
+            return I18n.tr("Another window or program is changing this file. The original is kept here:", "why the original of a file couldn't be restored, a path follows");
+        case "INVALID":
+            return I18n.tr("Something else has the name of this file now. The original is kept here:", "why the original of a file couldn't be restored, a path follows");
+        case "NOTFOUND":
+            return I18n.tr("The original is gone. The file may be damaged.", "why the original of a file couldn't be restored");
+        case "NOFOLDER":
+            return I18n.tr("The folder of this file is gone. The original is kept here:", "why the original of a file couldn't be restored, a path follows");
+        }
+        return I18n.tr("The original couldn't be restored. It is kept here:", "a path follows");
+    }
+
     function ask(question: var, first: bool): void {
         // "Saved" from the time before would contradict it
         if (question.kind !== "close")
@@ -291,6 +315,13 @@ Item {
     }
 
     function present(): void {
+        // The reason why it couldn't be restored has come. It moves the buttons, and Enter must not try again.
+        if (dialog.visible && question?.kind === "interrupted" && question.id === shown.id) {
+            shown = question;
+            dialog.shownAt = Date.now();
+            dialog.takeFocus();
+            return;
+        }
         if (dialog.visible && shown !== question) {
             dialog.close();
             return;
@@ -342,9 +373,13 @@ Item {
         });
     }
 
+    // The second half of a double click on the question before doesn't count.
+    function justShown(): bool {
+        return Date.now() - dialog.shownAt < Application.styleHints.mouseDoubleClickInterval;
+    }
+
     function giveUp(): void {
-        // the second half of a double click on the question before
-        if (!dialog.answerable || Date.now() - dialog.shownAt < Application.styleHints.mouseDoubleClickInterval)
+        if (!dialog.answerable || justShown())
             return;
         const asked = question;
         if (asked.kind === "close") {
@@ -358,11 +393,27 @@ Item {
         }), asked.done);
     }
 
+    function restore(): void {
+        if (!dialog.answerable)
+            return;
+        // The stray click gave the button the focus, and Enter would press it.
+        if (justShown())
+            dialog.takeFocus();
+        else
+            Documents.restoreOriginal(question.id);
+    }
+
     // Also possible while a save for closing runs: the save goes on, the closing doesn't.
     function cancel(): void {
         const asked = question;
         if (!dialog.opened || shown !== asked)
             return;
+        if (asked.kind === "interrupted") {
+            if (justShown())
+                return;
+            Documents.dropOriginal(asked.id);
+            return;
+        }
         if (asked.kind !== "close")
             drop(asked);
         if (asked.done) {
@@ -417,11 +468,12 @@ Item {
 
         property real shownAt: 0
         readonly property string kind: root.shown?.kind ?? ""
-        readonly property string name: kind === "exists" ? AppPaths.baseName(root.shown.options.path) : root.nameOf(root.shown?.document ?? null)
+        readonly property string name: kind === "exists" ? AppPaths.baseName(root.shown.options.path) : kind === "interrupted" ? AppPaths.baseName(root.shown.path) : root.nameOf(root.shown?.document ?? null)
         // no other place helps against these
-        readonly property bool savable: !["UNENCODABLE", "TOOLARGE"].includes(root.shown?.code)
+        readonly property bool savable: kind !== "interrupted" && !["UNENCODABLE", "TOOLARGE"].includes(root.shown?.code)
         // changes that aren't back yet can only be given up
         readonly property bool pending: kind === "close" && (root.shown?.document?.recovery ?? "") !== ""
+        readonly property bool restoring: kind === "interrupted" && Documents.restoring.includes(root.shown.id)
         readonly property bool settling: root.storing && kind === "close"
         readonly property bool answerable: opened && !settling && root.question !== null && root.shown === root.question
 
@@ -432,6 +484,8 @@ Item {
                 return I18n.tr("Overwrite %1?", "title of a question, %1 is a file name").arg(name);
             case "failed":
                 return I18n.tr("Couldn't save %1", "title of a question, %1 is a file name").arg(name);
+            case "interrupted":
+                return I18n.tr("Saving %1 was interrupted", "title of a message, %1 is a file name").arg(name);
             }
             return I18n.tr("Save changes to %1?", "title of a question, %1 is a file name").arg(name);
         }
@@ -443,19 +497,30 @@ Item {
                 return I18n.tr("A file with this name already exists.", "question before saving");
             case "failed":
                 return root.reason(root.shown);
+            case "interrupted":
+                return root.interruption(root.shown);
             }
             return I18n.tr("Unsaved changes will be lost.", "question before closing a document");
         }
         acceptEnabled: answerable && savable && !pending
+        // a click next to it would dismiss a message for good that nobody has read
+        closeEnabled: kind !== "interrupted"
         onAccepted: root.accept()
         onRejected: root.cancel()
         onClosed: root.present()
+
+        Shortcut {
+            sequence: "Escape"
+            enabled: dialog.opened && !dialog.closeEnabled
+            autoRepeat: false
+            onActivated: root.cancel()
+        }
 
         KeptOriginal {
             id: kept
 
             objectName: "save-kept"
-            text: root.shown?.kept ?? ""
+            text: dialog.kind === "interrupted" && root.shown.code === "NOTFOUND" ? "" : root.shown?.kept ?? ""
         }
 
         actions: [
@@ -466,8 +531,24 @@ Item {
                 onClicked: root.cancel()
             },
             DButton {
+                objectName: "save-restore"
+                visible: dialog.kind === "interrupted"
+                variant: "tonal"
+                enabled: !dialog.restoring
+                busy: dialog.restoring
+                // it always has room for the spinner
+                property real idleWidth: 0
+                width: idleWidth
+                onImplicitWidthChanged: {
+                    if (!busy)
+                        idleWidth = implicitWidth + iconSize + Style.spacingS;
+                }
+                text: I18n.tr("Restore original", "button that puts the kept original back into the file")
+                onClicked: root.restore()
+            },
+            DButton {
                 objectName: "save-give-up"
-                visible: dialog.kind !== "failed"
+                visible: !["failed", "interrupted"].includes(dialog.kind)
                 variant: "tonal"
                 danger: true
                 enabled: !dialog.settling

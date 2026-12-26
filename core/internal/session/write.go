@@ -16,7 +16,6 @@ import (
 
 	"github.com/duxlabs-dev/dux-go/atomicfile"
 	"github.com/duxlabs-dev/dux-go/log"
-	"github.com/duxlabs-dev/dux-go/paths"
 	"golang.org/x/sys/unix"
 
 	"github.com/Conava/dux-pdf/core/internal/appname"
@@ -27,11 +26,14 @@ import (
 // Tests replace these.
 var (
 	identityOf = atomicfile.Stat // tells files and their contents apart
+	statFile   = os.Stat
 	syncFile   = (*os.File).Sync
 	patience   = filelock.Patience // with another window that saves the same file
 	renameNew  = unix.Renameat2
+	linkNew    = os.Link
 	lockFile   = unix.Flock
 	closeFile  = (*os.File).Close
+	fallocate  = unix.Fallocate
 
 	saveInPlace = atomicfile.Save
 )
@@ -72,20 +74,39 @@ func always() error { return nil }
 func (s *Session) write(path string, data []byte, original string, allowed func() error) (identity string, err error) {
 	s.store.running.Add(1)
 	defer s.store.running.Done()
-	write := func() (err error) {
+	err = whileLocked(path, func() (err error) {
 		identity, err = s.writeLocked(path, data, original, allowed)
 		return err
-	}
-	// Two windows must not both pass the last look at the file before either of them writes.
-	err = filelock.Do(lockName(path), patience, write)
-	switch {
-	case errors.Is(err, filelock.ErrBusy):
-		return "", newError(CodeChanged, "another window is saving the file")
-	case errors.Is(err, filelock.ErrUnavailable):
-		log.Warnf("%s is saved without a lock: %v", s.ID, err)
-		err = write()
+	})
+	if err == nil {
+		s.mended(path)
 	}
 	return identity, err
+}
+
+// Two windows must not both pass the last look at a file before either of them writes.
+func whileLocked(path string, write func() error) error {
+	err := filelock.Do(lockName(path), patience, write)
+	switch {
+	case errors.Is(err, filelock.ErrBusy):
+		return newError(CodeChanged, "another window is saving the file")
+	case errors.Is(err, filelock.ErrUnavailable):
+		log.Warnf("%s is written without a lock: %v", path, err)
+		return write()
+	}
+	return err
+}
+
+// mended is for a file that has all of the document again. Only the session that damaged it knows that: another one may
+// have read the damaged file.
+func (s *Session) mended(path string) {
+	s.mu.Lock()
+	folders := s.damaged[path]
+	delete(s.damaged, path)
+	s.mu.Unlock()
+	for _, folder := range folders {
+		dropNote(folder)
+	}
 }
 
 // lockName is the same for every name of a file. One with hard links keeps its inode when it is saved, any other gets a
@@ -130,12 +151,18 @@ func (s *Session) overwrite(path string, data []byte, allowed func() error) (str
 	if err != nil {
 		return "", diskError(err)
 	}
+	note, err := writeNote(backup, path)
+	if err != nil {
+		log.Warnf("%s is saved without a note about its copy: %v", s.ID, err)
+	} else {
+		defer note.Close()
+	}
 	before, err := identityOf(path)
 	if err = diskError(err); err == nil {
 		err = allowed()
 	}
 	if err != nil {
-		_ = os.Remove(backup)
+		discard(backup)
 		return "", err
 	}
 	identity, err := saveInPlace(path, data, atomicfile.Options{})
@@ -144,17 +171,28 @@ func (s *Session) overwrite(path string, data []byte, allowed func() error) (str
 			var damaged *Error
 			errors.As(diskError(fmt.Errorf("%w (the original is kept in %s)", err, backup)), &damaged)
 			damaged.Kept = backup
+			// The note stays until the file is mended: the app may end before the user has read this.
+			s.mu.Lock()
+			if s.damaged == nil {
+				s.damaged = map[string][]string{}
+			}
+			s.damaged[path] = append(s.damaged[path], filepath.Dir(backup))
+			s.mu.Unlock()
 			return "", damaged
 		}
 		s.putBack(path, backup, before)
 	}
-	_ = os.Remove(backup)
+	discard(backup)
+	s.store.running.Go(func() { removeLeftovers(directory(path)) })
 	return identity, diskError(err)
 }
 
 // Even an attempt that a full disk stops at once changes the file's time, and the next save must not take that for a
 // change by another program. A real one shows in the content.
 func (s *Session) putBack(path, backup, before string) {
+	if s.Snapshot().Identity != before {
+		return
+	}
 	// Some drives report the old time until the file is read.
 	for range 2 {
 		now, err := identityOf(path)
@@ -174,30 +212,48 @@ func (s *Session) putBack(path, backup, before string) {
 }
 
 func copyAside(path string) (string, error) {
-	dir := filepath.Join(paths.XDGStateHome(), appname.Name, "backup")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
-	backup, err := os.CreateTemp(dir, ".inplace-*.orig")
+	file, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
-	if err := copyInto(backup, path); err != nil {
-		_ = os.Remove(backup.Name())
+	defer file.Close()
+	return keepCopy(path, file)
+}
+
+func keepCopy(path string, content io.Reader) (string, error) {
+	if err := os.MkdirAll(backupFolder(), 0o700); err != nil {
 		return "", err
 	}
-	return backup.Name(), nil
+	dir, err := os.MkdirTemp(backupFolder(), "")
+	if err != nil {
+		return "", err
+	}
+	backup := filepath.Join(dir, copyName(path))
+	file, err := os.OpenFile(backup, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err == nil {
+		err = copyInto(file, content)
+	}
+	if err != nil {
+		discard(backup)
+		return "", err
+	}
+	return backup, nil
 }
 
 func restore(path, backup string) error {
 	if unharmed(path, backup) {
 		return nil
 	}
+	content, err := os.Open(backup)
+	if err != nil {
+		return err
+	}
+	defer content.Close()
 	file, err := os.OpenFile(path, os.O_WRONLY, 0)
 	if err != nil {
 		return err
 	}
-	return copyInto(file, backup)
+	return copyInto(file, content)
 }
 
 func unharmed(path, backup string) bool {
@@ -215,22 +271,14 @@ func unharmed(path, backup string) bool {
 }
 
 // copyInto closes the file.
-func copyInto(file *os.File, from string) error {
-	err := func() error {
-		original, err := os.Open(from)
-		if err != nil {
-			return err
-		}
-		defer original.Close()
-		size, err := io.Copy(file, original)
-		if err != nil {
-			return err
-		}
-		if err := file.Truncate(size); err != nil {
-			return err
-		}
-		return syncFile(file)
-	}()
+func copyInto(file *os.File, content io.Reader) error {
+	size, err := io.Copy(file, content)
+	if err == nil {
+		err = file.Truncate(size)
+	}
+	if err == nil {
+		err = syncFile(file)
+	}
 	return errors.Join(err, closeFile(file))
 }
 
@@ -306,7 +354,8 @@ func (s *Session) replace(path string, data []byte, mode os.FileMode, original o
 	return identity, nil
 }
 
-// A new file doesn't replace what appeared there meanwhile, where the file system can tell.
+// A new file doesn't replace what appeared there meanwhile. Only where the file system has neither this rename nor hard
+// links, it can at the last moment.
 func move(from, to string, isNew bool) error {
 	if !isNew {
 		return diskError(os.Rename(from, to))
@@ -316,7 +365,17 @@ func move(from, to string, isNew bool) error {
 	case errors.Is(err, unix.EEXIST):
 		return errChanged
 	case errors.Is(err, unix.EINVAL), errors.Is(err, unix.ENOSYS), errors.Is(err, unix.ENOTSUP):
-		err = os.Rename(from, to)
+		switch err = linkNew(from, to); {
+		case errors.Is(err, fs.ErrExist):
+			return errChanged
+		case err == nil:
+			_ = os.Remove(from)
+		default:
+			if _, err := os.Lstat(to); err == nil {
+				return errChanged
+			}
+			err = os.Rename(from, to)
+		}
 	}
 	return diskError(err)
 }
@@ -395,7 +454,8 @@ func syncDirectory(path string) error {
 
 var temporary = regexp.MustCompile(`^\.` + appname.Name + `-[0-9a-f]{16}\.tmp$`)
 
-// A file that is young or locked may belong to a save that still runs.
+// A file that is young or locked may belong to a save that still runs. A second name means that the file is saved and only
+// this name is left over. It would have all later saves write in place.
 func removeLeftovers(dir string) {
 	entries, _ := os.ReadDir(dir)
 	for _, entry := range entries {
@@ -403,10 +463,14 @@ func removeLeftovers(dir string) {
 			continue
 		}
 		info, err := entry.Info()
-		if err != nil || time.Since(info.ModTime()) < 24*time.Hour {
+		if err != nil {
 			continue
 		}
-		if owner, ok := info.Sys().(*syscall.Stat_t); ok && int(owner.Uid) == os.Geteuid() {
+		file, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || int(file.Uid) != os.Geteuid() {
+			continue
+		}
+		if file.Nlink > 1 || time.Since(info.ModTime()) >= 24*time.Hour {
 			removeUnused(filepath.Join(dir, entry.Name()))
 		}
 	}
