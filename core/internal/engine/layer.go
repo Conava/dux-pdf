@@ -26,28 +26,17 @@ type layer struct {
 }
 
 // The layer goes in as the last annotation, because PDFium draws annotations over whatever is added to the page itself.
-func (l *layers) put(d *pdfiumDoc, page requests.Page, data []byte) (remove func(), err error) {
-	if len(data) == 0 {
-		return func() {}, nil
-	}
+func (l *layers) put(d *pdfiumDoc, w *worn, data []byte) error {
 	object, err := l.object(d, data)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	made, err := d.in.FPDFPage_CreateAnnot(&requests.FPDFPage_CreateAnnot{Page: page, Subtype: enums.FPDF_ANNOT_SUBTYPE_STAMP})
+	made, err := d.in.FPDFPage_CreateAnnot(&requests.FPDFPage_CreateAnnot{Page: w.page, Subtype: enums.FPDF_ANNOT_SUBTYPE_STAMP})
 	if err != nil {
-		return nil, d.check(err)
+		return d.check(err)
 	}
-	remove = func() {
-		if err := d.removeLast(page, made.Annotation); err != nil {
-			d.failed = true
-		}
-	}
-	if err := d.fill(page, made.Annotation, object); err != nil {
-		remove()
-		return nil, d.check(err)
-	}
-	return remove, nil
+	w.stamp = made.Annotation
+	return d.check(d.fill(w.page, made.Annotation, object))
 }
 
 func (d *pdfiumDoc) removeLast(page requests.Page, annot references.FPDF_ANNOTATION) error {

@@ -4,27 +4,21 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io"
+	"slices"
 
 	"github.com/klippa-app/go-pdfium/enums"
 	"github.com/klippa-app/go-pdfium/references"
 	"github.com/klippa-app/go-pdfium/requests"
 )
 
-// undress has to run before the page is used for anything else. ready belongs to the document.
-func (d *pdfiumDoc) dress(ready *layers, page requests.Page, r RenderRequest) (undress func(), err error) {
-	shown, err := d.hide(page, r.Hide)
-	if err != nil {
-		return nil, err
-	}
-	removeLayer, err := ready.put(d, page, r.Layer)
-	if err != nil {
-		shown()
-		return nil, err
-	}
-	return func() {
-		removeLayer()
-		shown()
-	}, nil
+// worn is what a page has on while it is drawn. It stays on for the next tile.
+type worn struct {
+	index  int
+	page   requests.Page
+	hide   []int
+	layer  *byte // as in layers
+	hidden []hiddenAnnot
+	stamp  references.FPDF_ANNOTATION // holds the layer
 }
 
 type hiddenAnnot struct {
@@ -32,22 +26,60 @@ type hiddenAnnot struct {
 	flags enums.FPDF_ANNOT_FLAG
 }
 
-func (d *pdfiumDoc) hide(page requests.Page, indexes []int) (show func(), err error) {
-	var hidden []hiddenAnnot
-	show = func() {
-		for _, annot := range hidden {
-			if _, err := d.in.FPDFAnnot_SetFlags(&requests.FPDFAnnot_SetFlags{Annotation: annot.ref, Flags: annot.flags}); err != nil {
-				d.failed = true
-			}
-			_, _ = d.in.FPDFPage_CloseAnnot(&requests.FPDFPage_CloseAnnot{Annotation: annot.ref})
-		}
+// dressed is the page as r wants it drawn. Only one page of a document is dressed at a time, because pages can share
+// their annotations.
+func (d *pdfiumDoc) dressed(r RenderRequest) (requests.Page, error) {
+	var layer *byte
+	if len(r.Layer) > 0 {
+		layer = &r.Layer[0]
 	}
-	for _, index := range indexes {
-		opened, err := d.in.FPDFPage_GetAnnot(&requests.FPDFPage_GetAnnot{Page: page, Index: index})
+	if d.worn != nil && d.worn.index == r.Page && d.worn.layer == layer && slices.Equal(d.worn.hide, r.Hide) {
+		return d.worn.page, nil
+	}
+	page, err := d.page(r.Page)
+	if err != nil || layer == nil && len(r.Hide) == 0 {
+		return page, err
+	}
+	d.worn = &worn{index: r.Page, page: page, hide: slices.Clone(r.Hide), layer: layer}
+	err = d.hide(d.worn)
+	if err == nil && layer != nil {
+		err = d.layers.put(d, d.worn, r.Layer)
+	}
+	if err != nil {
+		d.undress()
+	}
+	return page, err
+}
+
+// undress has to run before the page is used for anything else, and before it is closed.
+func (d *pdfiumDoc) undress() {
+	w := d.worn
+	if w == nil {
+		return
+	}
+	d.worn = nil
+	var failed error
+	if w.stamp != "" {
+		failed = d.removeLast(w.page, w.stamp)
+	}
+	// Backwards, because a page can list an annotation twice, and only the first time its flags were its own.
+	for _, annot := range slices.Backward(w.hidden) {
+		if _, err := d.in.FPDFAnnot_SetFlags(&requests.FPDFAnnot_SetFlags{Annotation: annot.ref, Flags: annot.flags}); err != nil {
+			failed = err
+		}
+		_, _ = d.in.FPDFPage_CloseAnnot(&requests.FPDFPage_CloseAnnot{Annotation: annot.ref})
+	}
+	if failed != nil {
+		d.failed, d.crashed = true, true
+	}
+}
+
+func (d *pdfiumDoc) hide(w *worn) error {
+	for _, index := range w.hide {
+		opened, err := d.in.FPDFPage_GetAnnot(&requests.FPDFPage_GetAnnot{Page: w.page, Index: index})
 		if err != nil {
 			if trapped(err) {
-				show()
-				return nil, d.check(err)
+				return d.check(err)
 			}
 			// PDFium doesn't draw what it can't open.
 			continue
@@ -60,12 +92,11 @@ func (d *pdfiumDoc) hide(page requests.Page, indexes []int) (show func(), err er
 		}
 		if err != nil {
 			_, _ = d.in.FPDFPage_CloseAnnot(&requests.FPDFPage_CloseAnnot{Annotation: opened.Annotation})
-			show()
-			return nil, d.check(err)
+			return d.check(err)
 		}
-		hidden = append(hidden, hiddenAnnot{opened.Annotation, flags.Flags})
+		w.hidden = append(w.hidden, hiddenAnnot{opened.Annotation, flags.Flags})
 	}
-	return show, nil
+	return nil
 }
 
 func (s *Source) SHA256() (string, error) {

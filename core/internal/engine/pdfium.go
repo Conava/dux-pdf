@@ -267,6 +267,7 @@ type pdfiumDoc struct {
 	ref    references.FPDF_DOCUMENT
 	loaded []loadedPage // most recently used last
 	layers layers
+	worn   *worn // nil when no page is dressed
 	drawn  map[int]bool
 }
 
@@ -276,8 +277,8 @@ type loadedPage struct {
 }
 
 func (d *pdfiumDoc) close() {
-	d.layers.close(d)
 	d.unload(0)
+	d.layers.close(d)
 	_, err := d.in.FPDF_CloseDocument(&requests.FPDF_CloseDocument{Document: d.ref})
 	d.closed(err)
 	d.dropFile(d.file)
@@ -285,6 +286,9 @@ func (d *pdfiumDoc) close() {
 }
 
 func (d *pdfiumDoc) unload(keep int) {
+	if len(d.loaded) > keep {
+		d.undress()
+	}
 	for len(d.loaded) > keep {
 		_, err := d.in.FPDF_ClosePage(&requests.FPDF_ClosePage{Page: d.loaded[0].ref})
 		d.closed(err)
@@ -315,8 +319,12 @@ func (i *pdfiumInstance) closed(err error) {
 	}
 }
 
-// The last few pages stay loaded, because parsing one takes as long as drawing a tile.
+// The last few pages stay loaded, because parsing one takes as long as drawing a tile. None is dressed afterwards.
 func (d *pdfiumDoc) page(index int) (requests.Page, error) {
+	d.undress()
+	if d.crashed {
+		return requests.Page{}, errCrashed
+	}
 	if i := slices.IndexFunc(d.loaded, func(p loadedPage) bool { return p.index == index }); i >= 0 {
 		page := d.loaded[i]
 		d.loaded = append(slices.Delete(d.loaded, i, i+1), page)
@@ -391,15 +399,10 @@ func (d *pdfiumDoc) Box(index int) (PageBox, error) {
 // PDFium asks in between whether to stop. Without these visits a slow page would freeze the whole app: Go stops every
 // goroutine for a garbage collection, and it can't stop one inside WebAssembly.
 func (d *pdfiumDoc) draw(r RenderRequest, stop func() bool) ([]byte, int, error) {
-	page, err := d.page(r.Page)
+	page, err := d.dressed(r)
 	if err != nil {
 		return nil, 0, err
 	}
-	undress, err := d.dress(&d.layers, page, r)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer undress()
 	d.drawn[r.Page] = true
 	// PDFium rounds glyph positions left of the bitmap differently, so letters cut by the left edge would
 	// not meet the neighboring tile. They are drawn whole and cropped. Larger glyphs are paths, which fit.

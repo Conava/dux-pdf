@@ -51,11 +51,107 @@ func TestALayerAndHiddenAnnotationsLeaveNothingBehind(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, annots, again)
 
+		// Each comes right after a tile that hides annotations and has a layer.
+		for name, use := range map[string]func(Doc) (any, error){
+			"annotations": func(d Doc) (any, error) { return d.Annots(0) },
+			"links":       func(d Doc) (any, error) { return d.Links(0) },
+			"text":        func(d Doc) (any, error) { return d.Text(0) },
+			"box":         func(d Doc) (any, error) { return d.Box(0) },
+		} {
+			var want any
+			require.NoError(t, e.With(t.Context(), openFixture(t, pdftest.Annotations()), Interactive, func(fresh Doc) error {
+				want, err = use(fresh)
+				return err
+			}))
+			assert.Zero(t, largestDifference(dressed, draw([]int{0, 3}, first)), name)
+			got, err := use(d)
+			require.NoError(t, err)
+			assert.Equal(t, want, got, name)
+		}
+		for name, other := range map[string]RenderRequest{
+			"without the layer": {Hide: []int{0, 3}}, "with another layer": {Hide: []int{0, 3}, Layer: highlight(100)},
+			"without hiding": {Layer: first}, "hiding less": {Hide: []int{0}, Layer: first},
+		} {
+			assert.Zero(t, largestDifference(dressed, draw([]int{0, 3}, first)), name)
+			assert.NotZero(t, largestDifference(dressed, draw(other.Hide, other.Layer)), name)
+		}
+		assert.Zero(t, largestDifference(dressed, draw([]int{0, 3}, first)))
+		assert.Zero(t, largestDifference(dressed, draw([]int{0, 3}, first)), "a second tile")
+
 		bad := RenderRequest{Layer: []byte("%PDF-1.7 broken"), W: 10, H: 10, Width: 10, Height: 10}
 		assert.Error(t, d.Render(bad, make([]byte, 400)))
 		assert.Zero(t, largestDifference(plain, draw(nil, nil)))
 		return nil
 	}))
+}
+
+// Both pages have the same list of annotations, and that names one of them twice.
+func TestALayerStaysOnItsPageWhenPagesShareTheirAnnotations(t *testing.T) {
+	const page = "<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 400]/Annots 5 0 R/Resources<<>>"
+	file := pdfFile(
+		"<</Type/Catalog/Pages 2 0 R>>",
+		"<</Type/Pages/Count 2/Kids[3 0 R 4 0 R]>>",
+		page+">>", page+"/Contents 8 0 R>>",
+		"[6 0 R 6 0 R]",
+		"<</Type/Annot/Subtype/Stamp/F 4/Rect[100 100 200 200]/AP<</N 7 0 R>>>>",
+		pdfStream("/Type/XObject/Subtype/Form/BBox[0 0 100 100]/Resources<<>>", "0.5 0.8 1 rg 0 0 100 100 re f"),
+		pdfStream("", "0 1 0 rg 300 300 50 50 re f"),
+	)
+	layer, err := appearance.Layer([4]float64{0, 0, 400, 400}, []doc.Annot{
+		{Kind: doc.Ink, Color: "#ff0000", Width: 10, Strokes: [][]float64{{210, 180, 290, 180}}},
+	})
+	require.NoError(t, err)
+	require.NoError(t, startEngine(t).With(t.Context(), openFixture(t, file), Interactive, func(d Doc) error {
+		draw := func(r RenderRequest) []byte {
+			r.W, r.H, r.Width, r.Height = 400, 400, 400, 400
+			pixels := make([]byte, 400*400*4)
+			require.NoError(t, d.Render(r, pixels))
+			return pixels
+		}
+		first, second := draw(RenderRequest{}), draw(RenderRequest{Page: 1})
+		assert.False(t, blank(first))
+		dressed := draw(RenderRequest{Hide: []int{0, 1}, Layer: layer})
+		assert.NotZero(t, largestDifference(first, dressed))
+		assert.NotZero(t, largestDifference(dressed, draw(RenderRequest{Page: 1, Hide: []int{0, 1}, Layer: layer})))
+		assert.Zero(t, largestDifference(dressed, draw(RenderRequest{Hide: []int{0, 1}, Layer: layer})))
+		assert.Zero(t, largestDifference(second, draw(RenderRequest{Page: 1})), "the other page")
+		assert.Zero(t, largestDifference(first, draw(RenderRequest{})), "the page itself")
+		return nil
+	}))
+}
+
+func TestClosingAPageWithALayerLeavesNothingBehind(t *testing.T) {
+	rt, err := startPDFium(compiled, sharedMemory)
+	require.NoError(t, err)
+	defer rt.close()
+	inst, err := rt.start()
+	require.NoError(t, err)
+	layer, err := appearance.Layer([4]float64{0, 0, 400, 400}, []doc.Annot{
+		{Kind: doc.Ink, Color: "#ff0000", Width: 10, Strokes: [][]float64{{110, 180, 190, 180}}},
+	})
+	require.NoError(t, err)
+	open := func() document {
+		d, err := inst.open(openFixture(t, opaque("")))
+		require.NoError(t, err)
+		return d
+	}
+	draw := func(d document, r RenderRequest) []byte {
+		r.W, r.H, r.Width, r.Height = 400, 400, 400, 400
+		pixels, _, err := d.draw(r, never)
+		require.NoError(t, err)
+		return bytes.Clone(pixels)
+	}
+	first, second := open(), open()
+	plain := draw(first, RenderRequest{})
+	dressed := draw(first, RenderRequest{Hide: []int{0}, Layer: layer})
+	assert.NotZero(t, largestDifference(plain, dressed))
+	first.(*pdfiumDoc).unload(0) // as when memory runs short
+	assert.Zero(t, largestDifference(plain, draw(first, RenderRequest{})), "loaded again")
+
+	assert.Zero(t, largestDifference(dressed, draw(first, RenderRequest{Hide: []int{0}, Layer: layer})))
+	first.close()
+	assert.False(t, inst.broken())
+	assert.Zero(t, largestDifference(plain, draw(second, RenderRequest{})), "the worker still draws as before")
 }
 
 func opaque(attributes string) []byte {
