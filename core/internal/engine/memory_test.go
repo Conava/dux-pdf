@@ -2,8 +2,10 @@ package engine
 
 import (
 	"bytes"
+	"compress/zlib"
 	"context"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 	"testing"
@@ -207,6 +209,16 @@ func TestAnInstanceThatCannotStartIsAnError(t *testing.T) {
 	inst.close()
 }
 
+func deflated(part string, times int) string {
+	var out bytes.Buffer
+	packed := zlib.NewWriter(&out)
+	for range times {
+		_, _ = io.WriteString(packed, part)
+	}
+	_ = packed.Close()
+	return out.String()
+}
+
 func TestALongCallStopsAndFreezesNothing(t *testing.T) {
 	var lines strings.Builder
 	for i := range 40_000 {
@@ -225,6 +237,7 @@ func TestALongCallStopsAndFreezesNothing(t *testing.T) {
 		do   func(document) error
 	}{
 		"one object that takes long": {onePage(page, "", "[1 1] 0 d 0 0 m"+lines.String()+" S"), draw},
+		"digits that unfold":         {onePage(page, "/Filter[/FlateDecode/ASCIIHexDecode]", deflated(strings.Repeat("20", 1<<15), 5000)), draw},
 		"loading a page": {onePage(page, "", strings.Repeat("0 0 1 1 re f\n", 2_000_000)), func(d document) error {
 			_, err := d.Text(0)
 			return err

@@ -25,7 +25,8 @@ Popup {
     width: parent?.width ?? 0
     height: parent?.height ?? 0
     padding: 0
-    modal: true
+    // the window's shortcuts work again while the dialog fades out
+    modal: shown
     dim: false
     focus: true
     closePolicy: Popup.NoAutoClose

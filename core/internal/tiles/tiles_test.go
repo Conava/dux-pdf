@@ -594,6 +594,24 @@ func TestWhatIsDrawnForAWant(t *testing.T) {
 	})
 }
 
+func TestAPictureThatNeverFindsMemoryIsAskedForLessAndLess(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		e := &stubEngine{trim: func(bool) {}}
+		e.full.Store(1000)
+		s, _ := newStubStore(t, e)
+		want := picturesOf(0)[:1]
+		const lists = 30
+		for seq := range lists {
+			s.Want("d1", Pages, seq+1, seq, want, anyPage)
+			time.Sleep(time.Minute / lists)
+		}
+		assert.EqualValues(t, 10, 1000-e.full.Load(), "after 0, 1, 3, 7, 15, 23, 31, 39, 47 and 55 seconds")
+		s.Want("d1", Pages, lists+1, lists, nil, anyPage)
+		time.Sleep(time.Minute)
+		assert.EqualValues(t, 10, 1000-e.full.Load(), "nobody wants it any more")
+	})
+}
+
 func TestAPictureThatFoundNoMemoryIsDrawnLater(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		e := &stubEngine{trim: func(bool) {}}

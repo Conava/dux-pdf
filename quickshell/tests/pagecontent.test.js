@@ -90,7 +90,7 @@ test("the match closest to a place", () => {
     const box = (page, y) => ({ page, quads: [[0, y, 10, y, 0, y + 10, 10, y + 10]] });
     const found = [box("b", 10), box("b", 300), box("c", 5), box("a", 50)];
     const index = { a: 0, b: 1, c: 2 };
-    assert.equal(C.nearest(found, index, { index: 1, y: 290 }), 1);
-    assert.equal(C.nearest(found, index, { index: 2, y: 290 }), 2, "the page counts first");
-    assert.equal(C.nearest([], index, { index: 0, y: 0 }), -1);
+    assert.equal(C.nearest(found, index, { index: 1, x: 0, y: 290 }), 1);
+    assert.equal(C.nearest(found, index, { index: 2, x: 0, y: 290 }), 2, "the page counts first");
+    assert.equal(C.nearest([], index, { index: 0, x: 0, y: 0 }), -1);
 });

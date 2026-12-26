@@ -25,6 +25,7 @@ import (
 	"unsafe"
 
 	"github.com/duxlabs-dev/dux-go/atomicfile"
+	"github.com/duxlabs-dev/dux-go/log"
 	"github.com/pdfcpu/pdfcpu/pkg/api"
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/model"
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/types"
@@ -406,6 +407,10 @@ func TestHiddenLayersOfInsertedPagesStayHidden(t *testing.T) {
 		"no layers before":        {pdftest.Text(1), layered("")},
 		"layers before":           {layered(""), layered("OFF")},
 		"hidden unless mentioned": {layered("OFF"), layered("")},
+		"named like other entries": {pdftest.Text(1), []byte(strings.NewReplacer(
+			"/A 6 0 R/B 7 0 R", "/S 6 0 R/A 7 0 R", "/OC /A BDC", "/OC /S BDC", "/OC /B BDC", "/OC /A BDC",
+			"/X 5 0 R", "/P 5 0 R", "/X Do", "/P Do",
+		).Replace(string(layered(""))))},
 	} {
 		t.Run(name, func(t *testing.T) {
 			st := saveStore(t)
@@ -425,6 +430,57 @@ func TestHiddenLayersOfInsertedPagesStayHidden(t *testing.T) {
 			assert.Equal(t, pictureOf(t, st, into, 0, 0), pictureOf(t, st, result, 0, 0))
 			assert.Equal(t, pictureOf(t, st, from, 0, 0), pictureOf(t, st, result, 1, 0))
 			assert.Regexp(t, `/Event ?/Print`, string(contents(t, path)))
+		})
+	}
+}
+
+func TestADamagedLayerListKeepsNoDocumentFromBeingSaved(t *testing.T) {
+	const off = "/OFF[7 0 R 8 0 R 9 0 R]"
+	const uses = "/AS[<</Event/Print/Category[/Print]/OCGs[7 0 R]>>]"
+	st := saveStore(t)
+	insert := func(t *testing.T, into, from []byte) string {
+		s := openEditing(t, st, into, "")
+		other := filepath.Join(t.TempDir(), "layers.pdf")
+		require.NoError(t, os.WriteFile(other, from, 0o600))
+		edit(t, s, `{"type":"pages.insert","after":"P0","from":{"kind":"file","path":"`+other+`"}}`)
+		return save(t, s, SaveOptions{}).Path
+	}
+	for name, test := range map[string]struct {
+		old, damaged string
+		hidden       bool // what is sound still counts
+	}{
+		"hidden ones":             {off, "/OFF 7", false},
+		"shown ones":              {off, off + "/ON(x)", true},
+		"an entry":                {off, "/OFF[7 (x) 7 0 R 8 0 R 9 0 R 99 0 R]", true},
+		"uses":                    {uses, "/AS/None", true},
+		"a use":                   {uses, "/AS[7 null]", true},
+		"the layers of a use":     {uses, "/AS[<</Event/Print/Category[/Print]/OCGs 7>>]", true},
+		"the categories of a use": {uses, "/AS[<</Event/Print/Category 7/OCGs[7 0 R]>>]", true},
+		"the order":               {"/Order[6 0 R 7 0 R]", "/Order 7", true},
+		"the settings":            {"/D<<", "/D 7/Old<<", false},
+		"everything":              {"/OCProperties<<", "/OCProperties 7/Old<<", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logFile := filepath.Join(t.TempDir(), "log")
+			require.NoError(t, log.SetLogFile(logFile))
+			defer func() { _ = log.SetLogFile("") }()
+			sound := layered("")
+			objects := make([]string, 10)
+			for i := range objects {
+				objects[i] = object(sound, i+1)
+			}
+			require.Contains(t, objects[0], test.old)
+			objects[0] = strings.Replace(objects[0], test.old, test.damaged, 1)
+			damaged := written(objects...)
+			path := insert(t, pdftest.Text(1), damaged)
+			assert.NotZero(t, inked(t, path, 1, 0, 100, 40, 100))
+			assert.Equal(t, test.hidden, inked(t, path, 1, 40, 100, 160, 100) == 0)
+
+			path = insert(t, damaged, sound)
+			assert.NotZero(t, inked(t, path, 1, 0, 100, 40, 100))
+			assert.Zero(t, inked(t, path, 1, 40, 100, 160, 100))
+			warned := strings.Count(string(contents(t, logFile)), "damaged layer settings")
+			assert.Contains(t, []int{1, 2}, warned, "at most once for each of the two saves")
 		})
 	}
 }

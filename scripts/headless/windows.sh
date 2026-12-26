@@ -462,5 +462,11 @@ soon "a restart works too" count 1
 note_apps
 dpdf kill >>"$W/out/launch.log" 2>&1
 soon "and nothing is left" nothing
+launch "$text"
+soon "a last window opens" count 1
+note_apps
+left=$(pids)
+kill -9 "$(backend_of "$left")"
+soon "and ends by itself when its backend was killed" gone "$left"
 APP=
 finish

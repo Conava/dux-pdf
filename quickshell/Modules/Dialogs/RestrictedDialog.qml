@@ -9,12 +9,15 @@ OverlayDialog {
 
     property PdfDocument document: null
     property bool working: false
+    // the answer of a failure that left the file damaged
+    property var damage: null
 
     function openFor(document: PdfDocument): void {
         if (visible)
             return;
         root.document = document;
         working = false;
+        damage = null;
         open();
     }
 
@@ -68,6 +71,10 @@ OverlayDialog {
             }
             if (answer.code === "CANCELED")
                 return;
+            if (answer.kept) {
+                damage = answer;
+                return;
+            }
             if (answer.code === "TOOLARGE") {
                 // neither way can work
                 close();
@@ -84,11 +91,11 @@ OverlayDialog {
         return I18n.tr("%1 (copy)", "file name of a copy").arg(name.replace(/\.pdf$/i, "")) + ".pdf";
     }
 
-    title: I18n.tr("This document is restricted", "title of a question")
-    supportingText: I18n.tr("It doesn't allow changes. A copy without restrictions can be edited right away.", "question about a restricted document")
+    title: damage ? I18n.tr("Couldn't remove the restrictions", "toast") : I18n.tr("This document is restricted", "title of a question")
+    supportingText: damage ? kept.reason(damage.code) : I18n.tr("It doesn't allow changes. A copy without restrictions can be edited right away.", "question about a restricted document")
     covered: document !== null && document.signatureWaiters !== null
     closeEnabled: !working
-    acceptEnabled: !working
+    acceptEnabled: !working && !damage
     onAccepted: createCopy({})
     onRejected: close()
     onDocumentChanged: {
@@ -104,15 +111,23 @@ OverlayDialog {
         active: root.working && !root.covered && picker.document === null
     }
 
+    KeptOriginal {
+        id: kept
+
+        objectName: "restricted-kept"
+        text: root.damage?.kept ?? ""
+    }
+
     actions: [
         DButton {
             variant: "text"
             enabled: !root.working
-            text: I18n.tr("Cancel", "button")
+            text: root.damage ? I18n.tr("Close", "button") : I18n.tr("Cancel", "button")
             onClicked: root.rejected()
         },
         DButton {
             objectName: "restricted-remove"
+            visible: !root.damage
             variant: "text"
             enabled: !root.working
             text: I18n.tr("Remove restrictions", "button")
@@ -120,6 +135,7 @@ OverlayDialog {
         },
         DButton {
             objectName: "restricted-copy"
+            visible: !root.damage
             enabled: !root.working
             text: I18n.tr("Create copy", "button")
             onClicked: root.createCopy({})

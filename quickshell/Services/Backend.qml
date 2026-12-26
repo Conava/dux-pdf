@@ -79,6 +79,13 @@ Singleton {
         onTriggered: Qt.quit()
     }
 
+    // The socket is that of one process. Dialing again takes under a second while that is alive.
+    Timer {
+        running: root.socketPath !== "" && !root.connected
+        interval: 5000
+        onTriggered: Qt.quit()
+    }
+
     function handleLine(line) {
         if (!line)
             return;

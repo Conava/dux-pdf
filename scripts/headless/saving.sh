@@ -272,7 +272,11 @@ asks Properties
 look properties-browse
 expect "properties can only be read in browse mode" [ -z "$(probe place properties-apply)" ]
 press Escape
+press F CTRL
+expect_soon "a shortcut works while the dialog fades out" is searchOpen true
 quiet
+press Escape
+wait_until "the end of the search" 5 is searchOpen false
 slots >"$W/out/slots-browse.txt"
 edit_mode
 sleep 0.5

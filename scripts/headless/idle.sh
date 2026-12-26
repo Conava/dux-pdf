@@ -131,10 +131,7 @@ window=$UI
 kill -9 "$APP"
 sleep 3
 kill -0 "$APP" 2>/dev/null && fail "kill: the app is still there"
-if kill -0 "$window" 2>/dev/null; then
-    fact "note kill: the window process outlives the app"
-    stop "$window"
-fi
+wait_until "the window to end without the app" 8 eval '! kill -0 "$window"'
 [ -d "$old" ] && fact "ok   kill: the tile folder is left behind" || fail "kill: the folder went away, nothing to clean"
 start_app
 sleep 2

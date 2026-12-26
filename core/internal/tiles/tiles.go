@@ -32,7 +32,8 @@ const (
 	runners       = 3
 	collectFor    = 4 * time.Millisecond
 	hiddenAfter   = time.Second
-	askAgain      = time.Second // after the engine had no memory for a picture
+	askAgain      = time.Second // after the engine had no memory for a picture, and twice as long after each further time
+	maxAskAgain   = 8 * time.Second
 	closeWait     = time.Second
 	filePerm      = 0o600
 	pictureSuffix = ".ppm" // Qt loads it twice as fast as BMP, and it is a quarter smaller
@@ -108,6 +109,7 @@ type job struct {
 	page    Page
 	request engine.RenderRequest
 	prio    engine.Priority
+	wait    time.Duration // before it is tried again, 0 for one that never lacked memory
 }
 
 type list struct {
@@ -138,18 +140,20 @@ type Store struct {
 	lists   map[listID]*list
 	ready   map[key]*stored
 	drawing map[key]bool
-	failed  map[look]string
-	proven  map[pageKey]bool // a picture of it has been drawn, in any revision
-	warned  map[look]bool
-	hung    map[string]bool // documents where a drawing timed out
-	gone    map[string]bool // documents that were closed; their ids don't come back
-	visible map[key]bool
-	size    int64
-	clock   int64
-	names   int64
-	hide    *time.Timer
-	hidden  bool
-	closed  bool
+	// retrying are the pictures that wait until they are tried again, whatever new lists want.
+	retrying map[key]bool
+	failed   map[look]string
+	proven   map[pageKey]bool // a picture of it has been drawn, in any revision
+	warned   map[look]bool
+	hung     map[string]bool // documents where a drawing timed out
+	gone     map[string]bool // documents that were closed; their ids don't come back
+	visible  map[key]bool
+	size     int64
+	clock    int64
+	names    int64
+	hide     *time.Timer
+	hidden   bool
+	closed   bool
 
 	trimming sync.Mutex // keeps the calls of Trim in the order of what hidden was
 	trimmed  bool
@@ -169,6 +173,7 @@ func NewStore(dir *Dir, e engine.Engine, publish func(docID string, pictures []P
 		lists:    map[listID]*list{},
 		ready:    map[key]*stored{},
 		drawing:  map[key]bool{},
+		retrying: map[key]bool{},
 		failed:   map[look]string{},
 		proven:   map[pageKey]bool{},
 		warned:   map[look]bool{},
@@ -376,7 +381,7 @@ func (s *Store) first() (job, bool) {
 			for at := 0; at < len(l.waiting); {
 				j := l.waiting[at]
 				_, bad := s.failed[j.look()]
-				done := bad || s.ready[j.key] != nil || s.drawing[j.key]
+				done := bad || s.ready[j.key] != nil || s.drawing[j.key] || s.retrying[j.key]
 				if !done && s.held(j) {
 					at++
 					continue
@@ -489,7 +494,9 @@ func (s *Store) finish(j job, r result) {
 			_ = os.Remove(r.picture.Path)
 		}
 	case errors.Is(r.err, engine.ErrNoMemory):
-		time.AfterFunc(askAgain, func() { s.again(j) })
+		j.wait = min(max(2*j.wait, askAgain), maxAskAgain)
+		s.retrying[j.key] = true
+		time.AfterFunc(j.wait, func() { s.again(j) })
 	case r.err != nil:
 		s.fail(j, r.err, wanted)
 	default:
@@ -508,6 +515,7 @@ func (s *Store) finish(j job, r result) {
 func (s *Store) again(j job) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	delete(s.retrying, j.key)
 	for id, l := range s.lists {
 		if id.doc == j.doc && l.wanted[j.key] {
 			l.waiting = append(l.waiting, j)

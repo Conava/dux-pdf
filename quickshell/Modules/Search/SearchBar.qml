@@ -34,9 +34,9 @@ Item {
     property bool limited: false
     property int current: -1
     property bool jumps: false
-    // {index, y}: where the current match was before the search started again
+    // {page, index, box}: where the current match was before the search started again, page as it was then
     property var place: null
-    property string searchedPages: ""
+    property var searchedPages: []
 
     // only known once the search has wrapped
     readonly property int position: current < ahead ? total - ahead + current : current - ahead
@@ -85,7 +85,7 @@ Item {
         if (jump)
             place = null;
         jumps = jump;
-        searchedPages = pagesKey();
+        searchedPages = pages;
         fromPage = view?.currentPageId ?? "";
         send();
     }
@@ -121,20 +121,21 @@ Item {
     }
 
     function followPages(): void {
-        if (opened && pagesKey() !== searchedPages)
+        if (opened && pagesKey(pages) !== pagesKey(searchedPages))
             start(false);
     }
 
-    function pagesKey(): string {
-        return pages.map(page => page.slice(0, 3).join()).join(";");
+    function pagesKey(pages: var): string {
+        return pages.map(page => [page[0], page[1], page[2], page[4]].join()).join(";");
     }
 
     function forget(): void {
         const match = found[current];
         if (match && view)
             place = {
+                "page": searchedPages.find(page => page[0] === match.page),
                 "index": view.indexById[match.page] ?? view.currentPage,
-                "y": Content.bounds(match.quads)[1]
+                "box": Content.bounds(match.quads)
             };
         searchId++;
         found = [];
@@ -147,6 +148,25 @@ Item {
             return;
         view.matches = {};
         view.showMatch(null);
+    }
+
+    // The page may have been turned since.
+    function placeNow(): var {
+        if (!place.page)
+            return {
+                "index": place.index,
+                "x": place.box[0],
+                "y": place.box[1]
+            };
+        const [id, width, height, , rotation] = place.page;
+        const page = pages[view.indexById[id]];
+        const turns = page ? (page[4] - rotation + 4) % 4 : 0;
+        const [x, y] = Content.turned(place.box, width, height, turns);
+        return {
+            "index": place.index,
+            "x": x,
+            "y": y
+        };
     }
 
     function take(event: var): void {
@@ -171,7 +191,7 @@ Item {
             jumps = false;
             choose(0);
         } else if (done && place && current < 0 && total > 0) {
-            current = Content.nearest(found, view.indexById, place);
+            current = Content.nearest(found, view.indexById, placeNow());
             view.currentMatch = found[current];
         }
     }

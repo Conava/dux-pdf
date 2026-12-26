@@ -28,11 +28,15 @@ Item {
     property var asked: ({})
     property int lastRequest: 0
     property int scanId: 0
+    // the document of a scan that isn't over
+    property PdfDocument scanned: null
     property bool done: false
     property bool failed: false
+    property int unread: 0
     property string chosen: ""
     property var quotes: ({})
 
+    readonly property string unreadText: unread === 0 ? "" : unread === 1 ? I18n.tr("1 page couldn't be read", "sidebar") : I18n.tr("%1 pages couldn't be read", "sidebar").arg(unread)
     readonly property var rows: Logic.annotationRows(order, byPage, document?.editing ?? false)
     readonly property var rowsByKey: {
         const found = {};
@@ -52,6 +56,7 @@ Item {
         chosen = "";
         done = false;
         failed = false;
+        unread = 0;
         // answers and events still on their way don't count
         scanId++;
     }
@@ -73,8 +78,21 @@ Item {
             read(page);
     }
 
+    function stop(): void {
+        if (!scanned)
+            return;
+        if (!scanned.closed)
+            scanned.request("annots.stop", {
+                "scanId": scanId
+            }, null);
+        scanned = null;
+        known = null;
+        scanId++;
+    }
+
     function scan(): void {
         const id = ++scanId;
+        scanned = document;
         const seen = {};
         for (const page of order)
             seen[page] = true;
@@ -83,6 +101,7 @@ Item {
         asked = ({});
         done = false;
         failed = false;
+        unread = 0;
         byPage = ({});
         document.request("annots.scan", {
             "scanId": id
@@ -90,6 +109,7 @@ Item {
             if (id === root.scanId && !answer.ok) {
                 root.failed = true;
                 root.known = null;
+                root.scanned = null;
             }
         });
     }
@@ -117,6 +137,10 @@ Item {
             (batch[annot.page] = batch[annot.page] ?? []).push(annot);
         byPage = Object.assign({}, byPage, batch);
         done = event.done;
+        if (done) {
+            unread = event.failed ?? 0;
+            scanned = null;
+        }
     }
 
     function quoteKey(annot: var): string {
@@ -143,10 +167,11 @@ Item {
     }
 
     onDocIdChanged: {
+        stop();
         reset();
         update();
     }
-    onActiveChanged: update()
+    onActiveChanged: active ? update() : stop()
     // Pages that come back through undo or an insert aren't announced as changed.
     onOrderChanged: {
         if (known === null)
@@ -194,7 +219,15 @@ Item {
             height: Style.spacingXS
         }
         footer: Item {
-            height: Style.spacingXL
+            width: list.width
+            height: Style.spacingXL + (note.visible ? note.height + Style.spacingXL : 0)
+
+            EmptyNote {
+                id: note
+
+                visible: root.unreadText !== "" && root.rows.length > 0
+                text: root.unreadText
+            }
         }
 
         onActivated: index => {
@@ -354,6 +387,6 @@ Item {
 
     EmptyNote {
         visible: (root.done && root.rows.length === 0) || root.failed
-        text: root.failed ? I18n.tr("Couldn't load annotations", "sidebar") : I18n.tr("No annotations", "sidebar")
+        text: root.failed ? I18n.tr("Couldn't load annotations", "sidebar") : root.unreadText || I18n.tr("No annotations", "sidebar")
     }
 }

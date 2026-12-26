@@ -148,7 +148,7 @@ type loop struct {
 	at    int
 	calls []uint32
 	busy  bool // there is a loop or a call through a table in it
-	bits  bool
+	slow  bool // it takes bits out of bytes, or reads digits
 }
 
 // bitAccess notices the two halves of how compiled code finds a bit: dividing its number by 8 for the byte,
@@ -191,7 +191,11 @@ func readFunction(code []byte) function {
 		op := code[r.at]
 		if bits.see(code, r.at) {
 			f.bits = true
-			inLoops(func(l *loop) { l.bits = true })
+			inLoops(func(l *loop) { l.slow = true })
+		}
+		// Data in hexadecimal digits ends with this character. A small file can unfold into hundreds of megabytes of it.
+		if op == opConst && code[r.at+1] == '>' {
+			inLoops(func(l *loop) { l.slow = true })
 		}
 		opens, closes, calls := r.instruction()
 		switch {
@@ -241,13 +245,13 @@ func takesBits(calls []uint32, defined []function, imported uint32) bool {
 }
 
 // with leaves out loops that call only short functions: they are the innermost ones, where a checkpoint would cost
-// most, and they pass over a piece of memory once. Going through it bit by bit takes several seconds, though, so loops
-// that do get one too.
+// most, and they pass over a piece of memory once. Going through it bit by bit or digit by digit takes several seconds,
+// though, so loops that do get one too.
 func (f *function) with(check []byte, defined []function, imported uint32) []byte {
 	out := make([]byte, 0, len(f.code)+len(f.loops)*len(check))
 	from := 0
 	for _, l := range f.loops {
-		if l.busy || l.bits || !allShort(l.calls, defined, imported) || takesBits(l.calls, defined, imported) {
+		if l.busy || l.slow || !allShort(l.calls, defined, imported) || takesBits(l.calls, defined, imported) {
 			out = append(append(out, f.code[from:l.at]...), check...)
 			from = l.at
 		}

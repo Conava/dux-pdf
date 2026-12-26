@@ -724,6 +724,120 @@ ShellRoot {
                     eq("nothing given up", [Backend.calls.find(call => call.method === "quit").params, sent("recovery.discard")], [[], []]);
                     window.comeBack();
                 }],
+            "removing the restrictions says where the original is if the file was damaged": [() => {
+                    Documents.open(["/a.pdf"]);
+                    reply("doc.open", sized(1, {
+                        "canEdit": false
+                    }));
+                    Documents.current.setMode("edit");
+                }, () => named("Remove restrictions")?.enabled ?? false, () => {
+                    named("Remove restrictions").click();
+                    reply("doc.unlock", {
+                        "ok": false,
+                        "code": "NOSPACE",
+                        "kept": "/state/.inplace-1.orig"
+                    });
+                }, () => named("Close") !== null, () => {
+                    eq("path", named("/state/.inplace-1.orig") !== null, true);
+                    eq("reason", named("The disk is full, and the file is damaged now. The original is kept here:") !== null, true);
+                    eq("nothing to try again", [named("Remove restrictions") === null, named("Create copy") === null], [true, true]);
+                    named("Close").click();
+                }, () => named("Close") === null, () => Documents.current.setMode("edit"), () => named("Remove restrictions")?.enabled ?? false, () => {
+                    eq("asked anew", named("/state/.inplace-1.orig"), null);
+                    named("Cancel").click();
+                }, () => named("Cancel") === null],
+            "turning a page around starts an open search again, an annotation doesn't": [() => {
+                    Documents.open(["/a.pdf"]);
+                    reply("doc.open", sized(1, {
+                        "pages": [["p1", 600, 800, 1, 0]]
+                    }));
+                    window.openSearch();
+                    find(item => item.objectName === "searchField").text = "word";
+                }, () => sent("search.start").length > 0, () => {
+                    reply("search.start", {
+                        "ok": true
+                    });
+                    Backend.handlers.doc(sized(2, {
+                        "pages": [["p1", 600, 800, 2, 0]],
+                        "annotPages": ["p1"]
+                    }));
+                }, () => tries > 5, () => {
+                    eq("an annotation", sent("search.start").length, 1);
+                    Backend.handlers.doc(sized(3, {
+                        "pages": [["p1", 600, 800, 3, 2]],
+                        "annotPages": ["p1"]
+                    }));
+                }, () => sent("search.start").length > 1, () => {
+                    reply("search.start", {
+                        "ok": true
+                    });
+                    window.closeSearch();
+                }],
+            "the search for annotations ends with their list": [() => {
+                    SessionData.sidebarView = "annots";
+                    open("/a.pdf");
+                }, () => sent("annots.scan").length > 0, () => {
+                    window.toggleSidebar();
+                    eq("closed", sent("annots.stop"), [
+                        {
+                            "docId": "d1",
+                            "scanId": sent("annots.scan")[0].scanId
+                        }
+                    ]);
+                    reply("annots.stop", {
+                        "error": "unknown method"
+                    });
+                    window.toggleSidebar();
+                }, () => sent("annots.scan").length > 1, () => {
+                    const [first, second] = sent("annots.scan").map(params => params.scanId);
+                    Backend.handlers.annots({
+                        "docId": "d1",
+                        "scanId": first,
+                        "items": [note],
+                        "done": true
+                    });
+                    eq("a late event", named("No annotations"), null);
+                    Documents.open(["/b.pdf"]);
+                    reply("doc.open", sized(1, {
+                        "docId": "d2",
+                        "path": "/b.pdf"
+                    }));
+                    eq("another document", sent("annots.stop").map(params => [params.docId, params.scanId]), [["d1", first], ["d1", second]]);
+                    Backend.handlers.annots({
+                        "docId": "d2",
+                        "scanId": sent("annots.scan")[2]?.scanId,
+                        "items": [],
+                        "done": true
+                    });
+                    eq("listed", named("No annotations") !== null, true);
+                    window.toggleSidebar();
+                    window.toggleSidebar();
+                    eq("a finished one stays", [sent("annots.stop").length, sent("annots.scan").length], [2, 3]);
+                    SessionData.sidebarView = "thumbs";
+                }],
+            "a press in the middle of a tiny text box reaches it": [() => {
+                    open("/a.pdf");
+                    Documents.current.setMode("edit");
+                    Backend.handlers.doc(sized(1));
+                    reply("doc.setMode", {
+                        "ok": true
+                    });
+                }, () => EditState.active, () => {
+                    const side = 8 * EditState.view.pixelRatio / EditState.view.pageScale;
+                    EditState.choose(Object.assign({}, textBox, {
+                        "rect": [50, 50, side, side],
+                        "can": {
+                            "comment": true,
+                            "move": true,
+                            "resize": true
+                        }
+                    }));
+                }, () => find(item => item.objectName === "handle-nw") !== null, () => {
+                    const frame = find(item => item.objectName === "handle-nw").parent;
+                    const at = (x, y) => frame.children.filter(item => item.objectName.startsWith("handle") && item.visible && item.contains(item.mapFromItem(frame, frame.width * x, frame.height * y))).length > 0;
+                    eq("middle and corners", [at(0.5, 0.5), at(0, 0), at(1, 1), at(0.1, 0.9)], [false, true, true, true]);
+                    EditState.choose(null);
+                }],
             "changes that can't be kept are told": [() => {
                     Backend.handlers.recovery({
                         "code": "EACCES"
@@ -857,6 +971,63 @@ ShellRoot {
                     Documents.close(Documents.tabs[0]);
                     EditState.keepUnfinished();
                     eq("nothing for a closed one", sent("doc.draft").length, 3);
+                }],
+            "the current match stays through every turn of its page and back": [() => {
+                    found.document = opened({
+                        "pages": [["p1", 600, 800, 1, 0]]
+                    });
+                    searchBar.opened = true;
+                    searchBar.children.find(item => item.objectName === "searchField").text = "word";
+                    searchBar.next();
+                    answerSearch(0);
+                    searchBar.next();
+                    eq("before", searchBar.countText, "2 of 6");
+                }, ...[].concat(...[2, 0, 1, 2, 3, 0, 3, 1, 0].map((turns, i) => [() => {
+                            Backend.calls = [];
+                            Backend.handlers.doc(state(i + 2, {
+                                "pages": [["p1", ...(turns % 2 ? [800, 600] : [600, 800]), i + 2, turns]]
+                            }));
+                        }, () => sent("search.start").length > 0, () => {
+                            answerSearch(turns);
+                            eq(`turned to ${turns}`, searchBar.countText, "2 of 6");
+                        }])), () => {
+                    searchBar.opened = false;
+                    found.document = null;
+                }],
+            "the annotation list says how many pages couldn't be read": [() => {
+                    annotationList.document = opened();
+                    annotationList.active = true;
+                    const line = () => shownTexts(annotationList).filter(text => text !== "");
+                    const ended = (items, failed) => {
+                        annotationList.scan();
+                        Backend.handlers.annots({
+                            "docId": "d1",
+                            "scanId": annotationList.scanId,
+                            "items": items,
+                            "done": true,
+                            "failed": failed
+                        });
+                        return line();
+                    };
+                    eq("all read", ended([], 0), ["No annotations"]);
+                    eq("one", ended([], 1), ["1 page couldn't be read"]);
+                    eq("several", ended([], 3), ["3 pages couldn't be read"]);
+                    const note = {
+                        "page": "p1",
+                        "id": "a1",
+                        "kind": "note",
+                        "text": "why?",
+                        "author": "",
+                        "rect": [0, 0, 9, 9]
+                    };
+                    annotationList.parent = window.contentItem;
+                    ended([note], 2);
+                }, () => shownTexts(annotationList).includes("why?"), () => {
+                    const texts = shownTexts(annotationList);
+                    eq("after the others", texts[texts.length - 1], "2 pages couldn't be read");
+                    annotationList.parent = null;
+                    annotationList.active = false;
+                    annotationList.document = null;
                 }]
         })
     readonly property MainWindow window: windowLoader.item as MainWindow

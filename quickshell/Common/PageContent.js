@@ -85,12 +85,23 @@ function thingAt(content, x, y, editing) {
     } : null;
 }
 
+// A box on a page of this size after quarter turns of the page clockwise.
+function turned(box, pageWidth, pageHeight, turns) {
+    let [x, y, width, height] = box;
+    for (let i = 0; i < turns; i++) {
+        [x, y, width, height] = [pageHeight - y - height, x, height, width];
+        [pageWidth, pageHeight] = [pageHeight, pageWidth];
+    }
+    return [x, y, width, height];
+}
+
 function nearest(found, indexById, place) {
     let best = -1;
     let least = [Infinity, Infinity];
     for (let i = 0; i < found.length; i++) {
         const pages = Math.abs((indexById[found[i].page] ?? Infinity) - place.index);
-        const points = Math.abs(bounds(found[i].quads)[1] - place.y);
+        const [x, y] = bounds(found[i].quads);
+        const points = Math.abs(x - place.x) + Math.abs(y - place.y);
         if (pages < least[0] || (pages === least[0] && points < least[1])) {
             best = i;
             least = [pages, points];

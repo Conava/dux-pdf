@@ -65,6 +65,8 @@ type file struct {
 	pages   []types.IndirectRef
 	weighed map[int]bool
 	left    int // elements of objects still to follow
+	// unusable says that settings of layers were there but damaged.
+	unusable bool
 }
 
 func configuration(cmd model.CommandMode, password string) (*model.Configuration, error) {

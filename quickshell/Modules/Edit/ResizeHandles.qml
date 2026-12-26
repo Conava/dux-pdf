@@ -43,6 +43,16 @@ Item {
                     "se": Qt.SizeFDiagCursor
                 })[modelData] ?? Qt.SizeBDiagCursor
 
+            containmentMask: QtObject {
+                // all of a tiny frame would be handles
+                function contains(point: point): bool {
+                    const x = handle.x + point.x;
+                    const y = handle.y + point.y;
+                    const middle = x > root.width / 4 && x < root.width * 3 / 4 && y > root.height / 4 && y < root.height * 3 / 4;
+                    return !middle && point.x >= 0 && point.y >= 0 && point.x <= handle.width && point.y <= handle.height;
+                }
+            }
+
             onPressed: mouse => {
                 pressedAt = mapToItem(root.page, mouse.x, mouse.y);
                 root.grabbed(modelData);

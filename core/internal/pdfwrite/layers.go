@@ -14,6 +14,7 @@ import (
 // file they come from.
 func (w *writer) imported(ctx context.Context, changes Changes) error {
 	copied := map[*Origin][]int{}
+	unusable := false
 	for at, page := range changes.Pages {
 		if page.Origin != nil {
 			copied[page.Origin] = append(copied[page.Origin], at)
@@ -36,6 +37,10 @@ func (w *writer) imported(ctx context.Context, changes Changes) error {
 		if err := w.layers(from, pages, changes); err != nil {
 			return err
 		}
+		unusable = unusable || from.unusable || w.unusable
+	}
+	if unusable {
+		log.Warnf("damaged layer settings are left out")
 	}
 	return nil
 }
@@ -129,6 +134,17 @@ func (f *file) annotation(o types.Object) (types.Dict, error) {
 	return d, nil
 }
 
+// lenient takes what is missing, damaged or of another type for empty.
+func lenient[T types.Object](f *file, o types.Object) (typed T, err error) {
+	found, err := f.Dereference(o)
+	if f.stopped(err) {
+		return typed, err
+	}
+	typed, ok := found.(T)
+	f.unusable = f.unusable || err != nil || found != nil && !ok
+	return typed, nil
+}
+
 func (f *file) stopped(err error) bool {
 	return err != nil && (errors.Is(err, ErrTooLarge) || f.ctx.Err() != nil)
 }
@@ -140,7 +156,7 @@ func (w *writer) layers(from *file, pages []int, changes Changes) error {
 	if err != nil {
 		return err
 	}
-	properties, err := from.DereferenceDict(catalog["OCProperties"])
+	properties, err := lenient[types.Dict](from, catalog["OCProperties"])
 	if properties == nil || err != nil {
 		return err
 	}
@@ -181,7 +197,7 @@ func (c *copies) page(from, to int) error {
 	if err != nil {
 		return err
 	}
-	return errors.Join(c.pair(originals, resources, 0), c.pair(original["Annots"], copied["Annots"], 0))
+	return errors.Join(c.pair(originals, resources, "", 0), c.pair(original["Annots"], copied["Annots"], "", 0))
 }
 
 func (f *file) inherited(page types.Dict, key string) (types.Object, error) {
@@ -201,7 +217,11 @@ func (f *file) inherited(page types.Dict, key string) (types.Object, error) {
 // These entries lead out of the page, or to a lot of data without layers.
 var unrelated = []string{"Parent", "P", "Dest", "A", "AA", "Font", "Metadata", "PieceInfo"}
 
-func (c *copies) pair(original, copied types.Object, depth int) error {
+// The keys in these resources are names a page has chosen, which can be the same as one of the entries above.
+var named = []string{"Properties", "XObject", "Pattern", "ExtGState", "Shading"}
+
+// key is the entry of a dictionary the two were found in.
+func (c *copies) pair(original, copied types.Object, key string, depth int) error {
 	if depth > maxDepth {
 		return errors.New("page content is nested too deeply")
 	}
@@ -230,7 +250,7 @@ func (c *copies) pair(original, copied types.Object, depth int) error {
 			return nil
 		}
 		for i := range list {
-			if err := c.pair(list[i], other[i], depth+1); err != nil {
+			if err := c.pair(list[i], other[i], "", depth+1); err != nil {
 				return err
 			}
 		}
@@ -247,11 +267,12 @@ func (c *copies) pair(original, copied types.Object, depth int) error {
 		}
 		return nil
 	}
+	names := slices.Contains(named, key)
 	for key, value := range d {
-		if other[key] == nil || slices.Contains(unrelated, key) {
+		if other[key] == nil || !names && slices.Contains(unrelated, key) {
 			continue
 		}
-		if err := c.pair(value, other[key], depth+1); err != nil {
+		if err := c.pair(value, other[key], key, depth+1); err != nil {
 			return err
 		}
 	}
@@ -270,13 +291,15 @@ func entries(o types.Object) types.Dict {
 
 // list belongs to the other file and may be long.
 func (c *copies) listed(list types.Object) (map[int]bool, error) {
-	layers, err := c.from.DereferenceArray(list)
+	layers, err := lenient[types.Array](c.from, list)
 	if err != nil {
 		return nil, err
 	}
 	numbers := map[int]bool{}
 	for _, o := range layers {
-		if ref, ok := o.(types.IndirectRef); ok && c.layers[ref.ObjectNumber.Value()] != nil {
+		ref, ok := o.(types.IndirectRef)
+		c.from.unusable = c.from.unusable || !ok
+		if ok && c.layers[ref.ObjectNumber.Value()] != nil {
 			numbers[ref.ObjectNumber.Value()] = true
 		}
 	}
@@ -284,17 +307,17 @@ func (c *copies) listed(list types.Object) (map[int]bool, error) {
 }
 
 func (c *copies) names(list types.Object) (types.Array, error) {
-	entries, err := c.from.DereferenceArray(list)
+	entries, err := lenient[types.Array](c.from, list)
 	if err != nil {
 		return nil, err
 	}
 	names := make(types.Array, 0, len(entries))
 	for _, entry := range entries {
-		found, err := c.from.Dereference(entry)
+		name, err := lenient[types.Name](c.from, entry)
 		if err != nil {
 			return nil, err
 		}
-		if name, ok := found.(types.Name); ok {
+		if name != "" {
 			names = append(names, name)
 		}
 	}
@@ -302,7 +325,7 @@ func (c *copies) names(list types.Object) (types.Array, error) {
 }
 
 func (w *writer) addLayers(c *copies, properties types.Dict) error {
-	theirs, err := c.from.DereferenceDict(properties["D"])
+	theirs, err := lenient[types.Dict](c.from, properties["D"])
 	if err != nil {
 		return err
 	}
@@ -310,7 +333,7 @@ func (w *writer) addLayers(c *copies, properties types.Dict) error {
 	if err != nil {
 		return err
 	}
-	own, err := w.DereferenceDict(catalog["OCProperties"])
+	own, err := lenient[types.Dict](w.file, catalog["OCProperties"])
 	if err != nil {
 		return err
 	}
@@ -318,7 +341,7 @@ func (w *writer) addLayers(c *copies, properties types.Dict) error {
 	if own != nil {
 		all = own.Clone().(types.Dict)
 	}
-	config, err := w.DereferenceDict(all["D"])
+	config, err := lenient[types.Dict](w.file, all["D"])
 	if err != nil {
 		return err
 	}
@@ -331,8 +354,13 @@ func (w *writer) addLayers(c *copies, properties types.Dict) error {
 		if len(more) == 0 {
 			return nil
 		}
-		list, err := w.DereferenceArray(d[key])
-		d[key] = slices.Concat(list, more)
+		list, err := lenient[types.Array](w.file, d[key])
+		if key == "Order" {
+			d[key] = slices.Concat(list, more)
+		} else {
+			// Some viewers stop reading at a damaged entry of the document's own.
+			d[key] = slices.Concat(more, list)
+		}
 		return err
 	}
 
@@ -364,13 +392,13 @@ func (w *writer) addLayers(c *copies, properties types.Dict) error {
 		return err
 	}
 	// These switch layers for the screen, for print and for export.
-	uses, err := c.from.DereferenceArray(theirs["AS"])
+	uses, err := lenient[types.Array](c.from, theirs["AS"])
 	if err != nil {
 		return err
 	}
 	var added types.Array
 	for _, o := range uses {
-		use, err := c.from.DereferenceDict(o)
+		use, err := lenient[types.Dict](c.from, o)
 		if err != nil {
 			return err
 		}
@@ -382,11 +410,11 @@ func (w *writer) addLayers(c *copies, properties types.Dict) error {
 		for number := range numbers {
 			layers = append(layers, c.layers[number]...)
 		}
-		event, err := c.from.Dereference(use["Event"])
+		event, err := lenient[types.Name](c.from, use["Event"])
 		if err != nil {
 			return err
 		}
-		if _, ok := event.(types.Name); !ok || len(layers) == 0 {
+		if event == "" || len(layers) == 0 {
 			continue
 		}
 		categories, err := c.names(use["Category"])
