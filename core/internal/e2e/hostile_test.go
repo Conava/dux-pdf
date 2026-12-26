@@ -373,6 +373,41 @@ func zeros(megabytes int) string {
 	return packed.String()
 }
 
+// pinging asks for an answer that takes no work, again and again until stop, which returns the longest wait. On a busy
+// machine only a frozen app makes it wait for long.
+func pinging(a *app) (stop func() time.Duration) {
+	a.t.Helper()
+	conn, lines := a.dial()
+	done, ended := make(chan struct{}), make(chan error, 1)
+	var longest time.Duration
+	go func() {
+		for {
+			select {
+			case <-done:
+				ended <- nil
+				return
+			case <-time.After(5 * time.Millisecond):
+			}
+			asked := time.Now()
+			_, err := conn.Write([]byte(`{"id":1,"method":"ping"}` + "\n"))
+			if err == nil {
+				_, err = lines.ReadBytes('\n')
+			}
+			if err != nil {
+				ended <- err
+				return
+			}
+			longest = max(longest, time.Since(asked))
+		}
+	}()
+	return func() time.Duration {
+		a.t.Helper()
+		close(done)
+		require.NoError(a.t, <-ended)
+		return longest
+	}
+}
+
 func TestNoCallIntoPDFiumFreezesTheApp(t *testing.T) {
 	var lines strings.Builder
 	for i := range 400_000 {
@@ -396,13 +431,12 @@ func TestNoCallIntoPDFiumFreezesTheApp(t *testing.T) {
 			healthy := opened(a.must("doc.open", map[string]any{"path": write(t, filepath.Join(dir, "healthy.pdf"), pdftest.Text(100))}))
 			answer := a.must("doc.open", map[string]any{"path": write(t, filepath.Join(dir, "slow.pdf"), data)})
 			p.want(a, opened(answer), revsOf(answer), 2)
-			var longest time.Duration
+			stop := pinging(a)
 			for start := time.Now(); time.Since(start) < 4*time.Second; {
-				asked := time.Now()
 				// Reading all the text allocates enough to start a garbage collection.
 				a.must("text.copy", map[string]any{"docId": healthy.id, "all": true})
-				longest = max(longest, time.Since(asked))
 			}
+			longest := stop()
 			t.Logf("longest wait for an answer: %v", longest.Round(time.Millisecond))
 			if !raceDetector {
 				assert.Less(t, longest, 2*time.Second)
