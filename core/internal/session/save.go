@@ -26,6 +26,7 @@ const (
 	CodeAccess  = "EACCES"
 	CodeSpace   = "NOSPACE"
 	CodeIO      = "EIO"
+	CodeReopen  = "REOPEN" // what was opened can't be read any more
 )
 
 type SaveOptions struct {
@@ -54,7 +55,7 @@ func (s *Session) Save(ctx context.Context, o SaveOptions) (SaveResult, error) {
 	effect := EffectCopy
 	if !moved {
 		effect = EffectFile
-		current, err := changedOnDisk(snap)
+		current, err := s.changedOnDisk(ctx, snap)
 		switch {
 		case err != nil:
 			return SaveResult{}, err
@@ -62,6 +63,9 @@ func (s *Session) Save(ctx context.Context, o SaveOptions) (SaveResult, error) {
 			return SaveResult{}, errChanged
 		case current == same && !s.dirty(snap.State):
 			return result, nil
+		case current == same:
+			// Only its time was new, so the last look needn't compare the content again.
+			snap.Identity = s.Snapshot().Identity
 		}
 	}
 	data, anew, err := s.build(ctx, snap.State, effect, o.ConfirmSigned)
@@ -82,7 +86,7 @@ func (s *Session) Save(ctx context.Context, o SaveOptions) (SaveResult, error) {
 	}
 	allowed := always
 	if !moved && !o.Overwrite {
-		allowed = func() error { return unchanged(snap) }
+		allowed = func() error { return s.unchanged(ctx, snap) }
 	}
 	// The app doesn't end between the write and the entry about it, or the document would come back as unsaved.
 	s.store.running.Add(1)
@@ -94,7 +98,10 @@ func (s *Session) Save(ctx context.Context, o SaveOptions) (SaveResult, error) {
 	if err != nil {
 		return SaveResult{}, err
 	}
+	// The file is written, so ctx no longer matters.
+	written, _ := engine.ChecksumOf(context.Background(), bytes.NewReader(data))
 	s.mu.Lock()
+	s.onFile = &written
 	s.unsigned = anew && s.info.Signatures > 0
 	// The file has no signature left to ask about.
 	s.agreed = s.agreed || s.unsigned
@@ -421,7 +428,7 @@ func (s *Session) files(ctx context.Context, state *doc.State) (files map[string
 			if err != nil {
 				return nil, nil, err
 			}
-			return nil, nil, newError(CodeIO, "another program wrote into the opened file %s", id)
+			return nil, nil, newError(CodeReopen, "another program wrote into the opened file %s, open the file again", id)
 		}
 		if err := pdfwrite.CheckSize(ctx, file.Reader()); errors.Is(err, pdfwrite.ErrTooLarge) {
 			release()

@@ -35,9 +35,11 @@ func (st *Store) Unlock(ctx context.Context, docID string, o UnlockOptions) (unl
 	s.saving.Lock()
 	defer s.saving.Unlock()
 	snap := s.Snapshot()
-	if err := s.canUnlock(snap, o); err != nil {
+	if err := s.canUnlock(ctx, snap, o); err != nil {
 		return nil, "", err
 	}
+	// A file whose time alone was new has been compared now.
+	snap.Identity = s.Snapshot().Identity
 	data, err := s.unrestricted(ctx, snap)
 	if err != nil {
 		return nil, "", err
@@ -55,7 +57,7 @@ func (st *Store) Unlock(ctx context.Context, docID string, o UnlockOptions) (unl
 		return nil, "", err
 	}
 
-	if err := s.canUnlock(snap, o); err != nil {
+	if err := s.canUnlock(ctx, snap, o); err != nil {
 		return nil, "", err
 	}
 	defer s.written()
@@ -63,7 +65,7 @@ func (st *Store) Unlock(ctx context.Context, docID string, o UnlockOptions) (unl
 		next.path, next.identity, err = s.writeCopy(snap.Path, o.Path, data)
 	} else {
 		next.path = snap.Path
-		next.identity, err = s.write(snap.Path, data, snap.Path, func() error { return unchanged(snap) })
+		next.identity, err = s.write(snap.Path, data, snap.Path, func() error { return s.unchanged(ctx, snap) })
 	}
 	if err != nil {
 		return nil, "", err
@@ -85,11 +87,11 @@ func (st *Store) Unlock(ctx context.Context, docID string, o UnlockOptions) (unl
 	return next, replaces, nil
 }
 
-func (s *Session) canUnlock(snap Snapshot, o UnlockOptions) error {
+func (s *Session) canUnlock(ctx context.Context, snap Snapshot, o UnlockOptions) error {
 	effect := EffectCopy
 	if !o.Copy {
 		effect = EffectFile
-		if err := unchanged(snap); err != nil {
+		if err := s.unchanged(ctx, snap); err != nil {
 			return err
 		}
 	}

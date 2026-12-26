@@ -423,6 +423,8 @@ func (s *Session) restore(ctx context.Context, content recovery.Content) {
 		s.agreed = s.agreed || entry.Agreed
 		if saved := entry.Saved; saved != nil {
 			s.path, s.identity, s.unsigned = string(saved.Path), saved.Identity, saved.Unsigned
+			// What was saved isn't kept, so no content is taken for it.
+			s.onFile = &engine.Checksum{Size: -1}
 			s.savedRev = entry.Record.Rev + 1
 			s.info.Modified = timeOf(saved.Identity, s.info.Modified)
 		}

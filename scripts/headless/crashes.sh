@@ -295,7 +295,7 @@ expect "what was in it is kept" eval 'sha256sum "$backups"/*/* | grep -q "^$cut 
 back "the document still has its changes" "linked.pdf*"
 look "$file" after
 expect "as they were" same before after
-expect "and saving it asks" eval 'backend apply "$file" save 2>&1 | grep -q CHANGED'
+expect "and are saved without a question, since the file is what they were made on" backend apply "$file" save
 crash_app
 rm -rf "$backups" "$kept"
 

@@ -726,3 +726,104 @@ func TestAFileChangedWhileItsCopyIsMadeIsNotOverwritten(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, kept)
 }
+
+// A slow drive sets the time of a file late, long after it was read or written.
+func TestALateFileTimeAloneDoesNotAsk(t *testing.T) {
+	for name, prepare := range map[string]func(t *testing.T, s *Session){
+		"before the first save": func(*testing.T, *Session) {},
+		"after a save": func(t *testing.T, s *Session) {
+			save(t, s, SaveOptions{})
+			edit(t, s, addHighlight)
+		},
+		"a file read from disk": func(t *testing.T, s *Session) {
+			file := readFromDisk(t, s, s.base, s.Snapshot().Path)
+			t.Cleanup(func() { file.Close() })
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			st := saveStore(t)
+			s := openEditing(t, st, pdftest.Text(3), "")
+			edit(t, s, addHighlight)
+			prepare(t, s)
+			path := s.Snapshot().Path
+			later := time.Now().Add(time.Hour)
+			require.NoError(t, os.Chtimes(path, later, later))
+			save(t, s, SaveOptions{})
+			assert.NotEmpty(t, contents(t, path))
+		})
+	}
+}
+
+// A comparison of the content looks at the identity before and after it, so one more of it is two more looks.
+func TestALateFileTimeHasTheContentComparedOnce(t *testing.T) {
+	looks := func(late bool) (count int) {
+		st := saveStore(t)
+		s := openEditing(t, st, pdftest.Text(3), "")
+		edit(t, s, addHighlight)
+		if late {
+			later := time.Now().Add(time.Hour)
+			require.NoError(t, os.Chtimes(s.Snapshot().Path, later, later))
+		}
+		real := identityOf
+		defer func() { identityOf = real }()
+		identityOf = func(path string) (string, error) {
+			count++
+			return real(path)
+		}
+		save(t, s, SaveOptions{})
+		return count
+	}
+	assert.Equal(t, looks(false)+2, looks(true))
+}
+
+func TestAFileWithOtherContentOfTheSameSizeIsNotOverwritten(t *testing.T) {
+	for name, saved := range map[string]bool{"before the first save": false, "after a save": true} {
+		t.Run(name, func(t *testing.T) {
+			st := saveStore(t)
+			s := openEditing(t, st, pdftest.Text(3), "")
+			edit(t, s, addHighlight)
+			if saved {
+				save(t, s, SaveOptions{})
+				edit(t, s, addHighlight)
+			}
+			path := s.Snapshot().Path
+			theirs := contents(t, path)
+			theirs[len(theirs)/2]++
+			require.NoError(t, os.WriteFile(path, theirs, 0o600))
+			_, err := s.Save(t.Context(), SaveOptions{})
+			assert.Equal(t, CodeChanged, code(err))
+			assert.Equal(t, theirs, contents(t, path))
+		})
+	}
+}
+
+func TestAFileThatCanNotBeReadCountsAsChanged(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	st := saveStore(t)
+	s := openEditing(t, st, pdftest.Text(1), "")
+	edit(t, s, addHighlight)
+	path := s.Snapshot().Path
+	later := time.Now().Add(time.Hour)
+	require.NoError(t, os.Chtimes(path, later, later))
+	require.NoError(t, os.Chmod(path, 0o200))
+	_, err := s.Save(t.Context(), SaveOptions{})
+	assert.Equal(t, CodeChanged, code(err))
+}
+
+// What was saved is not kept over a crash, and the opened file is not what the path had since.
+func TestAnOlderContentThatCameBackAfterARecoveryIsAskedAbout(t *testing.T) {
+	root := t.TempDir()
+	st := keepingStore(t, root)
+	s := openEditing(t, st, pdftest.Text(3), "")
+	path := s.Snapshot().Path
+	edit(t, s, addHighlight)
+	save(t, s, SaveOptions{})
+	edit(t, s, addHighlight)
+	s, _ = cameBack(t, st, root)
+	require.NoError(t, os.WriteFile(path, pdftest.Text(3), 0o600))
+	_, err := s.Save(t.Context(), SaveOptions{})
+	assert.Equal(t, CodeChanged, code(err))
+	assert.Equal(t, pdftest.Text(3), contents(t, path))
+}

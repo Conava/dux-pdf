@@ -1096,7 +1096,7 @@ func TestAChangeInTheMiddleOfALargeFileIsNoticed(t *testing.T) {
 		text string
 		code string
 	}{
-		"other content": {int64(len(data) / 2), "other", CodeIO},
+		"other content": {int64(len(data) / 2), "other", CodeReopen},
 		"only its date": {0, "%PDF", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1813,8 +1813,7 @@ func TestALargeFileReadFromDiskIsNotPulledOutFromUnderItsPages(t *testing.T) {
 		edit(t, s, addHighlight)
 		later := time.Now().Add(time.Hour)
 		require.NoError(t, os.Chtimes(path, later, later))
-		_, err := s.Save(t.Context(), SaveOptions{})
-		assert.Equal(t, CodeChanged, code(err))
+		save(t, s, SaveOptions{})
 		save(t, s, SaveOptions{Path: filepath.Join(t.TempDir(), "other.pdf")})
 	})
 	t.Run("linked, then overwritten", func(t *testing.T) {
@@ -1841,7 +1840,7 @@ func TestALargeFileReadFromDiskIsNotPulledOutFromUnderItsPages(t *testing.T) {
 		require.NoError(t, overwritten.Close())
 		edit(t, s, addHighlight)
 		_, err = s.Save(t.Context(), SaveOptions{})
-		assert.Equal(t, CodeIO, code(err))
+		assert.Equal(t, CodeReopen, code(err))
 	})
 }
 
@@ -1982,7 +1981,8 @@ func TestAnUnlockThatFailsChangesNothing(t *testing.T) {
 
 	_, _, err = st.Unlock(t.Context(), s.ID, UnlockOptions{Copy: true, Path: path})
 	assert.Equal(t, CodeInvalid, code(err))
-	require.NoError(t, os.Chtimes(path, time.Now(), time.Now()))
+	before = append(before, '\n')
+	require.NoError(t, os.WriteFile(path, before, 0o600))
 	_, _, err = st.Unlock(t.Context(), s.ID, UnlockOptions{})
 	assert.Equal(t, CodeChanged, code(err))
 	unchanged()

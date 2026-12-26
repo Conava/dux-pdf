@@ -1,6 +1,7 @@
 package session
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -47,21 +48,85 @@ const (
 	missing
 )
 
-func changedOnDisk(snap Snapshot) (onDisk, error) {
+// A slow drive sets the time of a file late, so one that only looks changed is compared by what it holds. Then the
+// document takes its new identity. A file that can't be read counts as changed. An error means that the file can't be
+// looked at, or that ctx has ended.
+func (s *Session) changedOnDisk(ctx context.Context, snap Snapshot) (onDisk, error) {
 	identity, err := identityOf(snap.Path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return missing, nil
 	case err != nil:
 		return same, diskError(err)
-	case identity != snap.Identity:
+	case identity == snap.Identity:
+		return same, nil
+	}
+	now, ok := s.stillHolds(ctx, snap.Path)
+	if err := ctx.Err(); err != nil {
+		return same, err
+	}
+	if !ok {
 		return differs, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.path == snap.Path && s.identity == snap.Identity {
+		s.identity = now
 	}
 	return same, nil
 }
 
-func unchanged(snap Snapshot) error {
-	current, err := changedOnDisk(snap)
+// stillHolds compares the file with what the document knows of it, and gives the identity it had all the while.
+func (s *Session) stillHolds(ctx context.Context, path string) (identity string, ok bool) {
+	s.mu.Lock()
+	known, opened := s.onFile, s.sources[s.base]
+	s.mu.Unlock()
+	if known == nil {
+		if opened == nil {
+			return "", false
+		}
+		sum, err := opened.file.Checksum(ctx)
+		if err != nil {
+			return "", false
+		}
+		known = &sum
+		s.mu.Lock()
+		if s.onFile == nil {
+			s.onFile = known
+		}
+		s.mu.Unlock()
+	}
+	// Some drives report the old time until the file is read.
+	for range 2 {
+		before, err := identityOf(path)
+		if err != nil || !hasChecksum(ctx, path, *known) {
+			return "", false
+		}
+		if after, err := identityOf(path); err == nil && after == before {
+			return before, true
+		}
+	}
+	return "", false
+}
+
+func hasChecksum(ctx context.Context, path string, want engine.Checksum) bool {
+	// Without O_NONBLOCK opening a named pipe would wait for a writer.
+	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() != want.Size {
+		return false
+	}
+	// The file may grow while it is read.
+	sum, err := engine.ChecksumOf(ctx, io.LimitReader(file, want.Size+1))
+	return err == nil && sum == want
+}
+
+func (s *Session) unchanged(ctx context.Context, snap Snapshot) error {
+	current, err := s.changedOnDisk(ctx, snap)
 	if err == nil && current == differs {
 		return errChanged
 	}
