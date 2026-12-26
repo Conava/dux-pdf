@@ -1258,6 +1258,12 @@ Singleton {
         leave();
         if (document?.editing)
             edited = document;
+        startVisit();
+        count();
+        Qt.callLater(bringBack);
+    }
+
+    function startVisit(): void {
         // its Undo is for the document before
         if (offering())
             ToastService.dismiss();
@@ -1268,8 +1274,6 @@ Singleton {
         sending = 0;
         counts = null;
         outdated = false;
-        count();
-        Qt.callLater(bringBack);
     }
 
     function leave(): void {
@@ -1290,6 +1294,17 @@ Singleton {
         only = "";
     }
 
+    // The document has the new version of its file, so nothing of the old one goes into it.
+    function forget(source: PdfDocument): void {
+        const tool = picked;
+        if (source === document) {
+            leave();
+            picked = tool;
+            startVisit();
+        }
+        refused = refused.filter(item => item.document !== source);
+    }
+
     function takeBox(): void {
         const annot = card?.opened ? card.annotation : null;
         if (annot?.kind !== "textbox")
@@ -1308,7 +1323,8 @@ Singleton {
     Timer {
         // once more after the last change is finished or given up, so the backend forgets it
         running: root.typing !== null || Object.keys(root.kept).length > 0 || Documents.tabs.some(root.unsent)
-        interval: Timing.holdMedium
+        // so that the backend can refuse a reload
+        interval: Documents.tabs.some(tab => tab.reloading) ? Timing.debounceShort : Timing.holdMedium
         repeat: true
         onTriggered: root.keepUnfinished()
     }

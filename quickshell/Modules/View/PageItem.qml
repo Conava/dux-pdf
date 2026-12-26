@@ -30,6 +30,12 @@ Item {
         return null;
     }
 
+    // with everything that is asked for in view
+    function isDrawn() {
+        const asked = view.tilesByPage[pageId];
+        return standIn.failed || asked !== undefined && setOf(currentSet)?.tiles === asked && setOf(currentSet).complete;
+    }
+
     function updateSets() {
         if (sets[sets.length - 1] === currentSet)
             return;

@@ -284,6 +284,7 @@ func TestDashesCalloutsAndScaledFramesOfOtherAppsStay(t *testing.T) {
 		tip  *[2]float64 // on the page
 	}{
 		"dashed":      {boxOf("", "/Rect[100 200 260 260]", "/BBox[0 0 160 60]", "2 w [6 3] 0 d 1 1 158 58 re B"+text), upright, []float64{6, 3}, nil},
+		"one length":  {boxOf("", "/Rect[100 200 260 260]", "/BBox[0 0 160 60]", "2 w [6] 0 d 1 1 158 58 re B"+text), upright, []float64{6}, nil},
 		"half size":   {boxOf("", "/Rect[100 200 260 260]", "/BBox[0 0 80 30]", "1 w [3 1.5] 0 d .5 .5 79 29 re B"+half), upright, []float64{6, 3}, nil},
 		"double size": {boxOf("", "/Rect[100 200 260 260]", "/BBox[0 0 320 120]", "4 w [12 6] 0 d 2 2 316 116 re B"+text), upright, []float64{6, 3}, nil},
 		"turned": {boxOf("/Rotate 90", "/Rect[100 200 160 360]", "/BBox[0 0 80 30]/Matrix[0 1 -1 0 0 0]", "1 w [3 1.5] 0 d .5 .5 79 29 re B"+half),
@@ -313,6 +314,11 @@ func TestDashesCalloutsAndScaledFramesOfOtherAppsStay(t *testing.T) {
 				outer := *got.Padding + *got.Border/2
 				assert.InDeltaSlice(t, area[:], []float64{got.Rect[0] - outer, got.Rect[1] - outer, got.Rect[2] + 2*outer, got.Rect[3] + 2*outer}, 0.02, what)
 				assert.Equal(t, file.dash, kept.Dash, what)
+				if len(file.dash) == 1 {
+					assert.Equal(t, []float64{file.dash[0], file.dash[0]}, got.Dash, what)
+				} else {
+					assert.Equal(t, file.dash, got.Dash, what)
+				}
 				require.Equal(t, file.tip != nil, kept.Tip != nil, what)
 				if file.tip != nil {
 					x, y := kept.Tip[0], 400-kept.Tip[1]

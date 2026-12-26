@@ -1302,7 +1302,313 @@ ShellRoot {
                 }, longerThanADoubleClick, () => {
                     eq("still open", named("Close") !== null, true);
                     named("Close").click();
-                }, () => named("Close") === null]
+                }, () => named("Close") === null],
+            "a clean document takes the new version of its file at once and stays where it was": [() => {
+                    openLong(6);
+                    const view = pagesOf();
+                    view.zoomTo(0.5);
+                    view.scrollToPage("a4", 100);
+                    kept = [view.zoom, view.scrollX, view.scrollY, window.sidebarOpen];
+                    window.openSearch();
+                    disk("d1");
+                }, () => sent("doc.reload").length > 0, () => {
+                    eq("asked for", sent("doc.reload"), [
+                        {
+                            "docId": "d1",
+                            "baseRev": 1,
+                            "discard": false,
+                            "repair": false
+                        }
+                    ]);
+                    reloaded("d2", long(6, "b"));
+                }, () => {
+                    const view = pagesOf();
+                    eq("the place", [view.zoom, view.scrollX, view.scrollY, window.sidebarOpen], kept);
+                    eq("the document", [Documents.current.docId, Documents.tabs.length, view.currentPageId], ["d2", 1, "b4"]);
+                    eq("the search is still open", window.searchOpen, true);
+                    eq("no bar", bar(), null);
+                    eq("only the old one is closed", sent("doc.close").map(params => params.docId), ["d1"]);
+                }],
+            "with fewer pages the last one is shown": [() => {
+                    openLong(6);
+                    pagesOf().scrollToPage("a6", 0);
+                    disk("d1");
+                }, () => sent("doc.reload").length > 0, () => {
+                    reloaded("d2", long(2, "b"));
+                    eq("page", pagesOf().currentPageId, "b2");
+                }],
+            "unsaved changes are only given up after a question": [() => {
+                    openLong(2);
+                    Backend.handlers.doc(state(2, {
+                        "pages": long(2, "a")
+                    }));
+                    disk("d1");
+                }, () => bar() !== null, () => {
+                    eq("nothing is loaded", sent("doc.reload"), []);
+                    named("Reload").click();
+                }, () => named("Reload file?") !== null && named("Cancel")?.enabled, () => {
+                    eq("nothing yet", sent("doc.reload"), []);
+                    named("Cancel").click();
+                }, () => named("Reload file?") === null, () => {
+                    eq("the bar stays", bar() !== null, true);
+                    named("Reload").click();
+                }, () => named("Reload file?") !== null, () => {
+                    find(item => item.objectName === "reload-accept").click();
+                }, () => sent("doc.reload").length > 0, () => {
+                    eq("given up", [sent("doc.reload")[0].discard, sent("doc.reload")[0].baseRev], [true, 2]);
+                    reloaded("d2", long(2, "b"));
+                    eq("clean", Documents.current.dirty, false);
+                }, () => bar() === null && !window.dialogOpen],
+            "a change after that answer isn't given up with it": [() => {
+                    openLong(1);
+                    Documents.current.reload(true, true, () => true, null);
+                    reply("doc.reload", {
+                        "ok": false,
+                        "code": "STALE"
+                    });
+                    eq("asked once", sent("doc.reload").length, 1);
+                    Documents.current.reload(false, true, () => true, null);
+                    reply("doc.reload", {
+                        "ok": false,
+                        "code": "STALE"
+                    });
+                    eq("without giving up it may go again", sent("doc.reload").length, 3);
+                }],
+            "a closed bar stays away until the next change": [() => {
+                    openLong(1);
+                    Backend.handlers.doc(state(2, {
+                        "pages": long(1, "a")
+                    }));
+                    disk("d1");
+                }, () => bar() !== null, () => {
+                    find(item => item.objectName === "changed-dismiss").click();
+                }, () => bar() === null, longerThanADoubleClick, () => {
+                    eq("still away", [bar(), sent("doc.reload").length], [null, 0]);
+                    disk("d1");
+                }, () => bar() !== null, () => {
+                    Backend.handlers.doc(state(2, {
+                        "pages": long(1, "a"),
+                        "savedRev": 2,
+                        "dirty": false
+                    }));
+                }, () => bar() === null],
+            "text that is being typed is kept until the question, and then goes": [() => {
+                    Documents.early = null;
+                    typeText("/a.pdf", "Hello");
+                }, () => disk("d1"), () => bar() !== null, () => {
+                    eq("nothing is loaded", sent("doc.reload"), []);
+                    named("Reload").click();
+                }, () => named("Reload file?") !== null, () => {
+                    find(item => item.objectName === "reload-accept").click();
+                }, () => {
+                    // the text went in when the question took the focus
+                    if (sent("doc.edit").length > 0 && !Backend.calls.find(call => call.method === "doc.edit").answered)
+                        reply("doc.edit", {
+                            "ok": false,
+                            "code": "EIO"
+                        });
+                    return sent("doc.reload").length > 0;
+                }, () => {
+                    reloaded("d2", long(1, "b"));
+                }, () => {
+                    eq("nothing is left of it", [EditState.typing, EditState.refused.length, EditState.drafts.length], [null, 0, 0]);
+                }],
+            "text typed while a reload runs stays in the old version": [() => {
+                    openLong(1);
+                    disk("d1");
+                }, () => sent("doc.reload").length > 0, () => {
+                    EditState.typeNew("a1", [100, 100], [100, 100]);
+                }, () => window.contentItem.Window.activeFocusItem instanceof TextEdit, () => {
+                    window.contentItem.Window.activeFocusItem.text = "Hello";
+                }, () => sent("doc.draft").length > 0, () => {
+                    window.contentItem.Window.activeFocusItem.text = "Hello again";
+                    reloaded("d2", long(1, "b"));
+                }, () => bar() !== null, () => {
+                    eq("the text", [EditState.typing?.page, EditState.typedText], ["a1", "Hello again"]);
+                    eq("the document", [Documents.current.docId, sent("doc.close").map(params => params.docId)], ["d1", ["d2"]]);
+                    named("Reload").click();
+                }, () => named("Reload file?") !== null],
+            "text begun right before a reload is asked for stays": [() => {
+                    openLong(1);
+                    disk("d1");
+                    // the decision comes first, the picture of the pages takes longer
+                    Qt.callLater(() => Qt.callLater(() => EditState.typeNew("a1", [100, 100], [100, 100])));
+                }, () => bar() !== null, () => {
+                    eq("nothing is loaded", [EditState.typing?.page, sent("doc.reload")], ["a1", []]);
+                }],
+            "changes and saves don't wait for a reload, and it isn't shown over them": [() => {
+                    openLong(1);
+                    disk("d1");
+                }, () => sent("doc.reload").length > 0, () => {
+                    Documents.current.save({
+                        "path": "/else.pdf"
+                    }, null);
+                    eq("saved", sent("doc.save").length, 1);
+                    reply("doc.save", {
+                        "ok": true
+                    });
+                    Documents.current.edit({
+                        "type": "annot.add"
+                    }, null);
+                    eq("sent", sent("doc.edit").length, 1);
+                    reloaded("d2", long(1, "b"));
+                    reply("doc.edit", {
+                        "ok": true
+                    });
+                    eq("on its way", [Documents.current.docId, sent("doc.close")[0].docId], ["d1", "d2"]);
+                }, () => bar() !== null, () => {
+                    named("Reload").click();
+                }, () => sent("doc.reload").length > 1, () => {
+                    Backend.handlers.doc(state(2, {
+                        "pages": long(1, "a")
+                    }));
+                    reloaded("d3", long(1, "b"));
+                    eq("done", [Documents.current.docId, Documents.current.dirty, sent("doc.close")[1].docId], ["d1", true, "d3"]);
+                }, () => named("Reload file?") !== null],
+            "what comes after the changes were given up isn't given up": [() => {
+                    openLong(1);
+                    Backend.handlers.doc(state(2, {
+                        "pages": long(1, "a")
+                    }));
+                    disk("d1");
+                }, () => bar() !== null, () => {
+                    named("Reload").click();
+                }, () => named("Reload file?") !== null, () => {
+                    find(item => item.objectName === "reload-accept").click();
+                }, () => sent("doc.reload").length > 0, () => {
+                    EditState.typeNew("a1", [100, 100], [100, 100]);
+                }, () => window.contentItem.Window.activeFocusItem instanceof TextEdit, () => {
+                    window.contentItem.Window.activeFocusItem.text = "Hello";
+                    reloaded("d2", long(1, "b"));
+                    eq("kept", [Documents.current.docId, EditState.typedText, bar() !== null], ["d1", "Hello", true]);
+                }],
+            "a damaged file is only loaded when the user asks": [() => {
+                    openLong(1);
+                    disk("d1");
+                }, () => sent("doc.reload").length > 0, () => reply("doc.reload", {
+                        "ok": false,
+                        "code": "REPAIR"
+                    }), () => bar() !== null, () => {
+                    named("Reload").click();
+                }, () => sent("doc.reload").length > 1, () => {
+                    eq("asked for", sent("doc.reload").map(params => params.repair), [false, true]);
+                    reloaded("d2", long(1, "b"));
+                    eq("loaded", [Documents.current.docId, Documents.current.diskNotice], ["d2", ""]);
+                }],
+            "a document that is busy is looked at when it is done": [() => {
+                    openLong(1);
+                    Documents.current.setMode("browse");
+                    disk("d1");
+                }, longerThanADoubleClick, () => {
+                    eq("nothing yet", [bar(), sent("doc.reload").length], [null, 0]);
+                    reply("doc.setMode", {
+                        "ok": true
+                    });
+                }, () => sent("doc.reload").length > 0],
+            "a tab in the background waits until it is shown": [() => {
+                    openLong(1);
+                    Documents.open(["/b.pdf"]);
+                    reply("doc.open", state(1, {
+                        "docId": "d5",
+                        "path": "/b.pdf"
+                    }));
+                    disk("d1");
+                }, longerThanADoubleClick, () => {
+                    eq("nothing yet", [bar(), sent("doc.reload").length], [null, 0]);
+                    Documents.activate(0);
+                }, () => sent("doc.reload")[0]?.docId === "d1"],
+            "a change during a reload is loaded after it": [() => {
+                    openLong(1);
+                    disk("d1");
+                }, () => sent("doc.reload").length > 0, () => {
+                    disk("d1");
+                    reply("doc.reload", {
+                        "ok": false,
+                        "code": "UNREADY"
+                    });
+                }, () => sent("doc.reload").length > 1, () => {
+                    eq("the bar isn't needed", bar(), null);
+                    reloaded("d2", long(1, "b"));
+                }, longerThanADoubleClick, () => eq("done", sent("doc.reload").length, 2)],
+            "a file that isn't complete or has the same content says nothing": [() => {
+                    openLong(1);
+                    disk("d1");
+                }, () => sent("doc.reload").length > 0, () => {
+                    reply("doc.reload", {
+                        "ok": false,
+                        "code": "UNREADY"
+                    });
+                    disk("d1");
+                }, () => sent("doc.reload").length > 1, () => reply("doc.reload", {
+                        "ok": false,
+                        "code": "SAME"
+                    }), longerThanADoubleClick, () => {
+                    eq("nothing", [bar(), ToastService.active, Documents.current.docId], [null, false, "d1"]);
+                }],
+            "a reload the user asked for that fails is told": [() => {
+                    openLong(1);
+                    disk("d1");
+                }, () => sent("doc.reload").length > 0, () => reply("doc.reload", {
+                        "ok": false,
+                        "code": "EACCES"
+                    }), () => bar() !== null, () => {
+                    eq("not told by itself", ToastService.active, false);
+                    named("Reload").click();
+                }, () => sent("doc.reload").length > 1, () => {
+                    reply("doc.reload", {
+                        "ok": false,
+                        "code": "UNREADY"
+                    });
+                    eq("told", [ToastService.message, bar() !== null], ["Couldn't reload the file", true]);
+                    ToastService.dismiss();
+                }],
+            "a new version with a password is asked for it in the same tab": [() => {
+                    openLong(1);
+                    disk("d1");
+                }, () => sent("doc.reload").length > 0, () => reply("doc.reload", {
+                        "ok": false,
+                        "code": "PASSWORD"
+                    }), () => named("This file was changed by another program. The new version needs a password.") !== null, () => {
+                    named("Reload").click();
+                    eq("closed first", [sent("doc.close").map(params => params.docId), sent("doc.open").length], [["d1"], 1]);
+                    reply("doc.close", {
+                        "ok": true
+                    });
+                    reply("doc.open", {
+                        "ok": false,
+                        "code": "PASSWORD"
+                    });
+                }, () => page() !== null && focused(field()) && bar() === null, () => {
+                    eq("one tab", Documents.tabs.length, 1);
+                    Documents.current.load("secret");
+                    reply("doc.open", sized(1, {
+                        "docId": "d2"
+                    }));
+                    eq("open", [Documents.current.docId, Documents.current.stage], ["d2", "ready"]);
+                }],
+            "a document that comes from a reload after its tab was closed is closed": [() => {
+                    openLong(1);
+                    disk("d1");
+                }, () => sent("doc.reload").length > 0, () => {
+                    Documents.close(Documents.current);
+                    reply("doc.reload", state(1, {
+                        "docId": "d2",
+                        "replaces": "d1"
+                    }));
+                    eq("closed", sent("doc.close").map(params => params.docId), ["d1", "d2"]);
+                }],
+            "the pages don't move while the bar comes and goes": [() => {
+                    openLong(6);
+                    const view = pagesOf();
+                    view.scrollToPage("a3", 50);
+                    kept = placeInWindow();
+                    Backend.handlers.doc(state(2, {
+                        "pages": long(6, "a")
+                    }));
+                    disk("d1");
+                }, () => bar() !== null, () => placeInWindow() === kept, () => {
+                    find(item => item.objectName === "changed-dismiss").click();
+                }, () => bar() === null && placeInWindow() === kept]
         })
     readonly property MainWindow window: windowLoader.item as MainWindow
     readonly property var textBox: ({
@@ -1446,6 +1752,51 @@ ShellRoot {
         reply("doc.open", sized(1, {
             "path": path
         }));
+    }
+
+    // what a step leaves for the next one
+    property var kept: null
+
+    function long(count: int, name: string): var {
+        return Array.from({
+            "length": count
+        }, (_, i) => [`${name}${i + 1}`, 600, 800, 1, 0]);
+    }
+
+    function openLong(count: int): void {
+        // a test before may have lost the connection
+        Documents.early = null;
+        Documents.open(["/a.pdf"]);
+        reply("doc.open", state(1, {
+            "pages": long(count, "a")
+        }));
+    }
+
+    function disk(docId: string): void {
+        Backend.handlers.disk({
+            "docId": docId
+        });
+    }
+
+    function reloaded(docId: string, pages: var): void {
+        reply("doc.reload", state(1, {
+            "docId": docId,
+            "replaces": "d1",
+            "pages": pages
+        }));
+    }
+
+    function bar(): Item {
+        return find(item => item instanceof ChangedBar && item.visible);
+    }
+
+    function pagesOf(): PageView {
+        return find(item => item.objectName === "pageView") as PageView;
+    }
+
+    function placeInWindow(): real {
+        const view = pagesOf();
+        return Math.round(view.mapToItem(null, 0, 0).y * view.pixelRatio) + view.geometry.tops[2] - view.scrollY;
     }
 
     function sidebarList(): Item {

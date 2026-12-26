@@ -37,6 +37,13 @@ QtObject {
     readonly property bool saving: saves > 0
     property var place: null
     property bool closed: false
+
+    // how often the file got other content, and how many of these were dealt with
+    property int diskChanges: 0
+    property int diskSeen: 0
+    // what the window says about it: nothing, "changed", or "locked" when the new version also needs a password
+    property string diskNotice: ""
+
     // Answers can outlive this object, and nothing of it can be read by then.
     readonly property var life: ({
             "over": false
@@ -48,6 +55,8 @@ QtObject {
 
     property var queue: []
     property bool busy: false
+    // changes don't wait for it, since the drive may not answer
+    property bool reloading: false
     // null while no question about the signature is open
     property var signatureWaiters: null
 
@@ -107,13 +116,7 @@ QtObject {
 
     function fill(answer: var): void {
         stage = "loading";
-        docId = answer.docId;
-        needsPassword = answer.protected ?? false;
-        canEdit = answer.canEdit ?? false;
-        editBlock = answer.editBlock ?? "";
-        tilePx = answer.tilePx;
-        pages = answer.pages;
-        applyState(answer);
+        take(answer);
         const position = answer.position;
         const page = position ? pages.findIndex(entry => entry[0] === position.page) : -1;
         if (page >= 0)
@@ -124,6 +127,22 @@ QtObject {
                 "fit": ""
             };
         stage = "ready";
+    }
+
+    function take(answer: var): void {
+        docId = answer.docId;
+        needsPassword = answer.protected ?? false;
+        canEdit = answer.canEdit ?? false;
+        editBlock = answer.editBlock ?? "";
+        tilePx = answer.tilePx;
+        pages = answer.pages;
+        applyState(answer);
+        settleDisk();
+    }
+
+    function settleDisk(): void {
+        diskSeen = diskChanges;
+        diskNotice = "";
     }
 
     function applyState(data: var): void {
@@ -140,6 +159,9 @@ QtObject {
     }
 
     function applyEvent(data: var): void {
+        // saved over the changed file, or somewhere else
+        if (data.savedRev !== savedRev || data.path !== path)
+            settleDisk();
         applyState(data);
         if (data.annotPages?.length > 0)
             annotationsChanged(data.annotPages);
@@ -249,6 +271,45 @@ QtObject {
         });
     }
 
+    // Opens the file again in this tab. Without discard it is refused while there are unsaved changes. Both versions
+    // are open when the answer comes, and may then says if the new one is taken. So nothing gets between.
+    function reload(discard: bool, repair: bool, may: var, callback: var): void {
+        enqueue({
+            "method": "doc.reload",
+            "beside": true,
+            "params": {
+                "discard": discard,
+                "repair": repair
+            },
+            // what the user gave up doesn't include a change that came after
+            "once": discard,
+            "callback": answer => {
+                if (answer.ok && !may()) {
+                    Documents.closeDocument(answer.docId, answer.path);
+                    answer = {
+                        "ok": false,
+                        "code": "UNSAVED"
+                    };
+                } else if (answer.ok) {
+                    Documents.closeDocument(docId, path);
+                    Documents.reloading(root, answer);
+                    take(answer);
+                    Documents.reloaded(root);
+                }
+                callback?.(answer);
+            }
+        });
+    }
+
+    // For a new version with a password: the tab asks for it, as for a file that is opened.
+    function reopen(): void {
+        Documents.closeDocument(docId, path);
+        load("");
+        docId = "";
+        dirty = false;
+        settleDisk();
+    }
+
     function enqueue(entry: var): void {
         queue.push(entry);
         sendNext();
@@ -261,6 +322,8 @@ QtObject {
                 continue;
             if (entry.detached)
                 saves++;
+            else if (entry.beside)
+                reloading = true;
             else
                 busy = true;
             send(entry, false, false);
@@ -280,7 +343,7 @@ QtObject {
                 return;
             }
             // Something else changed the document in between. Its event came first, so the revision is right now.
-            if (answer.code === "STALE" && !again) {
+            if (answer.code === "STALE" && !again && !entry.once) {
                 send(entry, confirmed, true);
                 return;
             }
@@ -291,6 +354,8 @@ QtObject {
     function finish(entry: var, answer: var): void {
         if (entry.detached)
             saves--;
+        else if (entry.beside)
+            reloading = false;
         else
             busy = false;
         try {

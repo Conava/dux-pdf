@@ -189,6 +189,7 @@ type Annot struct {
 	Border      *float64     `json:"border,omitempty"`
 	BorderColor *string      `json:"borderColor,omitempty"`
 	Radius      *float64     `json:"radius,omitempty"`
+	Dash        []float64    `json:"dash,omitempty"`    // lengths of the border's dashes and gaps, always an even number
 	Padding     *float64     `json:"padding,omitempty"` // from Rect to the middle of the border
 	Turns       *int         `json:"turns,omitempty"`   // quarter turns clockwise of the text on the page as shown
 	Callout     []float64    `json:"callout,omitempty"` // its line from the tip on, or only the tip when it leads straight to the box
@@ -222,7 +223,10 @@ func uiAnnot(a *doc.Annot, pageID string, geometry doc.Geometry) Annot {
 	}
 	if a.Kind == doc.TextBox {
 		out.Fill, out.Border, out.Padding = &a.Fill, &a.Border, &a.Padding
-		out.BorderColor, out.Radius = &a.BorderColor, &a.Radius
+		out.BorderColor, out.Radius, out.Dash = &a.BorderColor, &a.Radius, a.Dash
+		if len(a.Dash)%2 == 1 {
+			out.Dash = slices.Concat(a.Dash, a.Dash)
+		}
 		turns := ((geometry.Rotation-a.Rotation)%4 + 4) % 4
 		out.Turns = &turns
 		if a.Line != nil {

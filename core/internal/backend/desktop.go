@@ -27,6 +27,7 @@ type desktopModule struct {
 	socket    func() string
 	file      func(path string) string // the path of the open document that has this file, or empty
 	forget    func(discard []string)   // deletes what is kept for recovery
+	look      func()                   // compares the open files with those on disk, without waiting for it
 	terminate func()
 
 	mu     sync.Mutex
@@ -183,6 +184,7 @@ func (m *desktopModule) openFiles(paths []string) map[string]string {
 // The socket's date tells a launch which window was used last.
 func (m *desktopModule) focused(_ context.Context, w *ipc.ConnWriter, req ipc.Request, _ *ipc.Subscriber) {
 	_ = os.Chtimes(m.socket(), time.Time{}, time.Now())
+	m.look()
 	respond(w, req, nil)
 }
 

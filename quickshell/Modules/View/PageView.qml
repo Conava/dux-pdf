@@ -309,6 +309,36 @@ Item {
         return range;
     }
 
+    // The document is about to become docId with these pages, and the view stays where it is.
+    function follow(docId, next) {
+        const old = document?.docId ?? "";
+        const fitted = indexById[fitPages[old]];
+        if (fitted !== undefined)
+            fitPages = Object.assign({}, fitPages, {
+                [docId]: next[Math.min(fitted, next.length - 1)][0]
+            });
+        shownDocument = docId;
+    }
+
+    // Until the pages in view are drawn, the picture taken last covers them.
+    function capture(then) {
+        cover.capture(then);
+    }
+
+    function coverPages() {
+        cover.show();
+    }
+
+    function drawn() {
+        const [first, last] = Geometry.visible(geometry, scrollY, scrollY + viewHeight);
+        for (let i = first; i <= last; i++) {
+            const item = pageItems.itemFor(pages[i]?.[0]);
+            if (!item?.isDrawn())
+                return false;
+        }
+        return true;
+    }
+
     function applyGeometry() {
         const before = shownGeometry;
         const docId = document?.docId ?? "";
@@ -525,6 +555,8 @@ Item {
         }
 
         Item {
+            id: sheet
+
             parent: flickable
             x: root.subpixel.x
             y: root.subpixel.y
@@ -540,6 +572,17 @@ Item {
             }
 
             Repeater {
+                id: pageItems
+
+                function itemFor(id) {
+                    for (let i = 0; i < count; i++) {
+                        const item = itemAt(i) as PageItem;
+                        if (item?.pageId === id)
+                            return item;
+                    }
+                    return null;
+                }
+
                 model: ScriptModel {
                     values: {
                         const [first, last] = root.near.split(":").map(Number);
@@ -579,6 +622,13 @@ Item {
                 onScaleChanged: delta => root.zoomTo(root.zoom * delta, centroid.position.x, centroid.position.y)
             }
         }
+    }
+
+    PageCover {
+        id: cover
+
+        view: root
+        pages: sheet
     }
 
     Selection {

@@ -127,6 +127,7 @@ Item {
         lineColor: EditState.typedLook.borderColor
         lineWidth: EditState.typedLook.border
         corners: EditState.typedLook.radius
+        dash: root.typing?.before?.dash ?? []
         padding: root.typing?.before?.padding ?? Logic.boxPadding
         toView: root.toView
     }

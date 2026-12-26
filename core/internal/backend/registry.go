@@ -23,13 +23,13 @@ var Methods = spec.Methods{
 	{Name: "ping", Group: "core", Desc: "Liveness check"},
 	{Name: "version", Group: "core", Desc: "Backend and API version"},
 	{Name: "describe", Group: "core", Desc: "List all IPC methods and their params"},
-	{Name: "subscribe", Group: "core", Desc: "Subscribe to event topics", Params: []spec.Param{optList("topics", "ui, doc, annots, search, tiles, recovery, original, colorScheme; default ui")}},
+	{Name: "subscribe", Group: "core", Desc: "Subscribe to event topics", Params: []spec.Param{optList("topics", "ui, doc, annots, search, tiles, disk, recovery, original, colorScheme; default ui")}},
 	{Name: "unsubscribe", Group: "core", Desc: "Unsubscribe from event topics", Params: []spec.Param{optList("topics", "topics to drop")}},
 
 	{Name: "ui.show", Group: "ui", Desc: "Bring the window to the front"},
 	{Name: "ui.open", Group: "ui", Desc: "Open files as tabs", Params: []spec.Param{optList("paths", "absolute paths or file:// addresses"), opt("new", "also start a new document")}},
 	{Name: "ui.reveal", Group: "ui", Desc: "Show those of the files that the window has open, and list them in the answer", Params: []spec.Param{optList("paths", "absolute paths or file:// addresses"), opt("others", "ask the app's other windows instead")}},
-	{Name: "ui.focused", Group: "ui", Desc: "The window has the keyboard; files from outside go to the one used last"},
+	{Name: "ui.focused", Group: "ui", Desc: "The window has the keyboard; files from outside go to the one used last, and the open files are compared with those on disk"},
 	{Name: "ui.quit", Group: "ui", Desc: "Close the window after it has asked about unsaved changes; CANCELED when the user keeps it or something was opened meanwhile", Params: []spec.Param{opt("confirmed", "the window's yes; UNSAVED while a document has changes nobody gave up"), optList("discard", "ids of the documents whose changes the user gives up"), opt("seen", "n of the last show or open event the window got; OPENED with the latest n when there is a newer one")}},
 	{Name: "ui.stay", Group: "ui", Desc: "Answer to ui.quit: the user keeps the window"},
 
@@ -45,6 +45,7 @@ var Methods = spec.Methods{
 	{Name: "doc.draft", Group: "doc", Desc: "Keep what the user hasn't finished yet for the case of a crash", Params: []spec.Param{docID, baseRev, optList("ops", "operations as in doc.edit, in place of those before; none when nothing is unfinished")}},
 	{Name: "doc.save", Group: "doc", Desc: "Save to the document's file", Params: []spec.Param{docID, opt("path", "absolute path or file:// address to save as, replacing a file that is there"), opt("overwrite", "although another program changed the document's file"), signed}},
 	{Name: "doc.unlock", Group: "doc", Desc: "Remove the file's restrictions, in a copy or in the file itself", Params: []spec.Param{docID, req("as", "copy or same"), opt("path", "absolute path or file:// address for the result"), signed}},
+	{Name: "doc.reload", Group: "doc", Desc: "Open the document's file again after a disk event, as another document; close the one that isn't shown. UNREADY while it isn't complete, SAME without other content", Params: []spec.Param{docID, baseRev, opt("discard", "ignore unsaved changes, else UNSAVED"), opt("repair", "take a damaged file, else REPAIR")}},
 
 	{Name: "page.info", Group: "page", Desc: "Lines of text, links and annotations of a page", Params: []spec.Param{docID, req("page", "page id")}},
 	{Name: "view.set", Group: "page", Desc: "The pictures a view needs; they follow on the tiles topic", Params: []spec.Param{docID, req("channel", "pages, sidebar or grid"), req("seq", "number of this list"), opt("replaces", "seq of the list before"), opt("scale", "device pixels per point"), req("pages", "list of {page, rev, fit, tiles}")}},

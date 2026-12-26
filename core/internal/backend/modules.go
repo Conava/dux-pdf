@@ -71,6 +71,7 @@ func (b *Backend) newModules() []module {
 			return own.Path
 		},
 		forget:    store.DropKept,
+		look:      store.LookAtFiles,
 		terminate: func() { _ = syscall.Kill(os.Getpid(), syscall.SIGTERM) },
 	}
 	ui.takeOpenEnv()

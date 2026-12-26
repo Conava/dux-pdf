@@ -21,13 +21,15 @@ FloatingWindow {
     readonly property PdfDocument readyDocument: current?.ready ? current : null
     property PdfDocument shownDocument: null
     property bool switching: false
+    // while the shown document takes the new version of its file
+    property bool reloading: false
 
     readonly property var runtimeWindow: window
     readonly property bool suspended: !visible || runtimeWindow.minimized === true || settingsLoader.covering
     readonly property bool compact: root.width < compactBelow
     readonly property real compactBelow: 720
     readonly property real dropAlpha: 0.9
-    readonly property bool dialogOpen: propertiesDialog.opened || saveFlow.opened || signatureDialog.opened || restrictedDialog.opened
+    readonly property bool dialogOpen: propertiesDialog.opened || saveFlow.opened || signatureDialog.opened || restrictedDialog.opened || reloadFlow.opened
     // these need the window, even after the compositor closed it
     readonly property bool asking: (saveFlow.question !== null && saveFlow.question.kind !== "interrupted") || signatureDialog.visible
     property bool quitting: false
@@ -115,6 +117,17 @@ FloatingWindow {
             "y": top.y,
             "zoom": pageView.zoom
         }, null);
+    }
+
+    // The pages stay where they are in the window while the bar above them comes and goes.
+    function holdPages(taken: real): void {
+        if (switching || !shownDocument)
+            return;
+        const [docId, scale, at] = [pageView.shownDocument, pageView.pageScale, pageView.scrollY];
+        Qt.callLater(() => {
+            if (docId === pageView.shownDocument && scale === pageView.pageScale)
+                pageView.scrollTo(pageView.scrollX, at + taken * pageView.pixelRatio);
+        });
     }
 
     function restorePlace(): void {
@@ -487,6 +500,20 @@ FloatingWindow {
             if (document === window.shownDocument)
                 window.restorePlace();
         }
+        function onReloading(document, answer) {
+            EditState.forget(document);
+            if (document !== window.shownDocument)
+                return;
+            pageView.coverPages();
+            window.reloading = true;
+            pageView.follow(answer.docId, answer.pages);
+        }
+        function onReloaded(document) {
+            if (document !== window.shownDocument)
+                return;
+            window.reloading = false;
+            EditState.count();
+        }
     }
 
     Connections {
@@ -677,6 +704,7 @@ FloatingWindow {
                     readonly property real reserve: Math.max((editLoader.item as EditDock)?.reserve ?? 0, (boxLoader.item as EditDock)?.reserve ?? 0)
 
                     anchors.top: parent.top
+                    anchors.topMargin: changedBar.reserve
                     anchors.bottom: parent.bottom
                     anchors.left: parent.left
                     anchors.leftMargin: window.compact ? 0 : sidebarPanel.taken
@@ -698,7 +726,7 @@ FloatingWindow {
                         anchors.fill: parent
                         visible: !window.gridOpen
                         document: window.shownDocument
-                        suspended: window.suspended || window.switching || window.gridOpen
+                        suspended: window.suspended || window.switching || window.reloading || window.gridOpen
                         onScrollYChanged: placeTimer.restart()
                         onZoomChanged: placeTimer.restart()
                         // let go of while it still has its document, or the bindings warn when the window closes
@@ -807,6 +835,29 @@ FloatingWindow {
 
                         anchors.centerIn: parent
                         visible: window.current?.stage === "loading" && !window.current.unlocking && !waiting.running
+                    }
+                }
+
+                // It lies above the stage, which makes room for it.
+                ChangedBar {
+                    id: changedBar
+
+                    property real taken: 0
+
+                    anchors.top: parent.top
+                    anchors.left: stage.left
+                    anchors.right: stage.right
+                    shown: (window.shownDocument?.diskNotice ?? "") !== ""
+                    locked: window.shownDocument?.diskNotice === "locked"
+                    reloadEnabled: reloadFlow.possible
+                    onReserveChanged: {
+                        window.holdPages(reserve - taken);
+                        taken = reserve;
+                    }
+                    onReloadRequested: reloadFlow.request()
+                    onDismissed: {
+                        reloadFlow.dismiss();
+                        root.forceActiveFocus();
                     }
                 }
 
@@ -1047,6 +1098,15 @@ FloatingWindow {
 
         SignatureDialog {
             id: signatureDialog
+        }
+
+        ReloadFlow {
+            id: reloadFlow
+
+            saving: saveFlow
+            document: window.shownDocument
+            held: window.dialogOpen
+            onStarting: then => pageView.capture(then)
         }
     }
 

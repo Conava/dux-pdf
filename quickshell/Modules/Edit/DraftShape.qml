@@ -106,6 +106,7 @@ Item {
         lineColor: look.borderColor ?? "transparent"
         lineWidth: look.border
         corners: look.radius
+        dash: root.annot.dash ?? []
         padding: Logic.frameReach(root.annot) > 0 ? root.annot.padding ?? Logic.boxPadding : 0
         toView: root.toView
     }

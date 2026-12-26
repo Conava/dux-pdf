@@ -106,6 +106,9 @@ type Session struct {
 
 	// damaged has the files that failed saves of this document damaged. Guarded by mu.
 	damaged []damage
+	lookout lookout
+
+	replaces string // the id of the document this is the new version of, for which it waits to be closed
 }
 
 type Mutation struct {
@@ -391,6 +394,7 @@ func (s *Session) Saved(snap Snapshot, path, identity string) {
 	s.mu.Unlock()
 	s.keep(doc.Record{Action: doc.ActionSaved, Rev: snap.Rev - 1}, saved)
 	if moved {
+		s.watch()
 		s.store.addRecent(path)
 	}
 	s.store.Publish("doc", event)

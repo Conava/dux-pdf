@@ -47,6 +47,9 @@ Singleton {
     signal signatureQuestion(var request)
     signal restrictionQuestion(PdfDocument document)
     signal replaced(PdfDocument document)
+    // Before and after a document takes the new version of its file. answer is that of the backend.
+    signal reloading(PdfDocument document, var answer)
+    signal reloaded(PdfDocument document)
     // somebody asked for a document, maybe for one that is in front already
     signal opened
 
@@ -209,7 +212,7 @@ Singleton {
             } : raw;
             if (!life.over)
                 callback(answer);
-            else if (["doc.open", "doc.new", "doc.unlock"].includes(method))
+            else if (["doc.open", "doc.new", "doc.unlock", "doc.reload"].includes(method))
                 keepOrphan(answer);
         } : null);
     }
@@ -430,6 +433,11 @@ Singleton {
 
     Component.onCompleted: {
         Backend.subscribe("doc", event => find(event.docId)?.applyEvent(event));
+        Backend.subscribe("disk", event => {
+            const document = find(event.docId);
+            if (document)
+                document.diskChanges++;
+        });
         Backend.subscribe("annots", event => find(event.docId)?.annotsFound(event));
         Backend.subscribe("search", event => find(event.docId)?.searchFound(event));
         Backend.subscribe("original", addOriginal);

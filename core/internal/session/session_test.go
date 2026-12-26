@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -17,6 +18,7 @@ import (
 	"github.com/Conava/dux-pdf/core/internal/doc"
 	"github.com/Conava/dux-pdf/core/internal/engine"
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
+	"github.com/Conava/dux-pdf/core/internal/watch"
 )
 
 // Compiling PDFium takes 2 s, so the tests share the result.
@@ -29,6 +31,9 @@ func TestMain(m *testing.M) {
 	}
 	compiled, _ = os.MkdirTemp("", "dpdf-session")
 	os.Setenv("XDG_RUNTIME_DIR", filepath.Join(compiled, "runtime"))
+	// Most tests change files as another program would, and some replace what looks at files.
+	addWatch = func(*watch.Watcher, func(), ...string) (func(), error) { return func() {}, nil }
+	watch.Quiet = 100 * time.Millisecond
 	code := m.Run()
 	os.RemoveAll(compiled)
 	os.Exit(code)

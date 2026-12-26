@@ -172,3 +172,31 @@ func TestWhatFailsOnDiskReachesTheWindowWithItsCode(t *testing.T) {
 		}
 	}
 }
+
+func TestARebuiltFileIsReloadedOverTheSocket(t *testing.T) {
+	b := startBackend(t)
+	disk := events(t, b, "disk")
+	opened := openFixture(t, b, pdftest.Text(5))
+	id, path := opened["docId"], opened["path"].(string)
+	call(t, b, "position.set", map[string]any{"docId": id, "page": pageID(opened, 2), "y": 120.0, "zoom": 1.5})
+	assert.Equal(t, "SAME", call(t, b, "doc.reload", map[string]any{"docId": id, "baseRev": 1})["code"])
+	assert.Equal(t, "INVALID", call(t, b, "doc.reload", map[string]any{"docId": id})["code"])
+
+	require.NoError(t, os.WriteFile(path, pdftest.Text(4), 0o600))
+	assert.Equal(t, map[string]any{"docId": id}, next(t, disk))
+	reloaded := ok(t, b, "doc.reload", map[string]any{"docId": id, "baseRev": 1})
+	assert.Equal(t, id, reloaded["replaces"])
+	assert.Equal(t, path, reloaded["path"])
+	assert.Equal(t, "browse", reloaded["mode"])
+	assert.Len(t, reloaded["pages"], 4)
+	assert.Equal(t, map[string]any{"page": pageID(reloaded, 2), "y": 120.0, "zoom": 1.5}, reloaded["position"])
+	ok(t, b, "doc.close", map[string]any{"docId": id})
+
+	// The watch stays with the folder that is moved away.
+	dir := filepath.Dir(path)
+	require.NoError(t, os.Rename(dir, dir+".old"))
+	require.NoError(t, os.Mkdir(dir, 0o700))
+	require.NoError(t, os.WriteFile(path, pdftest.Text(1), 0o600))
+	ok(t, b, "ui.focused", map[string]any{})
+	assert.Equal(t, map[string]any{"docId": reloaded["docId"]}, next(t, disk))
+}

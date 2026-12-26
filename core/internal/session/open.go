@@ -21,6 +21,7 @@ import (
 	"github.com/Conava/dux-pdf/core/internal/engine"
 	"github.com/Conava/dux-pdf/core/internal/recovery"
 	"github.com/Conava/dux-pdf/core/internal/tiles"
+	"github.com/Conava/dux-pdf/core/internal/watch"
 )
 
 type Config struct {
@@ -47,6 +48,9 @@ type Store struct {
 	mu      sync.Mutex
 	open    map[string]*Session
 	lastDoc int
+
+	watcher   watch.Watcher
+	unwatched sync.Once // tells that a file can't be watched
 
 	running sync.WaitGroup // scans, saves and writes of the recent list
 }
@@ -83,8 +87,9 @@ func (st *Store) Open(ctx context.Context, path, password string) (s *Session, e
 
 func (st *Store) list(s *Session) {
 	st.mu.Lock()
-	defer st.mu.Unlock()
 	st.open[s.ID] = s
+	st.mu.Unlock()
+	s.watch()
 }
 
 // The caller lists or releases the document.
@@ -241,8 +246,10 @@ func (st *Store) At(path string) *Session {
 
 // at doesn't ask the disk about the open files: one of them may be on a drive that doesn't answer any more.
 func (st *Store) at(p place) *Session {
-	for _, s := range st.all() {
-		if s.has(p) {
+	open := st.all()
+	for _, s := range open {
+		waits := slices.ContainsFunc(open, func(other *Session) bool { return other.ID == s.replaces })
+		if !waits && s.has(p) {
 			return s
 		}
 	}
@@ -345,23 +352,33 @@ func (st *Store) Close(docID string, discard bool) error {
 	if err != nil {
 		return err
 	}
+	return st.closeIf(s, func() error {
+		if s.history.Dirty() && !discard {
+			return newError(CodeInvalid, "the document has unsaved changes")
+		}
+		return nil
+	})
+}
+
+// closeIf asks may with changing and mu held, so nothing changes between the answer and the close.
+func (st *Store) closeIf(s *Session, may func() error) error {
 	s.changing.Lock()
 	defer s.changing.Unlock()
 	s.mu.Lock()
-	dirty, closed := s.history.Dirty(), s.closed
-	s.closed = closed || !dirty || discard
+	err := noDocument(s.ID)
+	if !s.closed {
+		err = may()
+	}
+	s.closed = s.closed || err == nil
 	s.mu.Unlock()
-	switch {
-	case closed:
-		return noDocument(docID)
-	case dirty && !discard:
-		return newError(CodeInvalid, "the document has unsaved changes")
+	if err != nil {
+		return err
 	}
 	st.mu.Lock()
-	delete(st.open, docID)
+	delete(st.open, s.ID)
 	st.mu.Unlock()
 	if st.Closed != nil {
-		st.Closed(docID)
+		st.Closed(s.ID)
 	}
 	// It may still be copying the files that are closed next.
 	if s.kept.journal != nil {
@@ -386,6 +403,7 @@ func (st *Store) release(s *Session) {
 }
 
 func (st *Store) Shutdown() {
+	st.watcher.Close()
 	st.mu.Lock()
 	for _, s := range st.open {
 		s.cancel()

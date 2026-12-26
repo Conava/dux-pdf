@@ -15,6 +15,7 @@ type saveModule struct{ store *session.Store }
 func (m *saveModule) Routes(mux *ipc.Mux) {
 	mux.Handle("doc.save", withSession(m.store, m.save))
 	mux.Handle("doc.unlock", withSession(m.store, m.unlock))
+	mux.Handle("doc.reload", withSession(m.store, m.reload))
 }
 
 func (m *saveModule) save(ctx context.Context, s *session.Session, p map[string]any) (map[string]any, error) {
@@ -54,5 +55,21 @@ func (m *saveModule) unlock(ctx context.Context, s *session.Session, p map[strin
 	if replaces != "" {
 		answer["replaces"] = replaces
 	}
+	return answer, nil
+}
+
+func (m *saveModule) reload(ctx context.Context, s *session.Session, p map[string]any) (map[string]any, error) {
+	base, err := params.Int(p, "baseRev")
+	if err != nil {
+		return nil, codedError{"INVALID", err.Error()}
+	}
+	reloaded, err := m.store.Reload(ctx, s.ID, base, session.ReloadOptions{
+		Discard: params.BoolOpt(p, "discard", false), Repair: params.BoolOpt(p, "repair", false),
+	})
+	if err != nil {
+		return nil, err
+	}
+	answer := reloaded.Document()
+	answer["replaces"] = s.ID
 	return answer, nil
 }

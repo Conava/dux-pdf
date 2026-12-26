@@ -1018,7 +1018,8 @@ func sides(box [4]float64) (long, short float64) {
 }
 
 // callout finds the largest closed shape around all of the text, and what it is drawn with. The end of a line that is
-// farthest from it is the tip. Boxes is in the units of the appearance.
+// farthest from it is the tip. found and edge are in the units of the
+// appearance.
 func (r *annotReader) callout(to *placement) (found *paint, edge [4]float64, line *leader) {
 	if to == nil {
 		return nil, edge, nil

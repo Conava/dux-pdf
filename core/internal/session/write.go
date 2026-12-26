@@ -78,28 +78,14 @@ func (s *Session) changedOnDisk(ctx context.Context, snap Snapshot) (onDisk, err
 
 // stillHolds compares the file with what the document knows of it, and gives the identity it had all the while.
 func (s *Session) stillHolds(ctx context.Context, path string) (identity string, ok bool) {
-	s.mu.Lock()
-	known, opened := s.onFile, s.sources[s.base]
-	s.mu.Unlock()
-	if known == nil {
-		if opened == nil {
-			return "", false
-		}
-		sum, err := opened.file.Checksum(ctx)
-		if err != nil {
-			return "", false
-		}
-		known = &sum
-		s.mu.Lock()
-		if s.onFile == nil {
-			s.onFile = known
-		}
-		s.mu.Unlock()
+	known, ok := s.knownContent(ctx)
+	if !ok {
+		return "", false
 	}
 	// Some drives report the old time until the file is read.
 	for range 2 {
 		before, err := identityOf(path)
-		if err != nil || !hasChecksum(ctx, path, *known) {
+		if err != nil || !hasChecksum(ctx, path, known) {
 			return "", false
 		}
 		if after, err := identityOf(path); err == nil && after == before {
@@ -109,15 +95,36 @@ func (s *Session) stillHolds(ctx context.Context, path string) (identity string,
 	return "", false
 }
 
+// knownContent is what the file held when the document read or wrote it.
+func (s *Session) knownContent(ctx context.Context) (engine.Checksum, bool) {
+	s.mu.Lock()
+	known, opened := s.onFile, s.sources[s.base]
+	s.mu.Unlock()
+	if known != nil {
+		return *known, true
+	}
+	if opened == nil {
+		return engine.Checksum{}, false
+	}
+	sum, err := opened.file.Checksum(ctx)
+	if err != nil {
+		return engine.Checksum{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.onFile == nil {
+		s.onFile = &sum
+	}
+	return *s.onFile, true
+}
+
 func hasChecksum(ctx context.Context, path string, want engine.Checksum) bool {
-	// Without O_NONBLOCK opening a named pipe would wait for a writer.
-	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NONBLOCK, 0)
+	file, info, err := openRegular(path)
 	if err != nil {
 		return false
 	}
 	defer file.Close()
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Size() != want.Size {
+	if info.Size() != want.Size {
 		return false
 	}
 	// The file may grow while it is read.
