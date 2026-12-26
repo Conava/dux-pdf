@@ -82,7 +82,7 @@ func TestAWriteThatNeverFinishedCostsOnlyItself(t *testing.T) {
 	for cut := range last {
 		tails[fmt.Sprintf("cut at %d", cut)] = last[:cut]
 	}
-	for _, cut := range []int{1, 4, 20, len(last) - 1} {
+	for _, cut := range []int{1, 4, 20, len(last) - 8} {
 		tails[fmt.Sprintf("cut at %d, then zeros", cut)] = slices.Concat(last[:cut], make([]byte, 4096))
 	}
 	for name, tail := range tails {
