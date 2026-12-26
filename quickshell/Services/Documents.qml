@@ -29,7 +29,8 @@ Singleton {
     // {docId, path} of documents whose tab was gone when they arrived
     property var orphans: []
     // {kind, id, path, kept} of files whose saving a crash cut off, until the user has read where the original is. They
-    // are questions of SaveFlow. After a try to put one back that failed they also have {code, damaged}.
+    // are questions of SaveFlow. After a try to put one back that failed they also have {code, damaged}. later has the
+    // paths of further copies, if there are any.
     property var originals: []
     // ids of those that are being put back into their files
     property var restoring: []
@@ -359,7 +360,11 @@ Singleton {
             if (answer.ok)
                 ToastService.show(I18n.tr("Original restored", "toast"), answer.replaced ? {
                     "actionLabel": I18n.tr("Show replaced version", "button that shows a file in the file manager"),
-                    "action": () => showKept(answer.replaced)
+                    "action": () => showKept(answer.replaced),
+                    // until then the backend keeps that copy for good
+                    "seen": () => Backend.call("original.told", {
+                            "id": id
+                        }, null)
                 } : null);
         });
     }

@@ -985,6 +985,7 @@ FloatingWindow {
             // a dialog shows it above itself
             shown: ToastService.active && !window.dialogOpen
             onActionTriggered: ToastService.runAction()
+            onActionShown: ToastService.actionShown()
         }
 
         MoreMenu {

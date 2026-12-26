@@ -359,10 +359,16 @@ shot original-restored
 expect "it replaced nothing that can be shown" [ -z "$(place "Show replaced version")" ]
 crash_app
 leave 5 "$long"
+sleep 0.1
+leave 7 "$long" # of a second save that was cut off
+echo damaged >"$backups/7/${long##*/}"
 echo newer >"$long"
 launch_app
-wait_until "the message about a file that is there" 20 told "$backups/5/${long##*/}"
+wait_until "one message about a file that is there" 20 told "$backups/5/${long##*/}"
+sleep 0.6
+shot original-later
 narrow
+shot original-later-narrow
 click save-restore
 wait_until "a button for what was replaced" 10 placed "Show replaced version"
 sleep 0.5

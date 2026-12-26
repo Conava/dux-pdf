@@ -31,8 +31,10 @@ type originalModule struct {
 	end    context.CancelFunc
 
 	mu     sync.Mutex
-	untold []untold       // until the interface says that the user has read it
-	taken  sync.WaitGroup // out of untold, to be told or put back
+	untold []untold // until the interface says that the user has read it
+	// by id, until the interface says that it has shown the replaced version
+	replaced map[string]*session.Original
+	taken    sync.WaitGroup // out of untold, to be told or put back
 }
 
 // untold also has why it couldn't be put back, if that was tried.
@@ -43,7 +45,7 @@ type untold struct {
 }
 
 func newOriginalModule(store *session.Store, bus *ipc.EventBus) *originalModule {
-	m := &originalModule{store: store, bus: bus}
+	m := &originalModule{store: store, bus: bus, replaced: map[string]*session.Original{}}
 	m.ended, m.end = context.WithCancel(context.Background())
 	return m
 }
@@ -85,6 +87,13 @@ func (m *originalModule) found(original untold) {
 
 func (m *originalModule) tell(original untold) {
 	event := map[string]any{"id": original.ID, "path": pathname.Text(original.Path), "kept": pathname.Text(original.Kept)}
+	if len(original.Later) > 0 {
+		later := make([]string, len(original.Later))
+		for i, path := range original.Later {
+			later[i] = pathname.Text(path)
+		}
+		event["later"] = later
+	}
 	if original.code != "" {
 		event["code"], event["damaged"] = original.code, original.damaged
 	}
@@ -107,6 +116,16 @@ func (m *originalModule) take(req ipc.Request) (*session.Original, error) {
 }
 
 func (m *originalModule) told(_ context.Context, w *ipc.ConnWriter, req ipc.Request, _ *ipc.Subscriber) {
+	id := params.StringOpt(req.Params, "id", "")
+	m.mu.Lock()
+	restored := m.replaced[id]
+	delete(m.replaced, id)
+	m.mu.Unlock()
+	if restored != nil {
+		restored.ToldReplaced()
+		answer(w, req, nil, nil)
+		return
+	}
 	original, err := m.take(req)
 	if err == nil {
 		original.Told()
@@ -126,6 +145,9 @@ func (m *originalModule) restore(_ context.Context, w *ipc.ConnWriter, req ipc.R
 			m.found(untold{original, errorCode(err), errors.As(err, &failed) && failed.Kept != ""})
 		} else if original.Replaced != "" {
 			fields = map[string]any{"replaced": pathname.Text(original.Replaced)}
+			m.mu.Lock()
+			m.replaced[original.ID] = original
+			m.mu.Unlock()
 		}
 		m.taken.Done()
 	}

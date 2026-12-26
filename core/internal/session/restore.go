@@ -27,7 +27,7 @@ func (st *Store) Restore(ctx context.Context, o *Original) error {
 	if err := awaitDrive(ctx, o.Path); err != nil {
 		return err
 	}
-	return whileLocked(o.Path, func() error { return st.restoreLocked(o) })
+	return whileLocked(o.Path, func(bool) error { return st.restoreLocked(o) })
 }
 
 // awaitDrive doesn't wait longer than answerLimit. Its goroutine does.
@@ -55,6 +55,10 @@ func (st *Store) restoreLocked(o *Original) error {
 	if err != nil {
 		return newError(CodeNotFound, "the original is gone: %v", err)
 	}
+	if _, err := os.Lstat(notePath(filepath.Dir(o.Kept))); errors.Is(err, fs.ErrNotExist) {
+		// Another window saved all of the document meanwhile.
+		return errChanged
+	}
 	file, err := os.Stat(o.Path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -77,6 +81,7 @@ func (st *Store) restoreLocked(o *Original) error {
 	if err != nil {
 		return err
 	}
+	o.toldLater()
 	discard(o.Kept)
 	o.Release()
 	return nil
@@ -124,10 +129,11 @@ func (st *Store) exchange(o *Original, before os.FileInfo) error {
 	case hasContent(file, original):
 		return nil
 	}
-	replaced, err := copyOpen(path, file)
+	replaced, inUse, err := copyOpen(path, file)
 	if err != nil {
 		return diskError(err)
 	}
+	defer inUse.Close()
 	syncBackup(filepath.Dir(replaced))
 	log.Infof("%s gets its original back, what was in it is kept in %s", path, replaced)
 	identity := atomicfile.Identity(before)
@@ -162,7 +168,9 @@ func (st *Store) exchange(o *Original, before os.FileInfo) error {
 		var restoreErr error
 		if !unchangedWhile(file, func() bool { return isHalfWritten(file, original, replaced) }) {
 			var theirs string
-			if theirs, restoreErr = copyOpen(path, file); restoreErr == nil {
+			var inUse *os.File
+			if theirs, inUse, restoreErr = copyOpen(path, file); restoreErr == nil {
+				defer inUse.Close()
 				log.Infof("another program may have written to %s too, what was in it then is kept in %s", path, theirs)
 				if !unchangedWhile(file, func() bool { return hasContent(file, theirs) }) {
 					return errChanged
@@ -192,9 +200,9 @@ func (st *Store) stillTheirs(path, content, before string) {
 	}
 }
 
-func copyOpen(path string, file *os.File) (string, error) {
+func copyOpen(path string, file *os.File) (backup string, inUse *os.File, err error) {
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	return keepCopy(path, file)
 }

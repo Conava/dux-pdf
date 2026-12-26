@@ -98,9 +98,7 @@ func TestAnOriginalIsPutBackOverTheSocket(t *testing.T) {
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Equal(t, "the original", string(data))
-	for _, method := range []string{"original.restore", "original.told"} {
-		assert.Equal(t, "NOTFOUND", call(t, b, method, map[string]any{"id": event["id"]})["code"])
-	}
+	assert.Equal(t, "NOTFOUND", call(t, b, "original.restore", map[string]any{"id": event["id"]})["code"])
 	b = again(t, b)
 	told = events(t, b, "original")
 	select {
@@ -116,6 +114,55 @@ func TestAnOriginalIsPutBackOverTheSocket(t *testing.T) {
 	next(t, events(t, b, "original"))
 	assert.NotContains(t, ok(t, b, "original.restore", map[string]any{"id": "2"}), "replaced", "the file was gone")
 	assert.Equal(t, "the original", read(t, path))
+}
+
+func TestAFileWhoseSavingWasCutOffTwiceHasOneMessage(t *testing.T) {
+	b := startBackend(t)
+	path := filepath.Join(t.TempDir(), "report\xff.pdf")
+	require.NoError(t, os.WriteFile(path, []byte("cut again"), 0o600))
+	first := leaveOriginal(t, "2", path, "the original")
+	long := time.Now().Add(-time.Hour)
+	require.NoError(t, os.Chtimes(filepath.Join(filepath.Dir(first), ".path"), long, long))
+	second := leaveOriginal(t, "1", path, "cut")
+	told := events(t, b, "original")
+	event := next(t, told)
+	assert.Equal(t, []any{first, []any{second}}, []any{event["kept"], event["later"]})
+
+	replaced := ok(t, b, "original.restore", map[string]any{"id": event["id"]})["replaced"]
+	require.IsType(t, "", replaced)
+	assert.Equal(t, "cut again", read(t, replaced.(string)))
+	assert.Equal(t, "the original", read(t, path))
+	assert.Equal(t, "cut", read(t, second))
+	b = again(t, b)
+	select {
+	case event := <-events(t, b, "original"):
+		t.Fatalf("another message: %v", event)
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+func TestAStartDeletesWhatTheUserHasKnownOfForAMonth(t *testing.T) {
+	b := startBackend(t)
+	path := filepath.Join(t.TempDir(), "report.pdf")
+	require.NoError(t, os.WriteFile(path, []byte("cut"), 0o600))
+	kept := leaveOriginal(t, "1", path, "the original")
+	event := next(t, events(t, b, "original"))
+	ok(t, b, "original.told", map[string]any{"id": event["id"]})
+	b = again(t, b)
+	events(t, b, "original")
+	time.Sleep(300 * time.Millisecond)
+	assert.FileExists(t, kept)
+
+	long := time.Now().Add(-31 * 24 * time.Hour)
+	for _, file := range []string{kept, filepath.Join(filepath.Dir(kept), ".told"), filepath.Dir(kept)} {
+		require.NoError(t, os.Chtimes(file, long, long))
+	}
+	b = again(t, b)
+	events(t, b, "original")
+	require.Eventually(t, func() bool {
+		_, err := os.Lstat(filepath.Dir(kept))
+		return os.IsNotExist(err)
+	}, time.Minute, 10*time.Millisecond)
 }
 
 func read(t *testing.T, path string) string {
@@ -202,4 +249,20 @@ func TestTheFolderOfAKeptOriginalOpens(t *testing.T) {
 
 	t.Setenv("PATH", t.TempDir())
 	assert.Equal(t, "NOAPP", call(t, b, "original.show", map[string]any{"path": kept})["code"])
+}
+
+func TestTheReplacedVersionAgesOnlyOnceTheUserHasBeenToldOfIt(t *testing.T) {
+	b := startBackend(t)
+	path := filepath.Join(t.TempDir(), "report.pdf")
+	require.NoError(t, os.WriteFile(path, []byte("newer"), 0o600))
+	leaveOriginal(t, "1", path, "the original")
+	event := next(t, events(t, b, "original"))
+	answer := ok(t, b, "original.restore", map[string]any{"id": event["id"]})
+	replaced := answer["replaced"].(string)
+	mark := filepath.Join(filepath.Dir(replaced), ".told")
+	assert.NoFileExists(t, mark)
+
+	ok(t, b, "original.told", map[string]any{"id": event["id"]})
+	assert.FileExists(t, mark)
+	assert.Equal(t, "NOTFOUND", call(t, b, "original.told", map[string]any{"id": event["id"]})["code"])
 }

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -74,39 +75,78 @@ func always() error { return nil }
 func (s *Session) write(path string, data []byte, original string, allowed func() error) (identity string, err error) {
 	s.store.running.Add(1)
 	defer s.store.running.Done()
-	err = whileLocked(path, func() (err error) {
-		identity, err = s.writeLocked(path, data, original, allowed)
+	base := s.Snapshot().Identity
+	err = whileLocked(path, func(alone bool) (err error) {
+		if identity, err = s.writeLocked(path, data, original, allowed); err == nil {
+			if !alone {
+				base = "" // the note about it may be that of another window that is saving it
+			}
+			s.mended(path, base)
+		}
 		return err
 	})
-	if err == nil {
-		s.mended(path)
-	}
 	return identity, err
 }
 
 // Two windows must not both pass the last look at a file before either of them writes.
-func whileLocked(path string, write func() error) error {
-	err := filelock.Do(lockName(path), patience, write)
+func whileLocked(path string, write func(alone bool) error) error {
+	err := filelock.Do(lockName(path), patience, func() error { return write(true) })
 	switch {
 	case errors.Is(err, filelock.ErrBusy):
 		return newError(CodeChanged, "another window is saving the file")
 	case errors.Is(err, filelock.ErrUnavailable):
 		log.Warnf("%s is written without a lock: %v", path, err)
-		return write()
+		return write(false)
 	}
 	return err
 }
 
-// mended is for a file that has all of the document again. Only the session that damaged it knows that: another one may
-// have read the damaged file.
-func (s *Session) mended(path string) {
+// damage is what a failed save left.
+type damage struct {
+	file     place  // since then
+	backup   string // of what that save was replacing
+	original string // of what was there before the first of several failed saves
+}
+
+// mended is for a file that has all of the document again. The session that damaged it knows that. Another one may have
+// read the damaged file. It hasn't if its document comes from the same version as the one whose saving was cut off.
+func (s *Session) mended(path, base string) {
+	file, _ := placeOf(path)
 	s.mu.Lock()
-	folders := s.damaged[path]
-	delete(s.damaged, path)
+	var own []damage
+	s.damaged = slices.DeleteFunc(s.damaged, func(d damage) bool {
+		ended := file.same(d.file)
+		if ended {
+			own = append(own, d)
+		}
+		return ended
+	})
 	s.mu.Unlock()
-	for _, folder := range folders {
-		dropNote(folder)
+	for _, d := range slices.Backward(own) {
+		markTold(d.backup)
 	}
+
+	others := notesAbout(file)
+	// If one of them stays, all do: a later copy alone would pass for the original.
+	if base == "" || !s.readOnce() || slices.ContainsFunc(others, func(n *note) bool { return n.base != base }) {
+		return
+	}
+	for _, n := range slices.Backward(others) {
+		markTold(n.kept())
+	}
+}
+
+// readOnce says that the document has only what was in its file when it was opened. A large file is read while it is
+// open, and an inserted one may be the damaged file.
+func (s *Session) readOnce() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	src := s.sources[s.base]
+	if src == nil || len(s.sources) > 1 {
+		return false
+	}
+	_, onDisk := src.file.ReaderAt().(*os.File)
+	return !onDisk
 }
 
 // lockName is the same for every name of a file. One with hard links keeps its inode when it is saved, any other gets a
@@ -147,11 +187,12 @@ func (s *Session) writeLocked(path string, data []byte, original string, allowed
 
 // atomicfile.Save can keep a copy too, but drops it before it closes the file, and some drives only store it then.
 func (s *Session) overwrite(path string, data []byte, allowed func() error) (string, error) {
-	backup, err := copyAside(path)
+	backup, inUse, err := copyAside(path)
 	if err != nil {
 		return "", diskError(err)
 	}
-	note, err := writeNote(backup, path)
+	defer inUse.Close()
+	note, err := writeNote(backup, path, s.Snapshot().Identity)
 	if err != nil {
 		log.Warnf("%s is saved without a note about its copy: %v", s.ID, err)
 	} else {
@@ -169,15 +210,10 @@ func (s *Session) overwrite(path string, data []byte, allowed func() error) (str
 	if err != nil {
 		if restoreErr := restore(path, backup); restoreErr != nil {
 			var damaged *Error
-			errors.As(diskError(fmt.Errorf("%w (the original is kept in %s)", err, backup)), &damaged)
-			damaged.Kept = backup
 			// The note stays until the file is mended: the app may end before the user has read this.
-			s.mu.Lock()
-			if s.damaged == nil {
-				s.damaged = map[string][]string{}
-			}
-			s.damaged[path] = append(s.damaged[path], filepath.Dir(backup))
-			s.mu.Unlock()
+			original := s.damagedBy(path, backup, before)
+			errors.As(diskError(fmt.Errorf("%w (the original is kept in %s)", err, original)), &damaged)
+			damaged.Kept = original
 			return "", damaged
 		}
 		s.putBack(path, backup, before)
@@ -185,6 +221,21 @@ func (s *Session) overwrite(path string, data []byte, allowed func() error) (str
 	discard(backup)
 	s.store.running.Go(func() { removeLeftovers(directory(path)) })
 	return identity, diskError(err)
+}
+
+// damagedBy gives the original. After a failed save before this one, backup only has what that one left.
+func (s *Session) damagedBy(path, backup, before string) (original string) {
+	file, _ := placeOf(path)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	original = backup
+	for _, d := range s.damaged {
+		if d.file.identity == before {
+			original = d.original
+		}
+	}
+	s.damaged = append(s.damaged, damage{file, backup, original})
+	return original
 }
 
 // Even an attempt that a full disk stops at once changes the file's time, and the next save must not take that for a
@@ -211,33 +262,41 @@ func (s *Session) putBack(path, backup, before string) {
 	}
 }
 
-func copyAside(path string) (string, error) {
+func copyAside(path string) (backup string, inUse *os.File, err error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	defer file.Close()
 	return keepCopy(path, file)
 }
 
-func keepCopy(path string, content io.Reader) (string, error) {
+// No other window deletes the copy until inUse is closed.
+func keepCopy(path string, content io.Reader) (backup string, inUse *os.File, err error) {
 	if err := os.MkdirAll(backupFolder(), 0o700); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	dir, err := os.MkdirTemp(backupFolder(), "")
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	backup := filepath.Join(dir, copyName(path))
-	file, err := os.OpenFile(backup, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	// Until it is locked, its age protects it.
+	if inUse, err = os.Open(dir); err != nil {
+		_ = os.Remove(dir)
+		return "", nil, err
+	}
+	_ = lockFile(int(inUse.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+	backup = filepath.Join(dir, copyName(path))
+	file, err := markedCopy(backup)
 	if err == nil {
 		err = copyInto(file, content)
 	}
 	if err != nil {
 		discard(backup)
-		return "", err
+		_ = inUse.Close()
+		return "", nil, err
 	}
-	return backup, nil
+	return backup, inUse, nil
 }
 
 func restore(path, backup string) error {

@@ -19,8 +19,10 @@ import (
 
 const (
 	unfinishedAge = time.Minute
-	failedAge     = 30 * 24 * time.Hour
 	failedBytes   = 1 << 30
+
+	// KeptAge is how long something stays that the user knows of and may still want.
+	KeptAge = 30 * 24 * time.Hour
 )
 
 // Dir is safe for concurrent use.
@@ -167,7 +169,7 @@ func cleanFailed(failed []failedFolder, now time.Time) {
 	var total int64
 	for i, f := range failed {
 		total += f.size
-		if now.Sub(f.at) > failedAge || i > 0 && total > failedBytes {
+		if now.Sub(f.at) > KeptAge || i > 0 && total > failedBytes {
 			logRemoval(f.remove())
 			continue
 		}

@@ -102,8 +102,8 @@ type Session struct {
 	scanID any  // of the running scan as the client sent it, nil when there is none; guarded by changing
 	kept   kept // guarded by changing
 
-	// damaged has the folders with the copies of files that failed saves damaged, by path. Guarded by mu.
-	damaged map[string][]string
+	// damaged has the files that failed saves of this document damaged. Guarded by mu.
+	damaged []damage
 }
 
 type Mutation struct {

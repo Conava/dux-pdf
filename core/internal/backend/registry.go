@@ -65,7 +65,7 @@ var Methods = spec.Methods{
 	{Name: "recovery.list", Group: "recovery", Desc: "Documents with unsaved changes from a crash"},
 	{Name: "recovery.open", Group: "recovery", Desc: "Open one of them; RECOVERY when that is impossible", Params: []spec.Param{req("id", "from recovery.list"), opt("password", "for the file named by PASSWORD")}},
 	{Name: "recovery.discard", Group: "recovery", Desc: "Give up its changes, also while it is being opened or after that", Params: []spec.Param{req("id", "from recovery.list")}},
-	{Name: "original.told", Group: "recovery", Desc: "The user has read where the original of a file is whose saving a crash cut off; each of these follows on the original topic, at every start until then", Params: []spec.Param{req("id", "from the original topic")}},
+	{Name: "original.told", Group: "recovery", Desc: "The user has read where the original of a file is whose saving a crash cut off; each of these follows on the original topic, at every start until then. Sent again after original.restore once replaced is on screen, without which that copy is kept for good", Params: []spec.Param{req("id", "from the original topic")}},
 	{Name: "original.restore", Group: "recovery", Desc: "Put this original back into its file and keep what it replaces, in the file named by replaced; after a failure it follows on the original topic again, with code and damaged", Params: []spec.Param{req("id", "from the original topic")}},
 	{Name: "original.show", Group: "recovery", Desc: "Show a kept original in the file manager; NOAPP when none answers", Params: []spec.Param{req("path", "absolute path or file:// address: kept, from the original topic or a failed doc.save or doc.unlock, or replaced from original.restore")}},
 

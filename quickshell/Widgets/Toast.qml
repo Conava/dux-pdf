@@ -11,6 +11,19 @@ Item {
     property real maximumWidth: parent ? parent.width - Style.spacingL * 2 : implicitWidth
 
     signal actionTriggered
+    signal actionShown
+
+    readonly property bool offering: shown && actionLabel !== ""
+    // later, when all of a new message is in place
+    function offer(): void {
+        Qt.callLater(() => {
+            if (root.offering)
+                root.actionShown();
+        });
+    }
+
+    onOfferingChanged: offer()
+    onMessageChanged: offer()
 
     readonly property real endPadding: action.visible ? Style.spacingS : Style.spacingL
     readonly property real actionSpace: action.visible ? action.width + content.spacing : 0

@@ -1144,6 +1144,20 @@ ShellRoot {
                     eq("both, once", sent("original.told").map(params => params.id), ["o1", "o2"]);
                     eq("the document is still there", Documents.tabs.length, 1);
                 }],
+            "all copies of a file whose saving was interrupted again are in one message": [() => Backend.handlers.original(interruptedAgain("")), () => named("Restore original")?.enabled ?? false, longerThanADoubleClick, () => {
+                    const told = "A later save was interrupted too. The version before that save is kept here:";
+                    const shown = () => [named(told), ...["o10", "o11", "o12"].map(id => named(`/state/${id}/report.pdf`))].map(item => item?.visible ?? false);
+                    eq("shown", shown(), [true, true, true, true]);
+                    Backend.handlers.original(interruptedAgain("NOTFOUND"));
+                    eq("without the original", shown(), [true, false, true, true]);
+                }, longerThanADoubleClick, () => {
+                    named("Close").click();
+                    eq("told once", sent("original.told").map(params => params.id), ["o10"]);
+                    Backend.handlers.original(interrupted("o13"));
+                }, () => named("/state/o13/report.pdf") !== null && (named("Restore original")?.enabled ?? false), longerThanADoubleClick, () => {
+                    eq("not in the next message", named("A later save was interrupted too. The version before that save is kept here:"), null);
+                    named("Close").click();
+                }, () => named("Close") === null],
             "a restored original ends its message, a failure stays in it": [() => {
                     for (const id of ["o3", "o4"])
                         Backend.handlers.original(interrupted(id));
@@ -1184,6 +1198,8 @@ ShellRoot {
                         "replaced": "/state/r3/report.pdf"
                     });
                     eq("toast", ToastService.message, "Original restored");
+                }, () => sent("original.told").length === 1, () => {
+                    eq("the replaced version is on screen", sent("original.told").map(params => params.id), ["o3"]);
                 }, () => named("/state/o4/report.pdf") !== null && (named("Restore original")?.enabled ?? false), () => {
                     named("Show replaced version")?.click();
                     eq("its button is there although the next message is open", sent("original.show").map(params => params.path), ["/state/r3/report.pdf"]);
@@ -1192,7 +1208,7 @@ ShellRoot {
                 }, longerThanADoubleClick, () => {
                     named("Restore original").click();
                     named("Close").click();
-                    eq("nothing is told while it goes on", [sent("original.restore").length, sent("original.told")], [4, []]);
+                    eq("nothing is told while it goes on", [sent("original.restore").length, sent("original.told").length], [4, 1]);
                 }, () => named("Close") === null, () => {
                     fail("o4", "TIMEOUT", false);
                 }, () => named("Restore original")?.enabled ?? false, () => {
@@ -1206,7 +1222,7 @@ ShellRoot {
                     pressEnter();
                     eq("nothing to restore", [sent("original.restore").length, named("Restore original").enabled], [5, false]);
                     named("Close").click();
-                    eq("told", sent("original.told").map(params => params.id), ["o4"]);
+                    eq("told", sent("original.told").map(params => params.id), ["o3", "o4"]);
                 }, () => named("Close") === null],
             "an action of a toast can't be reached in a question": [() => {
                     open("/a.pdf");
@@ -1256,6 +1272,7 @@ ShellRoot {
                     eq("toast", ToastService.message, "Original restored");
                     named("Show replaced version").click();
                     eq("asked", sent("original.show").map(params => params.path), ["file:///st%FFate/r8/caf_.pdf"]);
+                    eq("told that it was shown", sent("original.told").map(params => params.id), ["o8"]);
                     eq("used once", ToastService.active, false);
                     Backend.handlers.original(interrupted("o9"));
                 }, () => named("Restore original")?.enabled ?? false, longerThanADoubleClick, () => {
@@ -1379,6 +1396,13 @@ ShellRoot {
             "path": "/docs/report.pdf",
             "kept": `/state/${id}/report.pdf`
         };
+    }
+
+    function interruptedAgain(code: string): var {
+        return Object.assign(interrupted("o10"), {
+            "later": ["/state/o11/report.pdf", "/state/o12/report.pdf"],
+            "code": code || undefined
+        });
     }
 
     // as a button with the focus takes it, or DDialog

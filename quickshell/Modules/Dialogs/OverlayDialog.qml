@@ -115,6 +115,7 @@ Popup {
             actionLabel: root.toastActions ? ToastService.actionLabel : ""
             shown: ToastService.active && root.shown
             onActionTriggered: ToastService.runAction()
+            onActionShown: ToastService.actionShown()
         }
     }
 }

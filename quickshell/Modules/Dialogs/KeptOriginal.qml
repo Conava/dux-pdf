@@ -9,6 +9,7 @@ StyledRect {
     id: root
 
     property string path: ""
+    property string name: I18n.tr("Path of the original", "name of a field for screen readers")
 
     function reason(code: string): string {
         if (code === "NOSPACE")
@@ -41,7 +42,7 @@ StyledRect {
         backgroundColor: "transparent"
         borderWidth: 0
         focusedBorderWidth: 0
-        Accessible.name: I18n.tr("Path of the original", "name of a field for screen readers")
+        Accessible.name: root.name
     }
 
     DActionButton {

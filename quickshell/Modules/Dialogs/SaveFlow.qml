@@ -277,6 +277,8 @@ Item {
             return I18n.tr("This file is already open.", "why a document couldn't be saved");
         case "TOOLARGE":
             return I18n.tr("Saving this document needs too much memory. The original file stays as it was.", "why a document couldn't be saved");
+        case "REOPEN":
+            return I18n.tr("Another program changed the file while it was open. Open the file again.", "why a document couldn't be saved");
         case "UNENCODABLE":
             return I18n.tr("A text box has a character that no installed font contains.", "why a document couldn't be saved");
         }
@@ -472,7 +474,7 @@ Item {
         readonly property string kind: root.shown?.kind ?? ""
         readonly property string name: kind === "exists" ? AppPaths.baseName(root.shown.options.path) : kind === "interrupted" ? AppPaths.baseName(root.shown.path) : root.nameOf(root.shown?.document ?? null)
         // no other place helps against these
-        readonly property bool savable: kind !== "interrupted" && !["UNENCODABLE", "TOOLARGE"].includes(root.shown?.code)
+        readonly property bool savable: kind !== "interrupted" && !["UNENCODABLE", "TOOLARGE", "REOPEN"].includes(root.shown?.code)
         // changes that aren't back yet can only be given up
         readonly property bool pending: kind === "close" && (root.shown?.document?.recovery ?? "") !== ""
         readonly property bool restoring: kind === "interrupted" && Documents.restoring.includes(root.shown.id)
@@ -530,6 +532,28 @@ Item {
 
             objectName: "save-kept"
             path: dialog.kind === "interrupted" && root.shown.code === "NOTFOUND" ? "" : root.shown?.kept ?? ""
+        }
+
+        StyledText {
+            width: parent?.width ?? 0
+            visible: later.count > 0
+            text: I18n.tr("A later save was interrupted too. The version before that save is kept here:", "in the message about an interrupted save, a path follows")
+            color: Style.onSurfaceVariant
+            font.pixelSize: Style.fontSizeMedium
+            wrapMode: Text.Wrap
+        }
+
+        Repeater {
+            id: later
+
+            model: dialog.kind === "interrupted" ? root.shown.later ?? [] : []
+
+            KeptOriginal {
+                required property string modelData
+
+                path: modelData
+                name: I18n.tr("Path of a later version", "name of a field for screen readers")
+            }
         }
 
         actions: [

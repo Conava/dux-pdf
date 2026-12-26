@@ -98,6 +98,10 @@ func (st *Store) load(ctx context.Context, path, password string) (*Session, pla
 	if err != nil {
 		return nil, at, err
 	}
+	if now, err := identityOf(path); err == nil && now != at.identity {
+		// Somebody wrote to it during the read, so what was read is none of its versions.
+		at.identity += ":changing"
+	}
 	s, err := st.newSession(ctx, file)
 	if err != nil {
 		return nil, at, err

@@ -50,16 +50,19 @@ func foundOriginals(t *testing.T) (found []*Original) {
 	return found
 }
 
-// keptFiles has all files and empty folders below the backup folder.
+// keptFiles has all files and empty folders below the backup folder, without the marks of copies that the user knows of.
 func keptFiles(t *testing.T) (names []string) {
 	t.Helper()
 	require.NoError(t, filepath.WalkDir(backupFolder(), func(path string, entry os.DirEntry, err error) error {
 		require.NoError(t, err)
 		name, err := filepath.Rel(backupFolder(), path)
 		require.NoError(t, err)
+		if entry.Name() == told || entry.Name() == neverTold {
+			return nil
+		}
 		if !entry.IsDir() {
 			names = append(names, name)
-		} else if below, err := os.ReadDir(path); err == nil && len(below) == 0 && name != "." {
+		} else if below, err := os.ReadDir(path); err == nil && (len(below) == 0 || len(below) == 1 && below[0].Name() == told) && name != "." {
 			names = append(names, name+"/")
 		}
 		return nil
@@ -70,7 +73,12 @@ func keptFiles(t *testing.T) (names []string) {
 // leaveCopy is what a save of path leaves when a crash cuts it off.
 func leaveCopy(t *testing.T, path, content string) (backup string) {
 	t.Helper()
-	backup = filepath.Join(backupFolder(), "1", copyName(path))
+	return leaveCopyAs(t, "1", path, content)
+}
+
+func leaveCopyAs(t *testing.T, folder, path, content string) (backup string) {
+	t.Helper()
+	backup = filepath.Join(backupFolder(), folder, copyName(path))
 	require.NoError(t, os.MkdirAll(filepath.Dir(backup), 0o700))
 	require.NoError(t, os.WriteFile(backup, []byte(content), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(filepath.Dir(backup), ".path"), []byte(path), 0o600))
@@ -192,25 +200,9 @@ func TestACopyIsOnlyDeletedWhenItsFileIsUnharmed(t *testing.T) {
 			write(good)(t, path, copy)
 			require.NoError(t, os.Chmod(path, 0))
 		}, kept: true, told: true},
-		"on a drive that doesn't answer": {put: func(t *testing.T, path, copy string) {
-			write(good)(t, path, copy)
-			answer, limit := make(chan struct{}), answerLimit
-			answerLimit = 50 * time.Millisecond
-			statFile = func(name string) (os.FileInfo, error) {
-				if name == path {
-					<-answer
-				}
-				return os.Stat(name)
-			}
-			t.Cleanup(func() {
-				close(answer)
-				answerLimit = limit
-			})
-		}, kept: true, told: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("XDG_STATE_HOME", filepath.Join(t.TempDir(), "[state]"))
-			t.Cleanup(func() { statFile = os.Stat })
 			if c.file == "" {
 				c.file = "report.pdf"
 			}
@@ -231,6 +223,77 @@ func TestACopyIsOnlyDeletedWhenItsFileIsUnharmed(t *testing.T) {
 			assert.Equal(t, []string{path, backup}, []string{found[0].Path, found[0].Kept})
 			found[0].Told()
 			assert.Equal(t, []string{"1/" + filepath.Base(backup)}, keptFiles(t))
+		})
+	}
+}
+
+func TestAFileOnASlowDriveIsToldOnlyWhenItIsKnownToBeDamaged(t *testing.T) {
+	for name, c := range map[string]struct {
+		content        string
+		answers, tells bool
+	}{
+		"unharmed": {content: "the good copy", answers: true},
+		"cut off":  {content: "the g", answers: true, tells: true},
+		"never":    {content: "the g"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			path, fine := filepath.Join(t.TempDir(), "slow.pdf"), filepath.Join(t.TempDir(), "fine.pdf")
+			leaveCopyAs(t, "1", path, "the good copy")
+			leaveCopyAs(t, "2", fine, "good")
+			require.NoError(t, os.WriteFile(path, []byte(c.content), 0o600))
+			answer, limit := make(chan struct{}), answerLimit
+			answerLimit = 20 * time.Millisecond
+			statFile = func(name string) (os.FileInfo, error) {
+				if name == path {
+					<-answer
+				}
+				return os.Stat(name)
+			}
+			t.Cleanup(func() { statFile, answerLimit = os.Stat, limit })
+			ctx, end := context.WithCancel(t.Context())
+			defer end()
+			told, ended := make(chan *Original, 2), make(chan struct{})
+			go func() {
+				defer close(ended)
+				FindOriginals(ctx, func(original *Original) { told <- original })
+			}()
+			other := <-told
+			assert.Equal(t, fine, other.Path, "it doesn't hold up others")
+			other.Told()
+			select {
+			case original := <-told:
+				t.Errorf("nobody knows yet about %s", original.Path)
+			case <-time.After(200 * time.Millisecond):
+			}
+			if c.answers {
+				close(answer)
+			} else {
+				end()
+				defer close(answer)
+			}
+			select {
+			case <-ended:
+			case <-time.After(30 * time.Second):
+				t.Fatal("the search doesn't end")
+			}
+			close(told)
+			var paths []string
+			for original := range told {
+				paths = append(paths, original.Path)
+				original.Release()
+			}
+			if c.tells {
+				assert.Equal(t, []string{path}, paths)
+			} else {
+				assert.Empty(t, paths)
+			}
+			statFile = os.Stat
+			if c.content == "the g" {
+				assert.Equal(t, path, leftFor(t).Path, "the next start tells it")
+			} else {
+				assert.Equal(t, []string{"2/fine.pdf"}, keptFiles(t))
+			}
 		})
 	}
 }
