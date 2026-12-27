@@ -70,9 +70,13 @@ clean:
 test:
 	CGO_ENABLED=0 $(GO) test ./...
 
-# the race detector needs cgo, and with it a C compiler
+# The race detector needs cgo, and with it a C compiler. PART=1 or 2 runs one of two parts that take about as long.
+RACE_PART_1 = ./internal/session ./internal/backend ./internal/engine ./internal/text
+RACE_PART_2 = $(filter-out $(RACE_PART_1),$(patsubst $(shell $(GO) list -m)/%,./%,$(shell $(GO) list ./...)))
+RACE_PART_ = ./...
+
 test-race:
-	CGO_ENABLED=1 $(GO) test -race ./...
+	CGO_ENABLED=1 $(GO) test -race $(RACE_PART_$(PART))
 
 fmt:
 	gofmt -s -w .

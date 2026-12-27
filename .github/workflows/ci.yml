@@ -14,12 +14,30 @@ permissions:
 
 jobs:
   check:
+    name: ${{ matrix.name }}
+    # Together these run what "make check" does. The race detector takes most of the time, so it runs in two parts.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Check
+            targets: lint test build
+          - name: Race detector 1
+            targets: test-race PART=1
+          - name: Race detector 2
+            targets: test-race PART=2
     runs-on: ubuntu-latest
     # Arch has current quickshell and Qt 6 packages, which lint-qml needs (qs builds the tooling VFS, qmllint reads it).
     container: archlinux:base
-    timeout-minutes: 30
+    timeout-minutes: 15
     env:
       XDG_RUNTIME_DIR: /tmp/runtime
+      GOCACHE: /tmp/go/build
+      GOMODCACHE: /tmp/go/mod
+      # The tests keep the compiled PDFium here.
+      DPDF_TEST_COMPILED: /tmp/go/pdfium
+      # The cache below is for compiled code only: every test runs each time.
+      GOFLAGS: -count=1
     steps:
       # gcc is for the race detector only, the build stays CGO_ENABLED=0. Without Poppler, dbus
       # and the fonts, the tests that need them fail here.
@@ -30,6 +48,7 @@ jobs:
             dbus poppler noto-fonts noto-fonts-cjk noto-fonts-emoji desktop-file-utils appstream
           useradd --create-home builder
           install -d -m 700 -o builder "$XDG_RUNTIME_DIR"
+          mkdir -p "$GOCACHE" "$GOMODCACHE" "$DPDF_TEST_COMPILED"
 
       - name: Record versions
         run: pacman -Q go gcc quickshell qt6-declarative nodejs poppler
@@ -40,18 +59,29 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
+      - name: Cache Go modules and compiled code
+        uses: actions/cache@v6
+        with:
+          path: |
+            ${{ env.GOCACHE }}
+            ${{ env.GOMODCACHE }}
+            ${{ env.DPDF_TEST_COMPILED }}
+          key: go-${{ matrix.name }}-${{ hashFiles('core/go.sum') }}
+
       # Root ignores file permissions, so everything runs as a normal user, as on a
       # developer's machine; owning the checkout also keeps git from refusing it.
       - name: Hand the checkout to the build user
-        run: chown -R builder "$GITHUB_WORKSPACE"
+        run: chown -R builder "$GITHUB_WORKSPACE" /tmp/go
 
       - name: Check
-        run: runuser -u builder -- make check
+        run: runuser -u builder -- make ${{ matrix.targets }}
 
       - name: Third-party licenses
+        if: matrix.name == 'Check'
         run: runuser -u builder -- scripts/third-party-licenses.sh --check
 
       - name: Desktop entry and metainfo
+        if: matrix.name == 'Check'
         run: |
           desktop-file-validate assets/*.desktop
           appstreamcli validate --no-net assets/*.metainfo.xml
