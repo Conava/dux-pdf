@@ -80,11 +80,14 @@ Item {
         x: -root.movedX * root.toView
         y: -root.movedY * root.toView
         active: (root.annot.callout ?? []).length > 0
-        sourceComponent: InkPiece {
-            readonly property var box: root.annot.rect
+        sourceComponent: Callout {
+            readonly property var rect: root.annot.rect
 
-            path: Logic.calloutPath(root.annot, [box[0] + root.movedX, box[1] + root.movedY, box[2], box[3]], root.cover)
+            annot: root.annot
+            box: [rect[0] + root.movedX, rect[1] + root.movedY, rect[2], rect[3]]
+            asDrawn: root.cover
             color: root.cover ? root.ink : root.annot.borderColor
+            fill: root.cover ? root.ink : root.annot.endingFill || "transparent"
             lineWidth: (root.annot.border || 1) + root.extra
             toView: root.toView
         }
@@ -107,6 +110,7 @@ Item {
         lineWidth: look.border
         corners: look.radius
         dash: root.annot.dash ?? []
+        cloud: root.annot.cloud ?? 0
         padding: Logic.frameReach(root.annot) > 0 ? root.annot.padding ?? Logic.boxPadding : 0
         toView: root.toView
     }

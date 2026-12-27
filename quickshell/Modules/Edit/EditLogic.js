@@ -24,22 +24,128 @@ function frameReach(annot) {
     return annot.kind === "textbox" && (annot.fill || annot.border > 0) ? (annot.padding ?? boxPadding) + (annot.border ?? 0) / 2 : 0;
 }
 
-// The line of a callout, from its tip to the side that faces it, as the backend draws it. asDrawn adds the one another
-// app drew.
-function calloutPath(annot, box, asDrawn) {
-    const line = annot.callout ?? [];
-    if (line.length === 0)
-        return "";
-    const [tipX, tipY] = line;
-    const [x, y, width, height] = grown(box, annot.padding ?? boxPadding);
-    const [away, endX, endY] = [
-        [x - tipX, x, y + height / 2],
-        [tipX - x - width, x + width, y + height / 2],
-        [y - tipY, x + width / 2, y],
-        [tipY - y - height, x + width / 2, y + height]
+// Callouts and clouds are drawn as appearance/callout.go of the backend does.
+
+// the middle of the side that faces a point, null inside of the box
+function facingSide(px, py, [x, y, width, height]) {
+    const [away, sideX, sideY] = [
+        [x - px, x, y + height / 2],
+        [px - x - width, x + width, y + height / 2],
+        [y - py, x + width / 2, y],
+        [py - y - height, x + width / 2, y + height]
     ].reduce((most, side) => side[0] > most[0] ? side : most);
-    const drawn = asDrawn && line.length > 2 ? "M" + line.join(" ") : "";
-    return drawn + (away > 0 ? `M${tipX} ${tipY}L${endX} ${endY}` : "");
+    return away > 0 ? [sideX, sideY] : null;
+}
+
+const rounded = value => Math.round(value * 1000) / 1000;
+
+// The tip, the knee if the box leaves it one, and the end; and what is drawn at the tip, along the line and across it.
+function calloutParts(annot, box) {
+    const [tipX, tipY, ...knee] = annot.callout ?? [];
+    const frame = grown(box, annot.padding ?? boxPadding);
+    let end = annot.callout?.length ? facingSide(tipX, tipY, frame) : null;
+    if (!end)
+        return null;
+    const points = [[tipX, tipY]];
+    const bent = knee.length ? facingSide(knee[0], knee[1], frame) : null;
+    // as leastPart in callout.go
+    if (bent && Math.hypot(knee[0] - tipX, knee[1] - tipY) > 0.5 && Math.hypot(knee[0] - bent[0], knee[1] - bent[1]) > 0.5) {
+        points.push(knee);
+        end = bent;
+    }
+    points.push(end);
+    const [dx, dy] = [points[1][0] - tipX, points[1][1] - tipY];
+    const length = Math.hypot(dx, dy);
+    if (length === 0)
+        return null;
+    const size = Math.min(6 * (annot.border || 1), length / 2);
+    const [ux, uy] = [dx / length, dy / length];
+    const at = (along, across) => [rounded(tipX + ux * along + uy * across), rounded(tipY + uy * along - ux * across)];
+    return Object.assign(ending(annot.ending, size), {
+        "points": points,
+        "at": at
+    });
+}
+
+// Each part is a point, or the three of a curve. short is how much of the line it takes.
+function ending(name, size) {
+    const half = size / 2;
+    const shape = (parts, closed, short) => ({
+                "parts": parts,
+                "closed": closed,
+                "short": short
+            });
+    switch (name) {
+    case "Square":
+        return shape([[-half, -half], [half, -half], [half, half], [-half, half]], true, half);
+    case "Circle":
+        {
+            const h = half * 0.5523;
+            return shape([[half, 0], [half, h, h, half, 0, half], [-h, half, -half, h, -half, 0], [-half, -h, -h, -half, 0, -half], [h, -half, half, -h, half, 0]], true, half);
+        }
+    case "Diamond":
+        return shape([[half, 0], [0, half], [-half, 0], [0, -half]], true, half);
+    case "OpenArrow":
+        return shape([[size, half], [0, 0], [size, -half]], false, 0);
+    case "ClosedArrow":
+        return shape([[size, half], [0, 0], [size, -half]], true, size);
+    case "Butt":
+        return shape([[0, -half], [0, half]], false, 0);
+    case "ROpenArrow":
+        return shape([[0, half], [size, 0], [0, -half]], false, 0);
+    case "RClosedArrow":
+        return shape([[0, half], [size, 0], [0, -half]], true, size);
+    case "Slash":
+        {
+            const [x, y] = [half / 2, half * Math.sqrt(3) / 2];
+            return shape([[-x, -y], [x, y]], false, 0);
+        }
+    }
+    return shape([], false, 0);
+}
+
+// The line of a callout, from its tip over the knee to the side that faces it. asDrawn adds the one another app drew.
+function calloutPath(annot, box, asDrawn) {
+    const drawn = asDrawn && annot.drawn ? "M" + annot.drawn.join(" ") : "";
+    const callout = calloutParts(annot, box);
+    if (!callout)
+        return drawn;
+    const [first, ...rest] = callout.points;
+    const start = callout.short ? callout.at(callout.short, 0) : first;
+    return drawn + "M" + start.join(" ") + rest.map(point => "L" + point.join(" ")).join("");
+}
+
+function endingPath(annot, box) {
+    const callout = calloutParts(annot, box);
+    if (!callout || callout.parts.length === 0)
+        return "";
+    const path = callout.parts.map((part, i) => {
+        const points = [];
+        for (let j = 0; j < part.length; j += 2)
+            points.push(callout.at(part[j], part[j + 1]).join(" "));
+        return (i === 0 ? "M" : points.length > 1 ? "C" : "L") + points.join(" ");
+    }).join("");
+    return path + (callout.closed ? "Z" : "");
+}
+
+// Arcs that bulge out of the box.
+function cloudPath([x, y, width, height], intensity, line) {
+    const chord = 4 + 5 * Math.min(intensity, 2) + line;
+    const corners = [[x, y + height], [x + width, y + height], [x + width, y], [x, y]];
+    let path = "M" + corners[0].map(rounded).join(" ");
+    corners.forEach(([fromX, fromY], i) => {
+        const [toX, toY] = corners[(i + 1) % 4];
+        const [dx, dy] = [toX - fromX, toY - fromY];
+        const length = Math.hypot(dx, dy);
+        const arcs = Math.max(Math.min(Math.round(length / chord), 200), 1);
+        const [outX, outY] = [-dy * 0.4 * 4 / 3 / arcs, dx * 0.4 * 4 / 3 / arcs];
+        for (let n = 0; n < arcs; n++) {
+            const [x0, y0] = [fromX + dx * n / arcs, fromY + dy * n / arcs];
+            const [x1, y1] = [fromX + dx * (n + 1) / arcs, fromY + dy * (n + 1) / arcs];
+            path += "C" + [x0 + outX, y0 + outY, x1 + outX, y1 + outY, x1, y1].map(rounded).join(" ");
+        }
+    });
+    return path + "Z";
 }
 
 const usualFontSize = 12;

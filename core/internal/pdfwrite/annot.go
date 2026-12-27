@@ -203,9 +203,16 @@ func (w *writer) change(d types.Dict, old, a *doc.Annot, look bool) error {
 			delete(d, "RC")
 			delete(d, "DS")
 		}
-		// Only what is drawn is written again. A bend and an arrowhead aren't.
-		for _, key := range []string{"CL", "LE", "IT"} {
-			delete(d, key)
+		// What is drawn is written again. /LE, /IC and /BE stay as the file has them.
+		delete(d, "CL")
+		delete(d, "IT")
+		if a.Extra().Ending == "" {
+			delete(d, "LE")
+		}
+		if cloud, err := w.cloud(d); err != nil {
+			return err
+		} else if a.Extra().Cloud == 0 && cloud > 0 {
+			delete(d, "BE")
 		}
 	}
 	return w.look(d, a)
@@ -235,7 +242,21 @@ func (w *writer) look(d types.Dict, a *doc.Annot) error {
 		insets := []float64{
 			a.Rect[0] - form.BBox[0], form.BBox[3] - a.Rect[3], form.BBox[2] - a.Rect[2], a.Rect[1] - form.BBox[1],
 		}
-		d["RD"] = numbers(insets)
+		delete(d, engine.PaddingKey)
+		delete(d, engine.KneeKey)
+		if extras := a.Extra(); extras != (doc.Extras{}) {
+			d[engine.PaddingKey] = types.StringLiteral(decimal(a.Padding))
+			if extras.Knee != nil {
+				d[engine.KneeKey] = types.StringLiteral(engine.TipEntry(*extras.Knee, form.BBox))
+			}
+			// Other apps draw a cloud around this box.
+			edge := a.Padding + a.Border/2
+			d["RD"] = numbers([]float64{
+				insets[0] - edge, insets[1] - edge, insets[2] - edge, insets[3] - edge,
+			})
+		} else {
+			d["RD"] = numbers(insets)
+		}
 		// PDFium can't read lists of numbers.
 		d[engine.InsetsKey] = types.StringLiteral(strings.Join([]string{
 			decimal(insets[0]), decimal(insets[1]), decimal(insets[2]), decimal(insets[3]),
@@ -252,7 +273,6 @@ func (w *writer) look(d types.Dict, a *doc.Annot) error {
 		}
 		d["BS"] = border
 		delete(d, "Border")
-		delete(d, "BE")
 		if a.Radius > 0 {
 			// BS wins over Border, so both say the same. Only Border has room for round corners.
 			line := types.Array{number(a.Radius), number(a.Radius), number(a.Border)}

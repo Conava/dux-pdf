@@ -113,13 +113,21 @@ Item {
         toView: root.toView
     }
 
-    InkPiece {
+    Loader {
         x: -root.x
         y: -root.y
-        path: root.typing?.before ? Logic.calloutPath(root.typing.before, EditState.typedBox, false) : ""
-        color: EditState.typedLook.borderColor
-        lineWidth: EditState.typedLook.border || 1
-        toView: root.toView
+        active: (root.typing?.before?.callout ?? []).length > 0
+        sourceComponent: Callout {
+            // with the width that is being set, which also sizes the ending
+            annot: Object.assign({}, root.typing?.before, {
+                "border": EditState.typedLook.border
+            })
+            box: EditState.typedBox
+            color: EditState.typedLook.borderColor
+            fill: root.typing?.before?.endingFill || "transparent"
+            lineWidth: EditState.typedLook.border || 1
+            toView: root.toView
+        }
     }
 
     BoxFrame {
@@ -130,6 +138,7 @@ Item {
         lineWidth: EditState.typedLook.border
         corners: EditState.typedLook.radius
         dash: root.typing?.before?.dash ?? []
+        cloud: root.typing?.before?.cloud ?? 0
         padding: root.typing?.before?.padding ?? Logic.boxPadding
         toView: root.toView
     }

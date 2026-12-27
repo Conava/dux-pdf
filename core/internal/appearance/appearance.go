@@ -27,7 +27,7 @@ type Form struct {
 	// Opacity is the ca of that ExtGState.
 	Opacity  float64
 	Pictures []*Picture
-	// Callout is the line from the tip to the box, nil when none is drawn.
+	// Callout is the line from the tip over its knee to the box, nil when none is drawn.
 	Callout []float64
 }
 
@@ -37,7 +37,7 @@ func Build(a doc.Annot) (Form, error) { return build(&a, pictures{}) }
 
 func build(a *doc.Annot, decoded pictures) (Form, error) {
 	if !writable(a.Rect[:]) || !writable([]float64{a.Width, a.Border, a.Radius, a.Padding}) || !writable(a.Dash) ||
-		a.Tip != nil && !writable(a.Tip[:]) {
+		a.Tip != nil && !writable(a.Tip[:]) || a.Extra().Knee != nil && !writable(a.Extra().Knee[:]) || !writable([]float64{a.Extra().Cloud}) {
 		return Form{}, errNumber
 	}
 	for i := range a.Quads {

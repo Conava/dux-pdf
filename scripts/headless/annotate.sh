@@ -1846,4 +1846,28 @@ shot textbox-sizes-narrow
 click size-36
 soon "the size is in the one menu of a narrow window" typed 36
 press Escape
+
+# Another app's callout keeps its bend, arrow and cloud while it is edited, also on a turned page.
+theme true
+size 1100 760
+open_file callout.pdf
+open_box
+shot callout-editing
+press Escape
+click tool-select
+drag 150 184 170 214
+step "a moved callout"
+expect "with its arrow and cloud" eval 'equals 0 ending "\"ClosedArrow\"" && equals 0 cloud 1'
+sleep 0.5
+shot callout-moved
+dpdf ipc doc.edit "docId=$(doc)" "baseRev=$(rev)" "op={\"type\":\"pages.rotate\",\"pages\":[\"$(probe get window shownDocument.pages.0.0 | tr -d '"')\"],\"by\":90}" >/dev/null
+sleep 1
+to $(probe at 1 186 170)
+pointer c
+pointer s 60
+pointer c
+wait_until "the turned callout to open" 4 eval '[ -n "$(probe middle textBoxEditor)" ]'
+sleep 0.5
+shot callout-editing-turned
+press Escape
 finish

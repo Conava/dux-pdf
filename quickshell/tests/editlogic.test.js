@@ -8,7 +8,7 @@ const vm = require("node:vm");
 
 const read = file => fs.readFileSync(path.join(__dirname, file), "utf8").replace(/^\.(pragma library|import .*)$/gm, "");
 const Content = vm.runInNewContext(read("../Common/PageContent.js") + "\n;({ bounds, inBox, inQuads, onStrokes })");
-const E = vm.runInNewContext(read("../Modules/Edit/EditLogic.js") + "\n;({ hit, clampedMove, resized, boxFor, noteAt, strokePath, translated, belongs, strokePause, onText, lookOf, changed, frameRadius, turnedBox, uprightBox, fitted, calloutPath, textSizes, steppedSize, textSize })", { Content });
+const E = vm.runInNewContext(read("../Modules/Edit/EditLogic.js") + "\n;({ hit, clampedMove, resized, boxFor, noteAt, strokePath, translated, endingPath, cloudPath, belongs, strokePause, onText, lookOf, changed, frameRadius, turnedBox, uprightBox, fitted, calloutPath, textSizes, steppedSize, textSize })", { Content });
 const plain = value => JSON.parse(JSON.stringify(value));
 
 const note = { id: "note", kind: "note", rect: [100, 100, 20, 20] };
@@ -208,8 +208,51 @@ test("a callout leads from its tip to the side of the box that faces it", () => 
     assert.equal(path([105, 85, 90, 30]), "M10 100L100 100");
     assert.equal(path([5, 5, 90, 30]), "M10 100L50 40", "moved above the tip");
     assert.equal(path([5, 80, 90, 30]), "", "none while the box is over the tip");
-    annot.callout = [10, 100, 40, 60, 100, 60];
-    assert.equal(path([105, 45, 90, 30]), "M10 100L100 60");
-    assert.equal(path([105, 45, 90, 30], true), "M10 100 40 60 100 60M10 100L100 60", "with the bend another app drew");
     assert.equal(E.calloutPath({ kind: "textbox" }, [0, 0, 9, 9], true), "");
+});
+
+test("a callout bends at its knee and leads to the side that faces the knee", () => {
+    const annot = { kind: "textbox", padding: 5, callout: [10, 100, 40, 60] };
+    const path = (box, asDrawn = false) => E.calloutPath(annot, box, asDrawn);
+    assert.equal(path([105, 45, 90, 30]), "M10 100L40 60L100 60");
+    assert.equal(path([45, 85, 90, 30]), "M10 100L40 60L90 80", "the side that faces the knee, not the tip");
+    assert.equal(path([20, 50, 90, 30]), "M10 100L65 85", "straight while the knee is under the box");
+    annot.drawn = [10, 100, 40, 60, 101, 60];
+    assert.equal(path([105, 45, 90, 30], true), "M10 100 40 60 101 60M10 100L40 60L100 60", "with the line another app drew");
+});
+
+test("a knee on the tip or on the box is no bend", () => {
+    const box = [105, 85, 90, 30];
+    for (const knee of [[10, 100], [10.2, 100], [100, 100], [99.8, 100]]) {
+        const annot = { kind: "textbox", padding: 5, ending: "OpenArrow", callout: [10, 100, ...knee] };
+        assert.equal(E.calloutPath(annot, box, false), "M10 100L100 100", `knee at ${knee}`);
+        assert.equal(E.endingPath(annot, box), "M16 97L10 100L16 103", `knee at ${knee}`);
+    }
+});
+
+test("the ending of a callout sits at its tip and follows the width of the line", () => {
+    const annot = { kind: "textbox", padding: 5, border: 2, callout: [10, 100] };
+    const box = [105, 85, 90, 30];
+    const ending = (name, more) => E.endingPath(Object.assign({ ending: name }, annot, more), box);
+    const line = name => E.calloutPath(Object.assign({ ending: name }, annot), box, false);
+    assert.equal(ending("OpenArrow"), "M22 94L10 100L22 106");
+    assert.equal(ending("ClosedArrow"), "M22 94L10 100L22 106Z");
+    assert.equal(line("ClosedArrow"), "M22 100L100 100", "the line ends at the arrow");
+    assert.equal(ending("ROpenArrow"), "M10 94L22 100L10 106");
+    assert.equal(ending("RClosedArrow"), "M10 94L22 100L10 106Z");
+    assert.equal(ending("Butt"), "M10 106L10 94");
+    assert.equal(ending("Slash"), "M7 105.196L13 94.804");
+    assert.equal(ending("Square"), "M4 106L16 106L16 94L4 94Z");
+    assert.equal(line("Square"), "M16 100L100 100");
+    assert.equal(ending("Diamond"), "M16 100L10 94L4 100L10 106Z");
+    assert.equal(ending("Circle"), "M16 100C16 96.686 13.314 94 10 94C6.686 94 4 96.686 4 100C4 103.314 6.686 106 10 106C13.314 106 16 103.314 16 100Z");
+    assert.equal(ending("OpenArrow", { border: 0 }), "M16 97L10 100L16 103", "a line of 1 pt without a border");
+    assert.equal(ending("Wiggle") + ending("") + ending("None"), "");
+});
+
+test("a cloudy border bulges out of the box", () => {
+    // arcs of 4 + 5 * 1 + 2 = 11 points, two along 22 and one along 11
+    assert.equal(E.cloudPath([0, 0, 22, 11], 1, 2), "M0 11C0 16.867 11 16.867 11 11C11 16.867 22 16.867 22 11C27.867 11 27.867 0 22 0"
+        + "C22 -5.867 11 -5.867 11 0C11 -5.867 0 -5.867 0 0C-5.867 0 -5.867 11 0 11Z");
+    assert.equal(E.cloudPath([0, 0, 1e6, 1e6], 2, 1).split("C").length - 1, 800, "as many arcs as the backend draws at most");
 });

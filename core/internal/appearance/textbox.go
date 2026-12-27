@@ -52,37 +52,39 @@ func textBox(a *doc.Annot, ink rgb, decoded pictures) (Form, error) {
 	drawn := bounds{0, -max(height, text.Height), width, 0}
 	drawn.add(text.Bounds[:]...)
 	bottom := max(height+a.Padding, text.Height)
-	if a.Fill != "" || a.Border > 0 {
+	var line []float64
+	frame := func() error {
+		if a.Fill == "" && a.Border <= 0 {
+			return nil
+		}
 		edge, err := c.frame(a, ink, width, bottom)
-		if err != nil {
-			return Form{}, err
-		}
 		drawn.add(edge[:]...)
+		return err
 	}
-	var callout []float64
-	if a.Tip != nil {
-		x, y := m.undo(a.Tip[0], a.Tip[1])
-		if endX, endY, ok := nearestSide(x, y, bounds{-a.Padding, -bottom, width + a.Padding, a.Padding}); ok {
-			thick := a.Border
-			if thick <= 0 {
-				thick = calloutWidth
-			}
-			if err := c.stroke(a.BorderColor, ink, thick); err != nil {
-				return Form{}, err
-			}
-			c.line(x, y, endX, endY)
-			reach := thick / 2
-			drawn.add(x-reach, y-reach, x+reach, y+reach, endX-reach, endY-reach, endX+reach, endY+reach)
-			endX, endY = m.apply(endX, endY)
-			callout = []float64{a.Tip[0], a.Tip[1], endX, endY}
+	callout := func() (err error) {
+		if a.Tip != nil {
+			line, err = c.callout(a, ink, m, bounds{-a.Padding, -bottom, width + a.Padding, a.Padding}, &drawn)
 		}
+		return err
+	}
+	// The border of a plain box is the first path, since background and border are read back from there. A cloud
+	// isn't read back, and covers the end of the line inside of its arcs.
+	first, second := frame, callout
+	if a.Extra().Cloud > 0 {
+		first, second = callout, frame
+	}
+	if err := first(); err != nil {
+		return Form{}, err
+	}
+	if err := second(); err != nil {
+		return Form{}, err
 	}
 	c.op("rg", ink[:]...)
 	c.code = append(c.code, text.Path...)
 	used := c.place(decoded, text.Pictures)
 	return Form{
 		BBox:    m.box(drawn[0], drawn[1], drawn[2], drawn[3]),
-		Content: c.code, Pictures: used, Callout: callout,
+		Content: c.code, Pictures: used, Callout: line,
 	}, nil
 }
 
@@ -108,7 +110,15 @@ func (c *content) frame(a *doc.Annot, ink rgb, width, bottom float64) (bounds, e
 			operator = "B"
 		}
 	}
-	c.panel(-a.Padding, -bottom, width+2*a.Padding, bottom+a.Padding, a.Radius)
+	x, y, w, h := -a.Padding, -bottom, width+2*a.Padding, bottom+a.Padding
+	if cloud := a.Extra().Cloud; cloud > 0 {
+		c.code = append(c.code, "q 1 j\n"...)
+		reach := c.cloud(x, y, w, h, cloud, a.Border) + a.Border/2
+		c.op(operator)
+		c.op("Q")
+		return bounds{x - reach, y - reach, x + w + reach, y + h + reach}, nil
+	}
+	c.panel(x, y, w, h, a.Radius)
 	c.op(operator)
 	reach := a.Padding + a.Border/2
 	return bounds{-reach, -bottom - a.Border/2, width + reach, reach}, nil

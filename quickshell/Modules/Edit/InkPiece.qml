@@ -6,6 +6,7 @@ Shape {
 
     property alias path: svg.path
     property alias color: line.strokeColor
+    property alias fill: line.fillColor
     property real lineWidth: 1
     required property real toView
 

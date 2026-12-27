@@ -357,8 +357,12 @@ func TestDashesCalloutsAndScaledFramesOfOtherAppsStay(t *testing.T) {
 					assert.InDelta(t, 85, full, 25, "%s: a dashed line", what)
 				}
 				if file.tip != nil {
-					// It leads to the middle of the left side.
-					x, y := (file.tip[0]+area[0])/2, (file.tip[1]+area[1]+area[3]/2)/2
+					// It leads to its knee first.
+					knee := [2]float64{70, 170}
+					if strings.Contains(name, "turned") {
+						knee = [2]float64{170, 130} // its /CL lies outside of /Rect, so the drawing counts
+					}
+					x, y := (file.tip[0]+knee[0])/2, (file.tip[1]+knee[1])/2
 					dark := false
 					for dy := -2.0; dy <= 2; dy++ {
 						c := at(x, y+dy)
@@ -480,13 +484,13 @@ func TestACalloutWithoutABorderKeepsItsLine(t *testing.T) {
 func TestACalloutTellsHowItsLineIsDrawn(t *testing.T) {
 	s := openEditing(t, saveStore(t), boxOf("/Rotate 90", "/Rect[40 150 260 260]/CL[42 152 70 230 100 230]", "/BBox[0 0 220 110]",
 		"2 w 60 80 m 30 80 l 2 2 l S 61 51 158 58 re B 0 g BT 0 12 -12 0 110 60 Tm /Helv 1 Tf (a) Tj ET"), "")
-	line := pageOne(t, s)[0].Callout
-	require.Len(t, line, 6)
-	assert.InDeltaSlice(t, []float64{152, 42, 230, 70, 230, 100}, line, 0.02)
+	got := pageOne(t, s)[0]
+	assert.InDeltaSlice(t, []float64{152, 42, 230, 70, 230, 100}, got.Drawn, 0.02)
+	assert.InDeltaSlice(t, []float64{152, 42, 230, 70}, got.Callout, 0.02, "the tip and the knee")
 	edit(t, s, `{"type":"annot.update","id":"P0a0","move":[5,0]}`)
-	line = pageOne(t, s)[0].Callout
-	require.Len(t, line, 2, "without the bend, as it is drawn now")
-	assert.InDeltaSlice(t, []float64{152, 42}, line, 0.02)
+	got = pageOne(t, s)[0]
+	assert.Empty(t, got.Drawn, "it is drawn here now")
+	assert.InDeltaSlice(t, []float64{152, 42, 230, 70}, got.Callout, 0.02)
 }
 
 func TestAnEnlargedDrawingOfAnotherAppKeepsItsWidth(t *testing.T) {

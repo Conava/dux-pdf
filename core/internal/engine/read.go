@@ -119,6 +119,12 @@ type RawAnnot struct {
 	Dash               []float64   // lengths of the border's dashes and gaps, nil for a plain line
 	Tip                *[2]float64 // where the line of a callout points
 	Line               []float64   // that line as another app drew it, x and y by turns, nil for one drawn here
+	Knee               *[2]float64 // where it bends
+	Ending, EndingFill string      // of the line at the tip, a PDF name and a color
+	Cloud              float64     // intensity of a cloudy border
+	NeedsEntries       bool        // a text box that ApplyBoxEntries has to complete
+	Own                bool        // a text box with our own entries
+	OwnPadding         *float64    // the Padding of one of our own boxes with PaddingKey
 	Upright            *int        // rotation of the page at which the text of a text box is upright, nil if unknown
 	Text, Author, Name string
 	Group              bool // grouped with the annotation at Parent, which makes it no reply
@@ -706,9 +712,15 @@ const (
 // becomes the area of the text.
 func (r *annotReader) frame(a *RawAnnot) {
 	insets, own := parseInsets(a.Rect, r.text(InsetsKey))
+	a.Own = own
 	if own {
 		a.Tip = parseTip(a.Rect, r.text(TipKey))
+		a.Knee = parseTip(a.Rect, r.text(KneeKey))
+		if value, err := strconv.ParseFloat(r.text(PaddingKey), 64); err == nil && value >= 0 && value <= longestSide {
+			a.OwnPadding = &value
+		}
 	}
+	a.NeedsEntries = a.OwnPadding != nil || r.has("CL") || r.has("LE") || r.has("BE")
 	a.Padding = textBoxPadding
 	a.BorderColor = a.Color
 	if color := strings.ToLower(r.text(BorderColorKey)); isColor(color) {
@@ -733,9 +745,7 @@ func (r *annotReader) frame(a *RawAnnot) {
 			a.Padding = thousandths(max(closest-a.Border/2, 0))
 		} else if framed {
 			// Boxes of other apps can be tight. A line of text is about 1.4 times as high as its size.
-			lines := strings.Count(a.Text, "\n") + strings.Count(a.Text, "\r") + 1
-			room := min(a.Rect[2]-a.Rect[0], a.Rect[3]-a.Rect[1])
-			a.Padding = min(max((room-a.Border-1.4*a.FontSize*float64(lines))/2, minPadding), textBoxPadding)
+			a.Padding = fittingPadding(a.Rect, a)
 			for i := range insets {
 				insets[i] = a.Padding + a.Border/2
 			}

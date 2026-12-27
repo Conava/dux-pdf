@@ -42,10 +42,11 @@ type Annot struct {
 	Border      float64      `json:"border,omitempty"`
 	BorderColor string       `json:"borderColor,omitempty"`
 	Radius      float64      `json:"radius,omitempty"`
-	Padding     float64      `json:"padding,omitempty"`  // from Rect to the border
-	Dash        []float64    `json:"dash,omitempty"`     // of a text box's border, nil for a plain line
-	Tip         *[2]float64  `json:"tip,omitempty"`      // where the line of a callout points
-	Line        []float64    `json:"line,omitempty"`     // that line as another app drew it, until it is drawn here
+	Padding     float64      `json:"padding,omitempty"` // from Rect to the border
+	Dash        []float64    `json:"dash,omitempty"`    // of a text box's border, nil for a plain line
+	Tip         *[2]float64  `json:"tip,omitempty"`     // where the line of a callout points
+	Line        []float64    `json:"line,omitempty"`    // that line as another app drew it, until it is drawn here
+	Extras      *Extras      `json:"extras,omitempty"`
 	Rotation    int          `json:"rotation,omitempty"` // quarter turns clockwise
 	Text        string       `json:"text,omitempty"`
 	Parent      string       `json:"parent,omitempty"` // the id of the annotation this note is a reply to
@@ -57,6 +58,29 @@ type Annot struct {
 	Created     time.Time    `json:"created,omitzero"`
 	Modified    time.Time    `json:"modified,omitzero"`
 	Field       *Field       `json:"field,omitempty"`
+}
+
+// Extras is what only text boxes of other apps have. It is behind a pointer since a journal can hold millions of
+// annotations.
+type Extras struct {
+	Knee       *[2]float64 `json:"knee,omitempty"`   // where the line of a callout bends
+	Ending     string      `json:"ending,omitempty"` // at the tip of a callout, a PDF name, also one that isn't drawn
+	EndingFill string      `json:"endingFill,omitempty"`
+	Cloud      float64     `json:"cloud,omitempty"` // intensity of a cloudy border, 0 for a plain one
+}
+
+// Extra is the zero value for an annotation without them.
+func (a *Annot) Extra() Extras {
+	if a.Extras == nil {
+		return Extras{}
+	}
+	return *a.Extras
+}
+
+func (e Extras) same(other Extras) bool {
+	knee := samePoint(e.Knee, other.Knee)
+	e.Knee, other.Knee = nil, nil
+	return knee && e == other
 }
 
 type Can struct {
@@ -112,7 +136,8 @@ func (a *Annot) checkNew() error {
 		return newError(CodeInvalid, "annotation of kind %q lacks something or has too much", a.Kind)
 	}
 	if a.Kind != TextBox && (a.Fill != "" || a.Border != 0 || a.BorderColor != "" || a.Radius != 0 || a.Padding != 0 ||
-		a.Dash != nil || a.Tip != nil || a.Line != nil) {
+		a.Dash != nil || a.Tip != nil || a.Line != nil ||
+		a.Extras != nil) {
 		return newError(CodeInvalid, "a %s has no background or border", a.Kind)
 	}
 	if a.IsReply() && a.Kind != Note {
@@ -177,7 +202,8 @@ func (a *Annot) within(limit float64) bool {
 		return !slices.ContainsFunc(numbers, func(n float64) bool { return !(math.Abs(n) <= limit) })
 	}
 	return ok(a.Rect[:]) && ok([]float64{a.Width, a.FontSize, a.Border, a.Radius, a.Padding}) &&
-		ok(a.Dash) && ok(a.Line) && (a.Tip == nil || ok(a.Tip[:])) &&
+		ok(a.Dash) && ok(a.Line) && (a.Tip == nil || ok(a.Tip[:])) && (a.Extra().Knee == nil || ok(a.Extra().Knee[:])) &&
+		ok([]float64{a.Extra().Cloud}) &&
 		!slices.ContainsFunc(a.Quads, func(quad [8]float64) bool { return !ok(quad[:]) }) &&
 		!slices.ContainsFunc(a.Strokes, func(stroke []float64) bool { return !ok(stroke) })
 }
@@ -238,6 +264,8 @@ func (a *Annot) growTo(height float64, crop [4]float64) {
 func (a *Annot) looksLike(b *Annot) bool {
 	return a.Rect == b.Rect && a.Color == b.Color && a.Width == b.Width && a.FontSize == b.FontSize &&
 		a.Fill == b.Fill && a.Border == b.Border && a.BorderColor == b.BorderColor && a.Radius == b.Radius &&
-		slices.Equal(a.Dash, b.Dash) && (a.Tip == b.Tip || a.Tip != nil && b.Tip != nil && *a.Tip == *b.Tip) &&
+		slices.Equal(a.Dash, b.Dash) && samePoint(a.Tip, b.Tip) && a.Extra().same(b.Extra()) &&
 		(a.Kind != TextBox || a.Text == b.Text)
 }
+
+func samePoint(a, b *[2]float64) bool { return a == b || a != nil && b != nil && *a == *b }

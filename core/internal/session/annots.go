@@ -44,6 +44,8 @@ type source struct {
 	report *pdfwrite.Report
 	// marks has the areas of marks for redaction, once they were needed.
 	marks *map[int]map[int][][4]float64
+	// boxes has what PDFium can't read of text boxes, once it was needed.
+	entries *map[int]map[int]engine.BoxEntries
 	// whole is the form of a damaged file, once it was needed.
 	whole *doc.Form
 	form  *formReading // nil until somebody needs it
@@ -59,7 +61,7 @@ func (p *filePage) size() int {
 	bytes := 0
 	for i := range p.annots {
 		a := &p.annots[i]
-		bytes += 256 + 8*(len(a.Dash)+len(a.Line)) + len(a.Text) + len(a.Author) + len(a.NM) + len(a.State) +
+		bytes += 256 + 8*(len(a.Dash)+len(a.Line)) + len(a.Extra().Ending) + len(a.Text) + len(a.Author) + len(a.NM) + len(a.State) +
 			len(a.StateModel) + 64*len(a.Quads)
 		for _, stroke := range a.Strokes {
 			bytes += 24 + 8*len(stroke)
@@ -97,7 +99,7 @@ func (s *Session) filePage(ctx context.Context, prio engine.Priority, page *doc.
 	if known != nil {
 		return known, nil
 	}
-	read := make(chan *filePage, 1)
+	read, found := make(chan *filePage, 1), make(chan []engine.RawAnnot, 1)
 	err := s.store.Engine.With(ctx, src.file, prio, func(d engine.Doc) error {
 		box, err := d.Box(page.Index)
 		if err != nil {
@@ -111,13 +113,18 @@ func (s *Session) filePage(ctx context.Context, prio engine.Priority, page *doc.
 		if err != nil {
 			return err
 		}
-		read <- &filePage{box: box, annots: fileAnnots(raw, box.Rotation), links: links}
+		read <- &filePage{box: box, links: links}
+		found <- raw
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	fresh := <-read
+	fresh, raw := <-read, <-found
+	if err := s.readBoxes(ctx, src, page.Index, raw); err != nil {
+		return nil, err
+	}
+	fresh.annots = fileAnnots(raw, fresh.box.Rotation)
 	if err := s.readMarks(ctx, src, page.Index, fresh.annots); err != nil {
 		return nil, err
 	}
@@ -134,6 +141,50 @@ func (s *Session) filePage(ctx context.Context, prio engine.Priority, page *doc.
 	src.pages[page.Index] = fresh
 	src.kept += size
 	return fresh, nil
+}
+
+// readBoxes completes callouts and cloudy text boxes. Without their entries they are as PDFium sees them.
+func (s *Session) readBoxes(ctx context.Context, src *source, page int, raw []engine.RawAnnot) error {
+	needed := func(a engine.RawAnnot) bool { return a.Subtype == "FreeText" && a.NeedsEntries }
+	if !slices.ContainsFunc(raw, needed) {
+		return nil
+	}
+	src.mu.Lock()
+	entries := src.entries
+	src.mu.Unlock()
+	if entries == nil {
+		found, err := pdfwrite.Boxes(ctx, src.file.Reader(), src.file.Password())
+		// PDFium reads more damaged files than pdfcpu, and what it writes anew keeps the order of the annotations.
+		if err != nil && ctx.Err() == nil {
+			if data, failed := s.putTogether(ctx, src.file); failed == nil {
+				found, err = pdfwrite.Boxes(ctx, data, src.file.Password())
+			}
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			log.Warnf("%s: the lines and borders of text boxes can't be read", s.ID)
+		}
+		entries = &found
+		src.mu.Lock()
+		src.entries = entries
+		src.mu.Unlock()
+	}
+	for i := range raw {
+		if e, ok := (*entries)[page][i]; ok && needed(raw[i]) {
+			engine.ApplyBoxEntries(&raw[i], &e)
+		}
+	}
+	return nil
+}
+
+func extrasOf(r *engine.RawAnnot) *doc.Extras {
+	extras := doc.Extras{Knee: r.Knee, Ending: r.Ending, EndingFill: r.EndingFill, Cloud: r.Cloud}
+	if extras == (doc.Extras{}) {
+		return nil
+	}
+	return &extras
 }
 
 // The kinds with more than a comment to edit. The unlisted ones have an empty kind.
@@ -161,7 +212,8 @@ func fileAnnots(raw []engine.RawAnnot, rotation int) []doc.FileAnnot {
 		annots[i] = doc.FileAnnot{Parent: r.Parent, Annot: doc.Annot{
 			Kind: kind, Shape: shape, Rect: r.Rect, Quads: r.Quads, Strokes: r.Strokes, Color: r.Color, Width: r.Width,
 			FontSize: r.FontSize, Fill: r.Fill, Border: r.Border, Padding: r.Padding,
-			BorderColor: r.BorderColor, Radius: r.Radius, Dash: r.Dash, Tip: r.Tip, Line: r.Line, Rotation: upright, Text: r.Text, Author: r.Author, NM: r.Name,
+			BorderColor: r.BorderColor, Radius: r.Radius, Dash: r.Dash, Tip: r.Tip, Line: r.Line,
+			Extras: extrasOf(&r), Rotation: upright, Text: r.Text, Author: r.Author, NM: r.Name,
 			Group: r.Group, State: r.State, StateModel: r.StateModel, Created: r.Created, Modified: r.Modified, Covers: r.Covers && !r.Remark && r.Parent < 0,
 		}}
 	}
@@ -220,6 +272,10 @@ type Annot struct {
 	Padding     *float64     `json:"padding,omitempty"` // from Rect to the middle of the border
 	Turns       *int         `json:"turns,omitempty"`   // quarter turns clockwise of the text on the page as shown
 	Callout     []float64    `json:"callout,omitempty"` // its line from the tip on, or only the tip when it leads straight to the box
+	Drawn       []float64    `json:"drawn,omitempty"`   // the line as another app drew it, until it is drawn here
+	Ending      string       `json:"ending,omitempty"`
+	EndingFill  string       `json:"endingFill,omitempty"`
+	Cloud       float64      `json:"cloud,omitempty"`
 	Text        string       `json:"text"`
 	Parent      string       `json:"parent,omitempty"` // the annotation this one is a reply to
 	State       string       `json:"state,omitempty"`  // a status of another app, like Accepted
@@ -261,11 +317,18 @@ func uiAnnot(a *doc.Annot, pageID string, geometry doc.Geometry) Annot {
 		}
 		turns := ((geometry.Rotation-a.Rotation)%4 + 4) % 4
 		out.Turns = &turns
-		if a.Line != nil {
-			out.Callout = pointsToPage(a.Line, geometry)
-		} else if a.Tip != nil {
-			out.Callout = pointsToPage(a.Tip[:], geometry)
+		extras := a.Extra()
+		if a.Tip != nil {
+			points := a.Tip[:]
+			if extras.Knee != nil {
+				points = slices.Concat(a.Tip[:], extras.Knee[:])
+			}
+			out.Callout = pointsToPage(points, geometry)
 		}
+		if a.Line != nil {
+			out.Drawn = pointsToPage(a.Line, geometry)
+		}
+		out.Ending, out.EndingFill, out.Cloud = extras.Ending, extras.EndingFill, extras.Cloud
 	}
 	if len(out.Text) > maxComment {
 		end := maxComment
