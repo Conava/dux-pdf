@@ -9,7 +9,7 @@ The [README](../README.md) has the short version and how to install it, and the 
 - A start page to continue the last file at its page, with first-page previews of the other recent files.
 - Continuous scrolling, zoom, fit width, fit page and full screen.
 - Search, links, and selecting and copying text.
-- Forms that are filled in show their values. Filling them in is not possible yet.
+- Fill in forms, in browse mode too: text, checkboxes, radio buttons, lists and drop-downs. Sums and other common formulas calculate by themselves.
 - A sidebar with page thumbnails, the table of contents and all annotations.
 - Each file opens where you stopped reading.
 - A file that another program changes is loaded again by itself. With unsaved changes, the app asks first.
@@ -62,6 +62,7 @@ A document opens in browse mode, for reading and quick highlights. Edit mode has
 | Ctrl+F, F3, Shift+F3 | Search, next match, previous match |
 | Ctrl++ or Ctrl+=, Ctrl+-, Ctrl+wheel | Zoom, in the page overview the size of the previews |
 | Ctrl+0, Ctrl+1, Ctrl+2 | 100 %, fit width, fit page |
+| Tab, Shift+Tab | Next or previous form field |
 | Ctrl+L, Left, Right | Go to page, previous page, next page |
 | Space, Shift+Space, Page Down, Page Up | Scroll by a screen |
 | Home, End | First page, end of the document |

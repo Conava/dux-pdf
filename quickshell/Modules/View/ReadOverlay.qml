@@ -18,6 +18,7 @@ Item {
 
     property var links: []
     property var annots: []
+    property var fields: []
     property bool known: false
     property bool current: false
     property var lines: []

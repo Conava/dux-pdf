@@ -4,6 +4,7 @@ import QtQuick
 import Quickshell
 import qs.DCommon.Common
 import qs.DCommon.Widgets
+import qs.Modules.Forms
 import qs.Services
 
 Item {
@@ -58,48 +59,65 @@ Item {
     onCurrentSetChanged: updateSets()
     Component.onCompleted: updateSets()
 
-    Rectangle {
-        anchors.fill: parent
-        color: root.paper
-    }
-
-    PageImage {
-        id: standIn
+    // the fields take their part of the page from here, to tint it
+    Item {
+        id: printed
 
         anchors.fill: parent
-        key: Tiles.fitKey(root.view.document?.docId ?? "", root.pageId, root.rev, root.view.standInWidth)
-    }
 
-    Repeater {
-        id: tileSets
-
-        model: ScriptModel {
-            values: root.sets
+        Rectangle {
+            anchors.fill: parent
+            color: root.paper
         }
 
-        TileSet {
+        PageImage {
+            id: standIn
+
+            anchors.fill: parent
+            key: Tiles.fitKey(root.view.document?.docId ?? "", root.pageId, root.rev, root.view.standInWidth)
+        }
+
+        Repeater {
+            id: tileSets
+
+            model: ScriptModel {
+                values: root.sets
+            }
+
+            TileSet {
+                anchors.fill: parent
+                view: root.view
+                pageId: root.pageId
+                current: modelData === root.currentSet
+                onCompleteChanged: Qt.callLater(root.dropOlder)
+            }
+        }
+
+        StyledText {
+            anchors.centerIn: parent
+            width: parent.width - 2 * Style.spacingL
+            visible: standIn.failed
+            text: I18n.tr("Can't show this page", "shown in place of a page that can't be drawn")
+            color: Style.outline
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+        }
+
+        ReadOverlay {
+            id: reading
+
             anchors.fill: parent
             view: root.view
             pageId: root.pageId
-            current: modelData === root.currentSet
-            onCompleteChanged: Qt.callLater(root.dropOlder)
         }
     }
 
-    StyledText {
-        anchors.centerIn: parent
-        width: parent.width - 2 * Style.spacingL
-        visible: standIn.failed
-        text: I18n.tr("Can't show this page", "shown in place of a page that can't be drawn")
-        color: Style.outline
-        horizontalAlignment: Text.AlignHCenter
-        wrapMode: Text.Wrap
-    }
-
-    ReadOverlay {
+    FormLayer {
         anchors.fill: parent
         view: root.view
         pageId: root.pageId
+        reader: reading
+        picture: printed
     }
 
     EditOverlay {

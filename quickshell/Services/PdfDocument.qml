@@ -27,6 +27,12 @@ QtObject {
     property bool canUndo: false
     property bool canRedo: false
     property bool canEdit: false
+    // also true for a file that forbids everything but filling in
+    property bool canFill: false
+    // "", "fields" or "xfaOnly"; "" also while it is being read
+    property string form: ""
+    property bool calculates: false
+    property bool formNoticeSeen: false
     property string editBlock: ""
     property bool needsPassword: false
     property int tilePx: 1024
@@ -64,6 +70,8 @@ QtObject {
 
     signal annotationsChanged(var pages)
     signal propertiesChanged
+    // the fields of the pages can be asked for now
+    signal formRead
     // Whoever holds text that is still being typed hands it over now. Comes before anything that must include it.
     signal finishRequested
     signal annotsFound(var event)
@@ -135,6 +143,7 @@ QtObject {
         docId = answer.docId;
         needsPassword = answer.protected ?? false;
         canEdit = answer.canEdit ?? false;
+        canFill = answer.canFill ?? false;
         editBlock = answer.editBlock ?? "";
         tilePx = answer.tilePx;
         pages = answer.pages;
@@ -156,6 +165,8 @@ QtObject {
         savedRev = data.savedRev;
         rev = data.rev;
         dirty = data.dirty;
+        form = data.form ?? "";
+        calculates = data.calculates ?? false;
         canUndo = data.canUndo;
         canRedo = data.canRedo;
     }
@@ -164,7 +175,11 @@ QtObject {
         // saved over the changed file, or somewhere else
         if (data.savedRev !== savedRev || data.path !== path)
             settleDisk();
+        // the form was read, or pages of one came in: an event of its own with the same revision
+        const read = data.form === "fields" && data.rev === rev;
         applyState(data);
+        if (read)
+            formRead();
         if (data.annotPages?.length > 0)
             annotationsChanged(data.annotPages);
         if (data.metaChanged)

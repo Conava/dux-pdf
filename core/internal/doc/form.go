@@ -2,6 +2,7 @@ package doc
 
 import (
 	"encoding/json/v2"
+	"iter"
 	"math"
 	"slices"
 	"strings"
@@ -12,6 +13,8 @@ const (
 	maxFieldRunes = 10_000
 	// A record holds two objects for a place, and recovering takes 50,000 for one operation.
 	maxFilledPlaces = 20_000
+	// This is the text of all places that an operation draws, in bytes. A page of text has about 3,000.
+	maxFilledLetters = 2 << 20
 	// listFont is the size of a list that asks for one that fits.
 	listFont = 12.0
 )
@@ -279,18 +282,19 @@ func decodeFormFill(raw []byte, env Env) (Operation, error) {
 	if slices.EqualFunc(values, now.of(spot.Field), field.sameValue) {
 		return &FormFill{same: true}, nil
 	}
-	op := &FormFill{Fields: []FilledField{env.filled(page.Source, field, values)}}
-	op.Fields = append(op.Fields, env.results(page.Source, form, func(i int) []string {
+	in := env.filler(page.Source)
+	op := &FormFill{Fields: []FilledField{in.fill(field, values)}}
+	op.Fields = append(op.Fields, env.results(in, page.Source, form, func(i int) []string {
 		if i == spot.Field {
 			return values
 		}
 		return now.of(i)
 	})...)
-	return op, nil
+	return op, op.checkLetters()
 }
 
 // results has the calculated fields that change with the values.
-func (env Env) results(source string, form *Form, value func(field int) []string) []FilledField {
+func (env Env) results(in *filler, source string, form *Form, value func(field int) []string) []FilledField {
 	if len(form.Order) == 0 {
 		return nil
 	}
@@ -303,7 +307,7 @@ func (env Env) results(source string, form *Form, value func(field int) []string
 		if !ok || f.Locked || slices.EqualFunc([]string{result}, value(i), f.sameValue) {
 			continue
 		}
-		if field := env.filled(source, f, []string{result}); len(field.Places) > 0 {
+		if field := in.fill(f, []string{result}); len(field.Places) > 0 {
 			filled = append(filled, field)
 		}
 	}
@@ -399,40 +403,35 @@ func (f *FormField) chosen(values []string) ([]string, error) {
 	return chosen, nil
 }
 
-func filledField(f *FormField, values []string) FilledField {
-	filled := FilledField{Name: f.Name, Type: f.Type, Values: values, After: f.emptied}
-	filled.Shown, _ = f.shown(values)
-	if f.Type == Dropdown && len(values) > 0 {
-		if i := slices.IndexFunc(f.Options, func(o Option) bool { return o.Export == values[0] }); i >= 0 {
-			filled.Options = []Option{f.Options[i]}
-		}
-	}
-	return filled
+// filling is a field with new values. What they look like is worked out once for all its places, which can be thousands.
+type filling struct {
+	*FormField
+	filled FilledField // without places
+	red    bool
+	first  int // the first chosen one of the options, or -1
 }
 
-// filled has the field at all its places in the document.
-func (env Env) filled(source string, f *FormField, values []string) FilledField {
-	filled := filledField(f, values)
-	places := map[int][]*Place{}
-	for i := range f.Places {
-		places[f.Places[i].Page] = append(places[f.Places[i].Page], &f.Places[i])
+func (f *FormField) filling(values []string) *filling {
+	v := &filling{FormField: f, filled: FilledField{Name: f.Name, Type: f.Type, Values: values, After: f.emptied}, first: -1}
+	v.filled.Shown, v.red = f.shown(values)
+	if len(values) == 0 || f.Type != Dropdown && f.Type != ListField {
+		return v
 	}
-	for _, page := range env.State.Pages {
-		if page.Source != source {
-			continue
-		}
-		for _, p := range places[page.Index] {
-			if !page.isDeleted(p.Index) {
-				filled.Places = append(filled.Places, f.place(page.ID, p, values))
-			}
-		}
+	chosen := make(map[string]bool, len(values))
+	for _, value := range values {
+		chosen[value] = true
 	}
-	return filled
+	v.first = slices.IndexFunc(f.Options, func(o Option) bool { return chosen[o.Export] })
+	if f.Type == Dropdown && v.first >= 0 {
+		v.filled.Options = []Option{f.Options[v.first]}
+	}
+	return v
 }
 
-func (f *FormField) place(page string, p *Place, values []string) FilledPlace {
+func (v *filling) place(page string, p *Place) FilledPlace {
+	values := v.filled.Values
 	filled := FilledPlace{Page: page, Index: p.Index, Hidden: p.Hidden}
-	switch f.Type {
+	switch v.Type {
 	case Checkbox, Radio:
 		if len(values) > 0 && p.On == values[0] {
 			filled.State = p.On
@@ -441,17 +440,124 @@ func (f *FormField) place(page string, p *Place, values []string) FilledPlace {
 			filled.On = p.On
 		}
 	case ListField:
-		filled.Drawn, filled.Options = true, inSight(f.Options, values, &p.Look)
+		filled.Drawn, filled.Options = true, v.inSight(&p.Look)
 	default:
 		filled.Drawn = true
 	}
 	if filled.Drawn {
 		filled.Look = p.Look
-		if _, red := f.shown(values); red {
+		if v.red {
 			filled.Look.Color = "#ff0000"
 		}
 	}
 	return filled
+}
+
+// at is one place as an annotation.
+func (v *filling) at(page string, p *Place) Override {
+	place := v.place(page, p)
+	return v.filled.at(&place)
+}
+
+// inSight leaves out options that don't fit into the list anyway, since each place would have thousands of them.
+func (v *filling) inSight(look *FieldLook) []Option {
+	size := look.Size
+	if size <= 0 {
+		size = listFont
+	}
+	count := len(v.Options)
+	height := max(look.Rect[3]-look.Rect[1], look.Rect[2]-look.Rect[0])
+	rows := int(min(height/size, float64(count))) + 1
+	first := v.first
+	if first < rows {
+		first = 0
+	}
+	first = max(min(first, count-rows), 0)
+	return v.Options[first:min(first+2*rows, count)]
+}
+
+// filler puts fields on the pages of a source. It stops soon after the places are too many for one operation.
+type filler struct {
+	pages  []*Page
+	copies map[int][]int // indexes in pages, by the index of the page in the source
+	count  int
+}
+
+func (env Env) filler(source string) *filler {
+	in := &filler{copies: map[int][]int{}}
+	for _, page := range env.State.Pages {
+		if page.Source == source {
+			in.copies[page.Index] = append(in.copies[page.Index], len(in.pages))
+			in.pages = append(in.pages, page)
+		}
+	}
+	return in
+}
+
+// fill has the field at all its places in the document.
+func (in *filler) fill(f *FormField, values []string) FilledField {
+	v := f.filling(values)
+	places := map[int][]*Place{}
+	var shown []int
+	for i := range f.Places {
+		index := f.Places[i].Page
+		if places[index] == nil {
+			shown = append(shown, in.copies[index]...)
+		}
+		places[index] = append(places[index], &f.Places[i])
+	}
+	slices.Sort(shown)
+	for _, at := range shown {
+		page := in.pages[at]
+		for _, p := range places[page.Index] {
+			if in.count > maxFilledPlaces {
+				break
+			}
+			if !page.isDeleted(p.Index) {
+				v.filled.Places = append(v.filled.Places, v.place(page.ID, p))
+				in.count++
+			}
+		}
+	}
+	return v.filled
+}
+
+func (env Env) filled(source string, f *FormField, values []string) FilledField {
+	return env.filler(source).fill(f, values)
+}
+
+// Letters is how much text there is to draw, at most. A line of a list counts too when it is empty.
+func (f *Field) Letters() int {
+	if f.Type != ListField && f.Type != Dropdown {
+		if len(f.Values) == 0 || f.Type == Checkbox || f.Type == Radio {
+			return 0
+		}
+		return max(len(f.Shown), len(f.Values[0]))
+	}
+	letters := 0
+	for _, o := range f.Options {
+		letters += 1 + len(o.Export) + len(o.Label)
+	}
+	for _, value := range f.Values {
+		letters += len(value)
+	}
+	return letters
+}
+
+// checkLetters refuses text that shows at too many places. All of it has to be laid out and kept.
+func (op *FormFill) checkLetters() error {
+	left := maxFilledLetters
+	for i := range op.Fields {
+		f := &op.Fields[i]
+		for k := range f.Places {
+			if p := &f.Places[k]; p.Drawn {
+				if left -= f.at(p).Annot.Field.Letters(); left < 0 {
+					return newError(CodeTooMany, "the text of a field shows at too many places")
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // hasLooks says whether the file can show both states of a button. LaTeX leaves out the one for off, and then the
@@ -465,24 +571,8 @@ func (p *Place) hasLooks() bool {
 
 func (p *Place) framed() bool { return p.Look.Fill != "" || p.Look.BorderColor != "" }
 
-// inSight leaves out options that don't fit into the list anyway, since each place would have thousands of them.
-func inSight(options []Option, values []string, look *FieldLook) []Option {
-	size := look.Size
-	if size <= 0 {
-		size = listFont
-	}
-	height := max(look.Rect[3]-look.Rect[1], look.Rect[2]-look.Rect[0])
-	rows := int(min(height/size, float64(len(options)))) + 1
-	first := slices.IndexFunc(options, func(o Option) bool { return slices.Contains(values, o.Export) })
-	if first < rows {
-		first = 0
-	}
-	first = max(min(first, len(options)-rows), 0)
-	return options[first:min(first+2*rows, len(options))]
-}
-
-// unseen is the place as we draw it when the file has a value but no look for it.
-func (f *FormField) unseen(page string, p *Place) (Override, bool) {
+// unseen says whether the file has a value but no look for a place.
+func (f *FormField) unseen(p *Place) bool {
 	drawn := false
 	switch f.Type {
 	case Checkbox, Radio:
@@ -491,41 +581,44 @@ func (f *FormField) unseen(page string, p *Place) (Override, bool) {
 	case TextField, Dropdown, ListField:
 		drawn = !p.Drawn && len(f.Values) > 0
 	}
-	if !drawn || f.Locked {
-		return Override{}, false
-	}
-	filled := filledField(f, f.Values)
-	place := f.place(page, p, f.Values)
-	shown := filled.at(&place)
-	shown.Annot.Field.Same = true
-	return shown, true
+	return drawn && !f.Locked
 }
 
-// Unseen has the places of each page whose value the file has no look for. draws says whether one can be drawn at all.
-func (f *Form) Unseen(draws func(page int, field *Field) bool) [][]Spot {
-	unseen := make([][]Spot, len(f.Pages))
-	for page, spots := range f.Pages {
-		for _, spot := range spots {
-			field := &f.Fields[spot.Field]
-			if place, ok := field.unseen("", &field.Places[spot.Place]); ok && draws(page, place.Annot.Field) {
-				unseen[page] = append(unseen[page], spot)
+// Unseen gives the places whose value the file has no look for as we draw them, with the index of their page.
+func (f *Form) Unseen() iter.Seq2[int, Override] {
+	return func(yield func(int, Override) bool) {
+		known := map[int]*filling{}
+		for page, spots := range f.Pages {
+			for _, spot := range spots {
+				field := &f.Fields[spot.Field]
+				place := &field.Places[spot.Place]
+				if !field.unseen(place) {
+					continue
+				}
+				if known[spot.Field] == nil {
+					known[spot.Field] = field.filling(field.Values)
+				}
+				shown := known[spot.Field].at("", place)
+				shown.Annot.Field.Same = true
+				if !yield(page, shown) {
+					return
+				}
 			}
 		}
 	}
-	return unseen
 }
 
-// ShowFields draws these places in every state, unless they are filled in, and says whether there were any.
-func (h *History) ShowFields(source string, form *Form, unseen [][]Spot) bool {
+// ShowFields draws these places of the pages of a source in every state, unless they are filled in, and says whether
+// there were any.
+func (h *History) ShowFields(source string, unseen [][]Override) bool {
 	return h.redraw(func(p *Page) *Page {
 		if p.Source != source || p.Index >= len(unseen) {
 			return nil
 		}
 		var shown []Override
-		for _, spot := range unseen[p.Index] {
-			f := &form.Fields[spot.Field]
-			place, _ := f.unseen(p.ID, &f.Places[spot.Place])
+		for _, place := range unseen[p.Index] {
 			if _, filled := p.override(place.Index); !filled && !p.isDeleted(place.Index) {
+				place.Annot.ID = p.AnnotID(place.Index)
 				shown = append(shown, place)
 			}
 		}
@@ -537,13 +630,37 @@ func (h *History) ShowFields(source string, form *Form, unseen [][]Spot) bool {
 	})
 }
 
+// present is what a document has of a form while pages come back to it.
+type present struct {
+	formValues
+	shown map[int]bool // the fields with a place on one of its pages
+	pages map[int]bool
+	fills map[int]*filling
+}
+
+// see notes that the document has a page of the source.
+func (k *present) see(index int) {
+	if k.pages[index] || index >= len(k.form.Pages) {
+		return
+	}
+	k.pages[index] = true
+	for _, spot := range k.form.Pages[index] {
+		k.shown[spot.Field] = true
+	}
+}
+
+// with has the look of the values, which are mostly the same at all places.
+func (k *present) with(field int, values []string) *filling {
+	if known := k.fills[field]; known != nil && slices.Equal(known.filled.Values, values) {
+		return known
+	}
+	k.fills[field] = k.form.Fields[field].filling(values)
+	return k.fills[field]
+}
+
 // agree gives pages that come back the values that the document has now, since a field has one value at all its places.
 func (env Env) agree(op *PagesInsert) {
-	type known struct {
-		formValues
-		pages map[int]bool // of the source, those in the document
-	}
-	sources := map[string]*known{}
+	sources := map[string]*present{}
 	for i := range op.Pages {
 		inserted := &op.Pages[i]
 		page := &Page{ID: inserted.ID, Source: inserted.Source, Index: inserted.Index, Changed: inserted.Changed, Deleted: inserted.Deleted}
@@ -551,10 +668,10 @@ func (env Env) agree(op *PagesInsert) {
 		if !asked {
 			// Without a form that can be read nothing was filled in.
 			if form, err := env.form(page); err == nil && form != nil {
-				k = &known{env.State.values(page.Source, form), map[int]bool{}}
+				k = &present{env.State.values(page.Source, form), map[int]bool{}, map[int]bool{}, map[int]*filling{}}
 				for _, p := range env.State.Pages {
 					if p.Source == page.Source {
-						k.pages[p.Index] = true
+						k.see(p.Index)
 					}
 				}
 			}
@@ -564,19 +681,17 @@ func (env Env) agree(op *PagesInsert) {
 			continue
 		}
 		if page.Index < len(k.form.Pages) {
-			page.agree(&k.formValues, func(f *FormField) bool {
-				return !f.gone && slices.ContainsFunc(f.Places, func(p Place) bool { return k.pages[p.Page] })
-			})
+			page.agree(k)
 			inserted.Changed = page.Changed
 			k.form.showsOn(page)
 		}
 		k.add(page)
-		k.pages[page.Index] = true
+		k.see(page.Index)
 	}
 }
 
-// agree is for a page that isn't part of a state yet. shown says whether the document has another place of the field.
-func (p *Page) agree(now *formValues, shown func(*FormField) bool) {
+// agree is for a page that isn't part of a state yet.
+func (p *Page) agree(now *present) {
 	var places []Override
 	for _, spot := range now.form.Pages[p.Index] {
 		f := &now.form.Fields[spot.Field]
@@ -589,12 +704,10 @@ func (p *Page) agree(now *formValues, shown func(*FormField) bool) {
 			stale = p.Changed[at].Annot.Field.After < f.emptied
 		}
 		values := now.of(spot.Field)
-		if p.isDeleted(place.Index) || !stale && (slices.Equal(values, own) || !shown(f)) {
+		if p.isDeleted(place.Index) || !stale && (slices.Equal(values, own) || f.gone || !now.shown[spot.Field]) {
 			continue
 		}
-		field := filledField(f, values)
-		where := f.place(p.ID, place, values)
-		places = append(places, field.at(&where))
+		places = append(places, now.with(spot.Field, values).at(p.ID, place))
 	}
 	p.fill(places)
 }

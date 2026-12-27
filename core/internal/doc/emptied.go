@@ -150,8 +150,17 @@ func (s *State) there(source string) func(f *FormField) bool {
 			pages[page.Index] = true
 		}
 	}
+	known := map[*FormField]bool{} // a field can have thousands of places, and be asked for as often
 	return func(f *FormField) bool {
-		return !f.gone && (len(f.Places) == 0 || slices.ContainsFunc(f.Places, func(p Place) bool { return pages[p.Page] }))
+		if f.gone {
+			return false
+		}
+		there, asked := known[f]
+		if !asked {
+			there = len(f.Places) == 0 || slices.ContainsFunc(f.Places, func(p Place) bool { return pages[p.Page] })
+			known[f] = there
+		}
+		return there
 	}
 }
 

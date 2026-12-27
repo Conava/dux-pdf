@@ -83,6 +83,7 @@ type formReader struct {
 
 	nodes   map[int]*formNode // by object number
 	all     []*formNode
+	byField [][]*formNode // once asked for
 	byName  map[fieldKey]int
 	sorted  []int // the fields by their names, once all are known
 	options int   // bytes
@@ -528,6 +529,7 @@ func (r *formReader) readValue(f *doc.FormField, n *formNode) {
 		list = types.Array{given}
 	}
 	left := most
+	var export func(value string) string
 	for _, entry := range list {
 		value, fits := r.text(entry, left)
 		if stream, ok := r.at(entry).(types.StreamDict); ok {
@@ -544,25 +546,28 @@ func (r *formReader) readValue(f *doc.FormField, n *formNode) {
 		if f.Type == doc.TextField {
 			value = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(value)
 		}
-		f.Values = append(f.Values, exported(f.Options, value))
+		if export == nil {
+			export = exports(f.Options)
+		}
+		f.Values = append(f.Values, export(value))
 	}
 }
 
-// exported finds the export value for a label, which some programs write as the value.
-func exported(options []doc.Option, value string) string {
-	labeled := -1
-	for i, o := range options {
-		if o.Export == value {
-			return value
-		}
-		if labeled < 0 && o.Label == value {
-			labeled = i
+// exports finds the export value for a label, which some programs write as the value.
+func exports(options []doc.Option) func(value string) string {
+	known, labeled := make(map[string]bool, len(options)), make(map[string]string, len(options))
+	for _, o := range options {
+		known[o.Export] = true
+		if _, again := labeled[o.Label]; !again {
+			labeled[o.Label] = o.Export
 		}
 	}
-	if labeled < 0 {
+	return func(value string) string {
+		if export, ok := labeled[value]; ok && !known[value] {
+			return export
+		}
 		return value
 	}
-	return options[labeled].Export
 }
 
 func (r *formReader) streamText(stream types.StreamDict, most int) (s string, fits bool) {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/duxlabs-dev/dux-go/log"
@@ -21,6 +22,9 @@ var (
 	fieldEvents  = []string{"K", "F", "V", "C"}
 )
 
+// mostParents leaves room for the levels that a page and its form add before maxDepth.
+const mostParents = maxDepth / 2
+
 // merger makes the fields on copied pages part of the document's form. PDFium copies only what is seen of them.
 type merger struct {
 	*writer
@@ -30,8 +34,15 @@ type merger struct {
 	fields map[int]*mergedField
 	fonts  types.Dict
 	copies map[int]bool // the annotations on copied pages, by number
+	lists  map[fieldList]map[int][]int
 	changed,
 	broken bool // the form can't be read, and is left alone
+}
+
+// fieldList is a list of a field or, without a node, of the form. In merger.lists is where each number stands in it.
+type fieldList struct {
+	node *formNode
+	key  string
 }
 
 type mergedField struct {
@@ -72,7 +83,7 @@ func (m *merger) open(changes Changes) error {
 		m.broken = true
 		return nil
 	}
-	m.own, m.taken, m.fields = own, map[string]bool{}, map[int]*mergedField{}
+	m.own, m.taken, m.fields, m.lists = own, map[string]bool{}, map[int]*mergedField{}, map[fieldList]map[int][]int{}
 	for _, n := range own.all {
 		if n.field > 0 && !m.copies[n.number] {
 			m.taken[topOf(own.form.Fields[n.field-1].Name)] = true
@@ -105,6 +116,7 @@ type group struct {
 	nodes  map[string]*mergedField // fields and their parents, by name
 	ends   map[string]bool         // the names of nodes that are a field
 	number int                     // behind names that are taken
+	next   map[string]int          // the same for names that two fields have
 	fonts  map[string]string
 	copied map[int]types.Object // by the number in from
 }
@@ -127,8 +139,9 @@ func (m *merger) merge(from *file, pages []int, changes Changes, own bool) error
 	}
 	g := &group{
 		from: theirs, fields: map[int]*mergedField{}, names: map[int]string{}, nodes: map[string]*mergedField{},
-		ends: map[string]bool{}, fonts: map[string]string{}, copied: map[int]types.Object{},
+		ends: map[string]bool{}, next: map[string]int{}, fonts: map[string]string{}, copied: map[int]types.Object{},
 	}
+	theirs.allow() // reading may have needed nearly all
 	if !own {
 		if len(m.own.form.Fields)+len(theirs.form.Fields) > maxFields {
 			log.Warnf("the fields of inserted pages are left out: there are too many")
@@ -142,7 +155,9 @@ func (m *merger) merge(from *file, pages []int, changes Changes, own bool) error
 		}
 	}
 	if !own {
-		m.formulas(g)
+		if err := m.formulas(g); err != nil {
+			return err
+		}
 	}
 	for name := range g.nodes {
 		m.taken[topOf(name)] = true
@@ -166,15 +181,15 @@ func (g *group) choose(taken map[string]bool, changes Changes, pages []int) {
 			}
 		}
 	}
-	free := func(number int) bool {
-		for top := range tops {
-			if name := numbered(top, number); taken[top] && (taken[name] || tops[name]) {
-				return false
+	used := map[int]bool{}
+	for _, names := range []map[string]bool{taken, tops} {
+		for name := range names {
+			if top, number := cutNumber(name); taken[top] && tops[top] {
+				used[number] = true
 			}
 		}
-		return true
 	}
-	for g.number = 2; !free(g.number); g.number++ {
+	for g.number = 2; used[g.number]; g.number++ {
 	}
 	for i := range g.from.form.Fields {
 		name := g.from.form.Fields[i].Name
@@ -186,6 +201,19 @@ func (g *group) choose(taken map[string]bool, changes Changes, pages []int) {
 }
 
 func numbered(name string, number int) string { return fmt.Sprintf("%s (%d)", name, number) }
+
+// cutNumber undoes numbered. Other names are empty.
+func cutNumber(name string) (top string, number int) {
+	at := strings.LastIndex(name, " (")
+	if at < 0 {
+		return "", 0
+	}
+	number, err := strconv.Atoi(strings.TrimSuffix(name[at+2:], ")"))
+	if err != nil || numbered(name[:at], number) != name {
+		return "", 0
+	}
+	return name[:at], number
+}
 
 func (m *merger) page(g *group, at, index int, own bool) error {
 	if index >= len(g.from.form.Pages) {
@@ -263,11 +291,12 @@ func (m *merger) owned(f *doc.FormField) (*mergedField, error) {
 	if field := m.fields[index]; field != nil {
 		return field, nil
 	}
-	at := slices.IndexFunc(m.own.all, func(n *formNode) bool { return n.field == index+1 && n.number > 0 && !m.copies[n.number] })
+	nodes := m.own.nodesOf(index)
+	at := slices.IndexFunc(nodes, func(n *formNode) bool { return n.number > 0 && !m.copies[n.number] })
 	if at < 0 {
 		return nil, nil
 	}
-	n := m.own.all[at]
+	n := nodes[at]
 	field := &mergedField{n.dict, *types.NewIndirectRef(n.number, 0)}
 	if entry, ok := m.FindTableEntryLight(n.number); ok && entry.Generation != nil {
 		field.ref = *types.NewIndirectRef(n.number, *entry.Generation)
@@ -310,19 +339,21 @@ func (m *merger) takeApart(field *mergedField, n *formNode) error {
 	widget["Parent"] = field.ref
 	m.rewrite(place)
 	if n.parent != nil {
-		if _, err := m.replace(n.parent.dict, "Kids", place, field.ref); err != nil {
+		if _, err := m.replace(n.parent.dict, fieldList{n.parent, "Kids"}, place, field.ref); err != nil {
 			return err
 		}
 		m.rewriteNode(n.parent)
 	}
-	listed, err := m.replace(m.form, "Fields", place, field.ref)
+	listed, err := m.replace(m.form, fieldList{key: "Fields"}, place, field.ref)
 	if err != nil {
 		return err
 	}
 	if !listed && n.parent == nil {
-		m.append("Fields", field.ref)
+		if err := m.append("Fields", field.ref); err != nil {
+			return err
+		}
 	}
-	_, err = m.replace(m.form, "CO", place, field.ref)
+	_, err = m.replace(m.form, fieldList{key: "CO"}, place, field.ref)
 	m.rewriteForm()
 	return err
 }
@@ -352,27 +383,51 @@ func (m *merger) split(widget, field types.Dict) error {
 	return nil
 }
 
-func (m *merger) replace(d types.Dict, key string, old, new types.IndirectRef) (found bool, err error) {
-	list, err := m.DereferenceArray(d[key])
+// list copies a list of d the first time, since objects may share one, and remembers what stands where. Afterwards d
+// has the copy itself. There can be thousands of changes to a list with thousands of entries.
+func (m *merger) list(d types.Dict, l fieldList) (list types.Array, at map[int][]int, err error) {
+	if at = m.lists[l]; at != nil {
+		list, _ = d[l.key].(types.Array)
+		return list, at, nil
+	}
+	if list, err = m.DereferenceArray(d[l.key]); err != nil {
+		return nil, nil, err
+	}
+	if err := m.spend(len(list)); err != nil {
+		return nil, nil, err
+	}
+	list, at = slices.Clone(list), map[int][]int{}
+	for i, o := range list {
+		if ref, ok := o.(types.IndirectRef); ok {
+			at[ref.ObjectNumber.Value()] = append(at[ref.ObjectNumber.Value()], i)
+		}
+	}
+	if m.lists[l] = at; list != nil {
+		d[l.key] = list
+	}
+	return list, at, nil
+}
+
+func (m *merger) replace(d types.Dict, l fieldList, old, new types.IndirectRef) (found bool, err error) {
+	list, at, err := m.list(d, l)
 	if err != nil {
 		return false, err
 	}
-	list = slices.Clone(list)
-	for i, o := range list {
-		if ref, ok := o.(types.IndirectRef); ok && ref.ObjectNumber == old.ObjectNumber {
-			list[i], found = new, true
-		}
+	places := at[old.ObjectNumber.Value()]
+	for _, i := range places {
+		list[i] = new
 	}
-	if found {
-		d[key] = list
-	}
-	return found, m.spend(len(list))
+	delete(at, old.ObjectNumber.Value())
+	return len(places) > 0, nil
 }
 
 // append adds to a list of the form.
-func (m *merger) append(key string, ref types.IndirectRef) {
-	list, _ := m.DereferenceArray(m.form[key])
-	m.form[key] = append(slices.Clone(list), ref)
+func (m *merger) append(key string, ref types.IndirectRef) error {
+	list, _, err := m.list(m.form, fieldList{key: key})
+	if err == nil {
+		m.form[key] = append(list, ref)
+	}
+	return err
 }
 
 // brought makes a field of the other file one of the document.
@@ -381,11 +436,11 @@ func (m *merger) brought(g *group, index int) (*mergedField, error) {
 		return field, nil
 	}
 	f := &g.from.form.Fields[index]
-	at := slices.IndexFunc(g.from.all, func(n *formNode) bool { return n.field == index+1 })
-	if at < 0 {
+	nodes := g.from.nodesOf(index)
+	if len(nodes) == 0 {
 		return nil, nil
 	}
-	n := g.from.all[at]
+	n := nodes[0]
 	d := types.Dict{}
 	for _, key := range fieldEntries {
 		if value := g.from.plain(g.from.inherited(n, key), 0); value != nil {
@@ -420,22 +475,27 @@ func (m *merger) brought(g *group, index int) (*mergedField, error) {
 // place adds a field below the parents that its name asks for.
 func (m *merger) place(g *group, name string, d types.Dict) (*mergedField, error) {
 	parts := strings.Split(name, ".")
-	clash := g.nodes[name] != nil
-	for i := range parts {
-		clash = clash || i > 0 && g.ends[strings.Join(parts[:i], ".")]
+	clash := g.nodes[name] != nil || len(parts) > mostParents
+	for i, end := 0, 0; i < len(parts)-1 && !clash; i++ {
+		end += len(parts[i])
+		clash = g.ends[name[:end]]
+		end++
 	}
 	if clash {
-		// Two fields have this name, or it is that of a group too.
+		// Two fields have this name, or it is that of a group too, or no reader would go that deep.
 		top := strings.Join(parts, "_")
-		number := 2
+		number := max(g.next[top], 2)
 		for name = numbered(top, number); g.nodes[name] != nil || m.taken[name]; name = numbered(top, number) {
 			number++
 		}
+		g.next[top] = number + 1
 		parts = []string{name}
 	}
 	var parent *mergedField
+	end := -1
 	for i, part := range parts {
-		path := strings.Join(parts[:i+1], ".")
+		end += 1 + len(part)
+		path := name[:end]
 		node := g.nodes[path]
 		if node == nil {
 			entries := types.Dict{}
@@ -454,8 +514,8 @@ func (m *merger) place(g *group, name string, d types.Dict) (*mergedField, error
 			g.nodes[path] = node
 			if parent != nil {
 				parent.add(ref)
-			} else {
-				m.append("Fields", ref)
+			} else if err := m.append("Fields", ref); err != nil {
+				return nil, err
 			}
 		}
 		parent = node
@@ -630,11 +690,19 @@ func (m *merger) bring(g *group, o types.Object, depth int) (types.Object, error
 	return o, nil
 }
 
-// plain copies text, names, numbers and lists of them. Anything else is nil.
+// plain copies short text, names, numbers and lists of them. Anything else is nil.
 func (r *formReader) plain(o types.Object, depth int) types.Object {
 	const deepest = 3 // the two values of an option
 	switch o := r.at(o).(type) {
-	case types.StringLiteral, types.HexLiteral, types.Name, types.Integer, types.Float, types.Boolean:
+	case types.StringLiteral, types.HexLiteral, types.Name:
+		// Thousands of fields can have it from the same parent.
+		size := elements(o, 0)
+		if size > 8*maxFieldValue/elementSize {
+			return nil
+		}
+		r.charge(size)
+		return o
+	case types.Integer, types.Float, types.Boolean:
 		return o
 	case types.Array:
 		if depth == deepest {
@@ -653,7 +721,7 @@ func (r *formReader) plain(o types.Object, depth int) types.Object {
 }
 
 // formulas writes the standard scripts of the fields again, with their new names. No script of the other file is taken.
-func (m *merger) formulas(g *group) {
+func (m *merger) formulas(g *group) error {
 	event := func(field *mergedField, key, script string) {
 		if script == "" {
 			return
@@ -689,6 +757,9 @@ func (m *merger) formulas(g *group) {
 			inputs = []string{""}
 		}
 		event(field, "C", forms.CalculationScript(formula.Function, inputs))
-		m.append("CO", field.ref)
+		if err := m.append("CO", field.ref); err != nil {
+			return err
+		}
 	}
+	return nil
 }

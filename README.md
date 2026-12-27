@@ -10,12 +10,13 @@ A PDF viewer and light editor for Linux in the look of [Dux Shell](https://githu
 It takes the shell's colors, fonts, corners and motion, and works without the shell. Each of these can also be set for this app alone. The launcher shows it as "PDF Viewer", the command is `dpdf`.
 
 - **Read:** tabs, a start page that continues where you stopped, continuous scroll, search, links, thumbnails, table of contents and a list of comments. A file that another program changes is loaded again, and if you have unsaved changes the app asks first
+- **Fill in forms:** by click or with Tab, in browse mode too
 - **Annotate:** highlight, underline, strikeout, notes, freehand drawing, text boxes and replies to comments, with undo and redo
 - **Pages:** reorder, rotate, copy, delete and insert pages, also from images and other PDFs, or start a new document
 - **Print:** the document as you see it, unsaved changes included
 - **Properties:** title, author, subject and keywords
 
-Filling in forms isn't there yet, see the [roadmap](docs/ROADMAP.md). The [feature list](docs/FEATURES.md) has the rest, with all keyboard shortcuts.
+The [feature list](docs/FEATURES.md) has the rest, with all keyboard shortcuts.
 
 A document opens in browse mode. There, you can highlight a selection, fill in forms, and edit, delete or answer a single comment. Everything else needs edit mode (Ctrl+E). Before a change breaks a digital signature, the app asks.
 

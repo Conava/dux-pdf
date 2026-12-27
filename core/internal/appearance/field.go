@@ -80,6 +80,18 @@ type fieldDrawing struct {
 
 func (d *fieldDrawing) round() bool { return d.Type == doc.Radio && d.Look.Mark == doc.CircleMark }
 
+// Edge is how far the border of a field reaches into it, which its text stays clear of.
+func Edge(look *doc.FieldLook) float64 {
+	line := min(look.Border, (look.Rect[2]-look.Rect[0])/2, (look.Rect[3]-look.Rect[1])/2)
+	if look.BorderColor == "" || line <= 0 {
+		return 0
+	}
+	if look.BorderStyle == doc.BeveledBorder || look.BorderStyle == doc.InsetBorder {
+		return 2 * line
+	}
+	return line
+}
+
 // outline is the edge of the field, this far inside.
 func (d *fieldDrawing) outline(inside float64) {
 	if d.round() {
@@ -326,7 +338,11 @@ func (d *fieldDrawing) list() error {
 		return err
 	}
 	row, height := empty.Height, d.height-2*d.edge
-	chosen := func(o doc.Option) bool { return slices.Contains(d.Values, o.Export) }
+	values := make(map[string]bool, len(d.Values))
+	for _, value := range d.Values {
+		values[value] = true
+	}
+	chosen := func(o doc.Option) bool { return values[o.Export] }
 	// The first chosen line is in sight, and there is no room left at the end.
 	whole := max(int(height/row), 1)
 	first := slices.IndexFunc(d.Options, chosen)

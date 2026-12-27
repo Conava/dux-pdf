@@ -5,6 +5,7 @@ import Quickshell
 import qs.Common
 import qs.DCommon.Common
 import qs.DCommon.Widgets
+import qs.Modules.Forms
 import qs.Services
 import "../../Common/PageContent.js" as Content
 import "../../Common/PageGeometry.js" as Geometry
@@ -224,6 +225,7 @@ Item {
                 })).filter(link => link.page || Content.openable(link.uri));
             // replies are read in the card of their comment, and aren't on the page
             reader.annots = answer.annots.filter(annot => !annot.parent);
+            reader.fields = answer.fields;
             contentRead();
         });
         const whole = {
@@ -453,6 +455,9 @@ Item {
         Qt.callLater(alignLayer);
     }
     Component.onDestruction: {
+        // told while the fields' state can still take it in, which it can't while the window is taken down
+        if (FormState.view === root)
+            FormState.view = null;
         if (wantedDocument)
             Tiles.want(wantedDocument, "pages", tileScale, []);
     }
@@ -479,6 +484,10 @@ Item {
         function onAnnotationsChanged(pages) {
             for (const page of pages)
                 root.overlays[page]?.reload();
+        }
+        function onFormRead() {
+            for (const page in root.overlays)
+                root.overlays[page].reload();
         }
     }
 

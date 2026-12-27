@@ -1,0 +1,76 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+const read = file => fs.readFileSync(path.join(__dirname, file), "utf8").replace(/^\.pragma library$/gm, "");
+const F = vm.runInNewContext(read("../Modules/Forms/FormLogic.js") + "\n;({ takesInput, stops, step, edge, sibling, toggled, limited, lineText, filled, sameValues })");
+const plain = value => JSON.parse(JSON.stringify(value));
+
+const field = (id, type, more) => Object.assign({ id, type, name: id, values: [], on: "", readOnly: false, keepsOne: false, maxLength: 0 }, more);
+const page = [
+    field("a", "text"),
+    field("locked", "text", { readOnly: true }),
+    field("car", "radio", { name: "way", on: "car" }),
+    field("train", "radio", { name: "way", on: "train", values: ["train"] }),
+    field("plane", "radio", { name: "way", on: "plane", values: ["train"] }),
+    field("send", "button"),
+    field("sign", "signature"),
+    field("b", "checkbox", { on: "Yes" })
+];
+const ids = fields => plain(fields.map(f => f.id));
+
+test("Tab goes over what can be filled in, and stops once in a group of radio buttons, at the chosen one", () => {
+    assert.deepEqual(ids(F.stops(page)), ["a", "train", "b"]);
+    assert.deepEqual(ids(F.stops([field("x", "radio", { name: "w", on: "x" }), field("y", "radio", { name: "w", on: "y" })])), ["x"]);
+});
+
+test("the next and the previous field, and none past the end of a page", () => {
+    const next = (id, by) => F.step(page, id, by)?.id ?? null;
+    assert.equal(next("a", 1), "train");
+    assert.equal(next("train", 1), "b");
+    assert.equal(next("b", 1), null);
+    assert.equal(next("b", -1), "train");
+    assert.equal(next("a", -1), null);
+    // from a button that the arrows reached, the group counts as one
+    assert.equal(next("plane", 1), "b");
+    assert.equal(next("plane", -1), "a");
+    assert.equal(F.edge(page, 1).id, "a");
+    assert.equal(F.edge(page, -1).id, "b");
+    assert.equal(F.edge([page[1]], 1), null);
+});
+
+test("arrows move within a radio group and go around", () => {
+    assert.equal(F.sibling(page, "train", 1).id, "plane");
+    assert.equal(F.sibling(page, "plane", 1).id, "car");
+    assert.equal(F.sibling(page, "car", -1).id, "plane");
+    assert.equal(F.sibling(page, "a", 1), null);
+});
+
+test("a click ticks and clears, and a group that keeps one stays chosen", () => {
+    assert.deepEqual(plain(F.toggled(field("c", "checkbox", { on: "Yes" }), [])), ["Yes"]);
+    assert.deepEqual(plain(F.toggled(field("c", "checkbox", { on: "Yes" }), ["Yes"])), []);
+    assert.deepEqual(plain(F.toggled(page[2], ["train"])), ["car"]);
+    assert.deepEqual(plain(F.toggled(page[2], ["car"])), []);
+    assert.deepEqual(plain(F.toggled(Object.assign({}, page[2], { keepsOne: true }), ["car"])), ["car"]);
+});
+
+test("the limit counts characters and not UTF-16 units, and cuts what was just typed", () => {
+    assert.deepEqual(plain(F.limited("abc", 3, 3)), ["abc", 3]);
+    assert.deepEqual(plain(F.limited("abcd", 4, 3)), ["abc", 3]);
+    assert.deepEqual(plain(F.limited("aXbc", 2, 3)), ["abc", 1]);
+    assert.deepEqual(plain(F.limited("\u{1F600}\u{1F600}\u{1F600}", 6, 3)), ["\u{1F600}\u{1F600}\u{1F600}", 6]);
+    assert.deepEqual(plain(F.limited("\u{1F600}\u{1F600}a\u{1F600}", 7, 3)), ["\u{1F600}\u{1F600}a", 5]);
+    assert.deepEqual(plain(F.limited("abcd", 4, 0)), ["abcd", 4]);
+});
+
+test("an empty text is no value, and line breaks only stay in a field of several lines", () => {
+    assert.deepEqual(plain(F.filled("")), []);
+    assert.deepEqual(plain(F.filled("a\nb")), ["a\nb"]);
+    assert.equal(F.lineText("a\u2028b\u2029c\r\nd"), "a\nb\nc\nd");
+    assert.equal(F.sameValues(["a", "b"], ["b", "a"]), true);
+    assert.equal(F.sameValues([], [""]), false);
+});

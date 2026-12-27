@@ -8,6 +8,7 @@ import qs.DCommon.Widgets
 import qs.Modules.Comments
 import qs.Modules.Dialogs
 import qs.Modules.Edit
+import qs.Modules.Forms
 import qs.Modules.Pages
 import qs.Modules.Sidebar
 import qs.Modules.View
@@ -255,6 +256,8 @@ FloatingWindow {
     }
 
     function dismiss(): void {
+        if (FormState.dismiss())
+            return;
         if (EditState.typing || EditState.held)
             EditState.dismiss();
         else if (sidebarOverlaid && compact)
@@ -449,6 +452,13 @@ FloatingWindow {
         if ((event.modifiers & ~(Qt.ShiftModifier | Qt.KeypadModifier)) !== 0)
             return;
         switch (event.key) {
+        case Qt.Key_Tab:
+        case Qt.Key_Backtab:
+            // elsewhere Tab goes on to the next button
+            const onPages = [root, pageView].includes(root.Window.activeFocusItem);
+            if (!onPages || !FormState.enter(shift || event.key === Qt.Key_Backtab ? -1 : 1))
+                return;
+            break;
         case Qt.Key_PageDown:
             travel.scrollScreens(1);
             break;
@@ -579,7 +589,7 @@ FloatingWindow {
             required property var modelData
 
             sequences: modelData.keys
-            enabled: !window.dialogOpen && (!window.settingsOpen || modelData.inSettings === true) && !(modelData.fieldKey && window.typing)
+            enabled: !window.dialogOpen && (!window.settingsOpen || modelData.inSettings === true) && !(modelData.fieldKey && (window.typing || modelData.keys[0].length === 1 && (FormState.current !== null || FormState.menu !== null)))
             onActivated: window.run(modelData.id)
         }
     }
@@ -752,7 +762,7 @@ FloatingWindow {
                     readonly property real reserve: Math.max((editLoader.item as EditDock)?.reserve ?? 0, (boxLoader.item as EditDock)?.reserve ?? 0)
 
                     anchors.top: parent.top
-                    anchors.topMargin: changedBar.reserve
+                    anchors.topMargin: changedBar.reserve + formBar.reserve
                     anchors.bottom: parent.bottom
                     anchors.left: parent.left
                     anchors.leftMargin: window.compact ? 0 : sidebarPanel.taken
@@ -907,6 +917,23 @@ FloatingWindow {
                         reloadFlow.dismiss();
                         root.forceActiveFocus();
                     }
+                }
+
+                FormBar {
+                    id: formBar
+
+                    property real taken: 0
+
+                    anchors.top: changedBar.bottom
+                    anchors.topMargin: changedBar.reserve - changedBar.height
+                    anchors.left: stage.left
+                    anchors.right: stage.right
+                    document: window.shownDocument
+                    onReserveChanged: {
+                        window.holdPages(reserve - taken);
+                        taken = reserve;
+                    }
+                    onDismissed: root.forceActiveFocus()
                 }
 
                 PasswordPage {

@@ -18,9 +18,13 @@ func (p Page) filled() bool {
 // form reads the form as it is now. It has a budget of its own, so that a file whose form could be shown can be saved.
 func (f *file) form() (*formReader, error) {
 	own := *f
-	own.left, own.weighed = fewElements+int(f.data.Size()/4), map[int]bool{}
+	own.weighed = map[int]bool{}
+	own.allow()
 	return readForm(&own)
 }
+
+// allow starts counting again.
+func (f *file) allow() { f.left = fewElements + int(f.data.Size()/4) }
 
 // fill gives the filled fields their values and looks. It has to come before anything moves the annotations of a page.
 func (w *writer) fill(pages []Page) error {
@@ -162,16 +166,20 @@ var nameBytes = sync.OnceValue(func() map[rune]byte {
 func (w *writer) setValue(form *formReader, field int, f *doc.Field) {
 	var value, chosen types.Object
 	first := ""
+	button := f.Type == doc.Checkbox || f.Type == doc.Radio
 	if len(f.Values) > 0 {
 		first = f.Values[0]
 	}
 	switch f.Type {
 	case doc.Checkbox, doc.Radio:
 	case doc.ListField:
-		options := form.form.Fields[field].Options
+		taken := make(map[string]bool, len(f.Values))
+		for _, value := range f.Values {
+			taken[value] = true
+		}
 		var values, indexes types.Array
-		for i, o := range options {
-			if slices.Contains(f.Values, o.Export) {
+		for i, o := range form.form.Fields[field].Options {
+			if taken[o.Export] {
 				values, indexes = append(values, text(o.Export)), append(indexes, types.Integer(i))
 			}
 		}
@@ -182,11 +190,8 @@ func (w *writer) setValue(form *formReader, field int, f *doc.Field) {
 	default:
 		value = text(first)
 	}
-	for _, n := range form.all {
-		if n.field != field+1 {
-			continue
-		}
-		if f.Type == doc.Checkbox || f.Type == doc.Radio {
+	for i, n := range form.nodesOf(field) {
+		if button && i == 0 {
 			value = types.Name(stateOff)
 			if first != "" {
 				value = form.stateName(field, first)
@@ -200,6 +205,19 @@ func (w *writer) setValue(form *formReader, field int, f *doc.Field) {
 		}
 		w.rewriteNode(n)
 	}
+}
+
+// nodesOf has the objects that stand for a field.
+func (r *formReader) nodesOf(field int) []*formNode {
+	if r.byField == nil {
+		r.byField = make([][]*formNode, len(r.form.Fields))
+		for _, n := range r.all {
+			if n.field > 0 {
+				r.byField[n.field-1] = append(r.byField[n.field-1], n)
+			}
+		}
+	}
+	return r.byField[field]
 }
 
 // stateName looks at the places of the field, which have the name in their looks.

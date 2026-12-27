@@ -27,6 +27,15 @@ func write(dir string) error {
 	files := pdftest.Fixtures()
 	// not among the fixtures, which are about opening
 	files["unprintable.pdf"] = pdftest.Unprintable
+	files["questions.pdf"] = func() []byte { return pdftest.Questionnaire(0) }
+	files["questions-signed.pdf"] = func() []byte { return pdftest.Questionnaire(1) }
+	files["questions-restricted.pdf"] = pdftest.FillingOnly
+	files["invoice.pdf"] = func() []byte { return pdftest.Invoice("mine()") }
+	files["choices.pdf"] = func() []byte { return pdftest.ManyChoices(5000) }
+	files["adobe-form.pdf"] = pdftest.AdobeForm
+	files["odd-values.pdf"] = pdftest.OddValues
+	files["colored.pdf"] = pdftest.ColoredFields
+	files["fields-and-links.pdf"] = pdftest.FieldsAndLinks
 	for name, build := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), build(), 0o644); err != nil {
 			return err

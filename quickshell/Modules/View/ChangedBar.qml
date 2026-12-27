@@ -11,6 +11,8 @@ Rectangle {
     // the new version needs a password
     property bool locked: false
     property bool reloadEnabled: true
+    property bool offersReload: true
+    property string message: locked ? I18n.tr("This file was changed by another program. The new version needs a password.", "bar above the pages") : I18n.tr("This file was changed by another program.", "bar above the pages")
     // the height it takes from what lies beside it
     readonly property real reserve: shown ? implicitHeight : 0
 
@@ -19,14 +21,14 @@ Rectangle {
     signal reloadRequested
     signal dismissed
 
-    implicitHeight: Math.max(Style.minimumTouchTargetSize, message.implicitHeight + 2 * Style.spacingS)
+    implicitHeight: Math.max(Style.minimumTouchTargetSize, label.implicitHeight + 2 * Style.spacingS)
     height: implicitHeight
     color: Style.secondaryContainer
     opacity: opening
     visible: opening > 0
     enabled: shown
     Accessible.role: Accessible.AlertMessage
-    Accessible.name: message.text
+    Accessible.name: message
 
     Behavior on opening {
         enabled: !Style.reduceMotion
@@ -51,14 +53,14 @@ Rectangle {
     }
 
     StyledText {
-        id: message
+        id: label
 
         anchors.left: icon.right
         anchors.leftMargin: Style.spacingM
-        anchors.right: reload.left
+        anchors.right: reload.visible ? reload.left : dismiss.left
         anchors.rightMargin: Style.spacingS
         anchors.verticalCenter: parent.verticalCenter
-        text: root.locked ? I18n.tr("This file was changed by another program. The new version needs a password.", "bar above the pages") : I18n.tr("This file was changed by another program.", "bar above the pages")
+        text: root.message
         color: Style.onSecondaryContainer
         font.pixelSize: Style.fontSizeMedium
         wrapMode: Text.Wrap
@@ -73,6 +75,7 @@ Rectangle {
         anchors.rightMargin: Style.spacingXS
         anchors.verticalCenter: parent.verticalCenter
         variant: "text"
+        visible: root.offersReload
         enabled: root.reloadEnabled
         text: I18n.tr("Reload", "button that opens the new version of a file")
         textColor: Style.onSecondaryContainer

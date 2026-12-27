@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"math"
 	"slices"
 	"sync"
 
@@ -185,6 +186,9 @@ func (s *Session) drawChanged(ctx context.Context, state *doc.State, op doc.Oper
 	if len(layers) == 0 {
 		return nil, nil
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(s.ctx, cancel)()
 	next, _, err := op.Apply(state, &doc.IDs{})
 	if err != nil {
 		return nil, err
@@ -196,7 +200,7 @@ func (s *Session) drawChanged(ctx context.Context, state *doc.State, op doc.Oper
 			return nil, err
 		}
 		_, draw := page.Layer()
-		data, err := appearance.Layer(file.box.Crop, draw, page.Redacted.Black()...)
+		data, err := appearance.LayerWithin(ctx, maxLayerBytes, file.box.Crop, draw, page.Redacted.Black()...)
 		if err != nil {
 			return nil, DrawError(err)
 		}
@@ -220,7 +224,7 @@ func (s *Session) keepLayers(layers map[string][]byte, rev int) {
 }
 
 func DrawError(err error) error {
-	if errors.Is(err, typeset.ErrTooLong) || errors.Is(err, typeset.ErrTooManyPictures) {
+	if errors.Is(err, appearance.ErrTooLarge) || errors.Is(err, typeset.ErrTooLong) || errors.Is(err, typeset.ErrTooManyPictures) {
 		return newError(engine.CodeTooLarge, "%v", err)
 	}
 	return err
@@ -244,9 +248,11 @@ func (s *Session) layer(page *doc.Page) (hide []int, layer []byte) {
 		log.Warnf("box of page %s: %v", page.ID, err)
 		return hide, undrawable
 	}
-	data, err := appearance.Layer(file.box.Crop, draw, black...)
+	data, err := appearance.LayerWithin(s.ctx, math.MaxInt, file.box.Crop, draw, black...)
 	if err != nil {
-		log.Errorf("annotations of page %s: %v", page.ID, err)
+		if s.ctx.Err() == nil {
+			log.Errorf("annotations of page %s: %v", page.ID, err)
+		}
 		return hide, undrawable
 	}
 	return hide, drawnLayers.put(s.ctx, key, data)

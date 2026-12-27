@@ -2,7 +2,10 @@ package appearance
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -15,6 +18,14 @@ import (
 // PDFium's FPDF_NewXObjectFromPage moves the lower left corner of the crop box to 0, 0, so the object made from the
 // layer has to be moved back by crop[0], crop[1].
 func Layer(crop [4]float64, annots []doc.Annot, black ...[4]float64) ([]byte, error) {
+	return LayerWithin(context.Background(), math.MaxInt, crop, annots, black...)
+}
+
+var ErrTooLarge = errors.New("the annotations take too much space to draw")
+
+// LayerWithin is Layer that ends with ctx, or once the annotations take more than so many bytes. Thousands of them can
+// take long to lay out.
+func LayerWithin(ctx context.Context, most int, crop [4]float64, annots []doc.Annot, black ...[4]float64) ([]byte, error) {
 	if !writable(crop[:]) {
 		return nil, errNumber
 	}
@@ -34,9 +45,15 @@ func Layer(crop [4]float64, annots []doc.Annot, black ...[4]float64) ([]byte, er
 		}
 	}
 	for i := range annots {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		form, err := build(&annots[i], decoded)
 		if err != nil {
 			return nil, fmt.Errorf("draw %s: %w", annots[i].ID, err)
+		}
+		if most -= len(form.Content); most < 0 {
+			return nil, ErrTooLarge
 		}
 		fmt.Fprintf(&names, "/F%d %d 0 R", i, f.addForm(&form))
 		fmt.Fprintf(&content, "/F%d Do\n", i)

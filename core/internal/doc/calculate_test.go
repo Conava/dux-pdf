@@ -169,9 +169,9 @@ func TestResultsFollowTheOrderOfTheForm(t *testing.T) {
 		require.Len(t, op.Fields, 2, "neither a result that stays nor one that a signature locks")
 		assert.Equal(t, []string{"2"}, resultOf(op, "d"))
 	})
-	t.Run("a field that is gone with its page doesn't count", func(t *testing.T) {
+	t.Run("a redacted field doesn't count", func(t *testing.T) {
 		form := sheet(map[int]Formula{3: {Average, []int{0, 1, 2}}}, 3)
-		form.Fields[1].Values, form.Fields[1].Places[0].Page = []string{"100"}, 1
+		form.Fields[1].gone = true
 		form.Fields[2].Values = []string{"3"}
 		op, err := fillAt(formEnv(t, 1, *form), 0, 0, "1")
 		require.NoError(t, err)

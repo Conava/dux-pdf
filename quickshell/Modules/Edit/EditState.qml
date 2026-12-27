@@ -5,6 +5,7 @@ import QtQuick
 import Quickshell
 import qs.Common
 import qs.DCommon.Common
+import qs.Modules.Forms
 import qs.Services
 import "EditLogic.js" as Logic
 
@@ -165,7 +166,7 @@ Singleton {
 
     // What belongs to a deleted page is as deleted as the page.
     function unsent(source: PdfDocument): bool {
-        return (source === document && (card?.unsent ?? false)) || (card?.replies.of(source).length ?? 0) > 0 || refused.some(item => item.document === source && hasPage(source, item.page)) || (drawing?.document === source) || (growing?.document === source) || (typing?.document === source && typedText !== typing.original);
+        return FormState.unsent(source) || (source === document && (card?.unsent ?? false)) || (card?.replies.of(source).length ?? 0) > 0 || refused.some(item => item.document === source && hasPage(source, item.page)) || (drawing?.document === source) || (growing?.document === source) || (typing?.document === source && typedText !== typing.original);
     }
 
     // Changes nothing here: the backend gets what finishing would send, and applies it only after a crash.
@@ -199,7 +200,7 @@ Singleton {
     }
 
     function unfinished(source: PdfDocument): var {
-        const ops = [];
+        const ops = FormState.unfinished(source);
         if (source === document && card?.unsent)
             ops.push(commentOp(card.annotation.id, card.typed));
         for (const draft of card?.replies.of(source) ?? [])
@@ -1337,6 +1338,7 @@ Singleton {
 
     // The document has the new version of its file, so nothing of the old one goes into it.
     function forget(source: PdfDocument): void {
+        FormState.forget(source);
         const tool = picked;
         if (source === document) {
             leave();

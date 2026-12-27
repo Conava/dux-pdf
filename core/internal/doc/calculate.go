@@ -12,8 +12,15 @@ import (
 // Some fields hold numbers. Their value is a plain number like -1234.5, which every program reads alike, and what is
 // shown is that number in the format of the field.
 
+// maxNumber is in bytes. The results of a calculation are never longer, and anything longer is just text: the time to
+// format a number grows with the square of its digits.
+const maxNumber = 400
+
 // number reads what somebody typed and gives it as a plain number. n is nil for a field without a format.
 func (n *NumberFormat) number(text string) (plain string, ok bool) {
+	if len(text) > maxNumber {
+		return "", false
+	}
 	around := func(r rune) bool { return unicode.IsSpace(r) || unicode.Is(unicode.Sc, r) }
 	trim := func() {
 		text = strings.TrimSpace(text)
@@ -100,7 +107,7 @@ func isPlain(text string) bool {
 
 // stored reads the value of a field, which is a plain number in nearly every file.
 func (n *NumberFormat) stored(value string) (plain string, ok bool) {
-	if isPlain(value) {
+	if len(value) <= maxNumber && isPlain(value) {
 		n = &NumberFormat{Decimal: "."}
 	}
 	return n.number(value)
@@ -200,24 +207,48 @@ func (f *FormField) amount(values []string) float64 {
 // fields ends. value says for a field whether it is still in the document.
 func (f *Form) calculate(value func(field int) (values []string, there bool)) map[int]string {
 	results := map[int]string{}
+	type amount struct {
+		number float64
+		there  bool
+	}
+	// Thousands of inputs can be the same field, and its value or its places can be long.
+	known := map[int]amount{}
+	amountOf := func(field int) amount {
+		a, ok := known[field]
+		if !ok {
+			var values []string
+			if values, a.there = value(field); a.there {
+				if result, calculated := results[field]; calculated {
+					values = []string{result}
+				}
+				a.number = f.Fields[field].amount(values)
+			}
+			known[field] = a
+		}
+		return a
+	}
 	for _, field := range f.Order {
 		formula := f.Fields[field].Formula
 		if formula == nil {
 			continue
 		}
 		var amounts []float64
+		missing := false
 		for _, input := range formula.Inputs {
-			values, there := value(input)
-			if !there {
-				continue
+			if a := amountOf(input); a.there {
+				amounts = append(amounts, a.number)
+			} else if !f.Fields[input].gone {
+				missing = true
 			}
-			if result, known := results[input]; known {
-				values = []string{result}
-			}
-			amounts = append(amounts, f.Fields[input].amount(values))
+		}
+		// A total is only worked out when all its inputs are in the document, since it would be wrong without one.
+		// Redacted inputs count as nothing, so that the total doesn't keep what was in them.
+		if missing {
+			continue
 		}
 		if result := formula.Function.of(amounts); !math.IsInf(result, 0) && !math.IsNaN(result) {
 			results[field] = plainNumber(result)
+			delete(known, field)
 		}
 	}
 	return results

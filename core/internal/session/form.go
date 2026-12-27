@@ -17,9 +17,14 @@ import (
 )
 
 const (
-	maxFieldText = 10_000   // characters of a value that goes to the UI
-	maxFieldsOut = 4 << 20  // bytes of all values and labels of a page
-	maxUnseen    = 16 << 20 // bytes to draw, of the values on a page that the file has no look for
+	maxFieldText = 10_000  // characters of a value that goes to the UI
+	maxFieldsOut = 4 << 20 // bytes of all values and labels of a page
+
+	// What values that the file has no look for may take to draw, in bytes, on a page and in the whole form. Laying a
+	// letter out counts too, since spaces leave nothing to draw.
+	maxUnseen     = 16 << 20
+	maxUnseenForm = 8 * maxUnseen
+	letterCost    = 16
 )
 
 // formReading is the form of a source, which is there when done is closed.
@@ -170,12 +175,13 @@ func (s *Session) parsedForm(e engine.Engine, file *engine.Source) (*doc.Form, e
 
 // showForm draws the values that the file has no look for, and tells the UI about the form.
 func (s *Session) showForm(id string, form *doc.Form) {
-	left := make([]int, len(form.Pages))
-	unseen := form.Unseen(func(page int, f *doc.Field) bool {
-		drawn, err := appearance.Build(doc.Annot{Kind: doc.FormPart, Field: f})
-		left[page] += len(drawn.Content)
-		return err == nil && left[page] <= maxUnseen && s.ctx.Err() == nil
+	unseen := unseenPlaces(s.ctx, form, func(a doc.Annot) (int, error) {
+		drawn, err := appearance.Build(a)
+		return len(drawn.Content), err
 	})
+	if s.ctx.Err() != nil {
+		return
+	}
 	// A save remembers which state it wrote.
 	s.saving.Lock()
 	defer s.saving.Unlock()
@@ -186,9 +192,31 @@ func (s *Session) showForm(id string, form *doc.Form) {
 		s.mu.Unlock()
 		return
 	}
-	event := s.event(doc.Change{Pages: s.history.ShowFields(id, form, unseen)})
+	event := s.event(doc.Change{Pages: s.history.ShowFields(id, unseen)})
 	s.mu.Unlock()
 	s.store.Publish("doc", event)
+}
+
+// unseenPlaces has those of each page that can be drawn, as far as the limits allow. It ends early with ctx.
+func unseenPlaces(ctx context.Context, form *doc.Form, draw func(doc.Annot) (size int, err error)) [][]doc.Override {
+	unseen := make([][]doc.Override, len(form.Pages))
+	taken, all := make([]int, len(form.Pages)), 0
+	for page, place := range form.Unseen() {
+		if ctx.Err() != nil || all > maxUnseenForm {
+			break
+		}
+		letters := letterCost * place.Annot.Field.Letters()
+		if taken[page]+letters > maxUnseen {
+			continue
+		}
+		size, err := draw(place.Annot)
+		taken[page] += letters + size
+		all += letters + size
+		if err == nil && taken[page] <= maxUnseen {
+			unseen[page] = append(unseen[page], place)
+		}
+	}
+	return unseen
 }
 
 func buttonStates(page *doc.Page) []engine.ButtonState {
@@ -223,6 +251,7 @@ type Field struct {
 	Size       float64   `json:"size"`  // of the text in points, 0 for one that fits
 	Color      string    `json:"color"`
 	Fill       string    `json:"fill"`
+	Border     float64   `json:"border"` // how far the border reaches into the field, 0 for none
 	Editable   bool      `json:"editable"`
 	Multi      bool      `json:"multi"`
 	KeepsOne   bool      `json:"keepsOne"`
@@ -241,6 +270,7 @@ func (s *Session) fields(state *doc.State, page *doc.Page, geometry doc.Geometry
 	s.mu.Unlock()
 	left := maxFieldsOut
 	values := state.FieldValues(page.Source, form)
+	shown := map[int]fieldText{}
 	for _, spot := range form.Pages[page.Index] {
 		f := &form.Fields[spot.Field]
 		place := &f.Places[spot.Place]
@@ -253,23 +283,47 @@ func (s *Session) fields(state *doc.State, page *doc.Page, geometry doc.Geometry
 			On: place.On, ReadOnly: !open || !f.Fillable(), Required: f.Required,
 			Calculated: f.Calculated, Multiline: place.Look.Multiline, Comb: place.Look.Comb, MaxLength: f.MaxLen,
 			Align: place.Look.Align, Size: place.Look.Size, Color: place.Look.Color, Fill: place.Look.Fill,
+			Border:   appearance.Edge(&place.Look),
 			Editable: f.Editable, Multi: f.Multi, KeepsOne: f.KeepsOne, Options: len(f.Options), Values: []string{},
 		}
-		size := len(out.Name) + len(out.Label)
-		for _, value := range values(spot.Field) {
-			if f.Type == doc.TextField {
-				value = doc.CleanText(f.Typed(value))
-			}
-			if size += len(value); utf8.RuneCountInString(value) > maxFieldText || size > left {
-				out.Values, out.Cut, out.ReadOnly = []string{}, true, true
-				break
-			}
-			out.Values = append(out.Values, value)
+		text, known := shown[spot.Field]
+		if !known {
+			text = fieldTextOf(f, values(spot.Field))
+			shown[spot.Field] = text
 		}
-		left -= size
+		left -= len(out.Name) + len(out.Label)
+		switch {
+		case len(text.values) == 0 && !text.long:
+		case text.long || text.size > left:
+			out.Cut, out.ReadOnly = true, true
+		default:
+			out.Values = text.values
+			left -= text.size
+		}
 		fields = append(fields, out)
 	}
 	return fields
+}
+
+// fieldText is what the window gets of the values of a field, the same for all its places.
+type fieldText struct {
+	values []string
+	size   int
+	long   bool // too long to be shown
+}
+
+func fieldTextOf(f *doc.FormField, values []string) (text fieldText) {
+	for _, value := range values {
+		if f.Type == doc.TextField {
+			value = doc.CleanText(f.Typed(value))
+		}
+		if text.size += len(value); utf8.RuneCountInString(value) > maxFieldText {
+			text.long = true
+			return text
+		}
+		text.values = append(text.values, value)
+	}
+	return text
 }
 
 // FieldOptions are those of a choice, by the id of one of its places.
