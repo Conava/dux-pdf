@@ -107,4 +107,3 @@ test("a page that shows the picture only in part is named, with what to do", () 
     assert.equal(R.partlyShown({ code: "REDACT" }, pages, tr), "");
     assert.equal(R.partlyShown(undefined, pages, tr), "");
 });
-
