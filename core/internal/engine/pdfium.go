@@ -418,11 +418,15 @@ func (d *pdfiumDoc) draw(r RenderRequest, stop func() bool) ([]byte, int, error)
 	}); err != nil {
 		return nil, 0, d.check(err)
 	}
+	flags := enums.FPDF_RENDER_FLAG_ANNOT
+	if r.Bare {
+		flags = 0
+	}
 	drawn, err := d.in.FPDF_RenderPageBitmap_Start(&requests.FPDF_RenderPageBitmap_Start{
 		Bitmap: bitmap, Page: page,
 		StartX: margin - r.X, StartY: -r.Y, SizeX: r.W, SizeY: r.H,
 		Rotate:                 enums.FPDF_PAGE_ROTATION(((r.Rotation % 4) + 4) % 4),
-		Flags:                  enums.FPDF_RENDER_FLAG_ANNOT,
+		Flags:                  flags,
 		NeedToPauseNowCallback: stop,
 	})
 	if err != nil {

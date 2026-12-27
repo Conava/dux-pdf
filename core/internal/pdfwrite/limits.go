@@ -236,6 +236,11 @@ func (t *table) follow(data source) (int64, error) {
 		if err := t.section(data, &section); err != nil {
 			return 0, err
 		}
+		if t.keys != nil {
+			for _, key := range section.keys {
+				t.keys[key] = true
+			}
+		}
 		// A newer entry goes before an older one, and a stream before the older parts.
 		for _, key := range []string{"XRefStm", "Prev"} {
 			if value, ok := section.entries[key]; ok {
@@ -325,6 +330,7 @@ type table struct {
 	byNumber   map[int]entry
 	counted    []uint64 // a bit for each number below mostCounted
 	count      int
+	keys       map[string]bool // of all trailers, nil when nobody asks
 }
 
 func sized(limit int) table {

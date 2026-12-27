@@ -5,12 +5,10 @@ import (
 	"compress/zlib"
 	"context"
 	"fmt"
-	"os"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/types"
 	"github.com/stretchr/testify/assert"
@@ -22,11 +20,6 @@ import (
 )
 
 // Longer than any test runs, however slow the machine is.
-func TestMain(m *testing.M) {
-	parseLimit = time.Hour
-	os.Exit(m.Run())
-}
-
 // ends fails when do never returns. How long it takes depends on the machine, so tests limit what it allocates.
 func ends(t *testing.T, do func()) {
 	t.Helper()

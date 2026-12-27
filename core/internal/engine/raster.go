@@ -1,0 +1,363 @@
+package engine
+
+import (
+	"bytes"
+	"compress/zlib"
+	"context"
+	"errors"
+	"image"
+	"image/jpeg"
+	"math"
+)
+
+const (
+	bestDPI   = 300
+	lowestDPI = 100
+
+	bandPixels  = 2 << 20
+	jpegQuality = 90
+)
+
+// MaxPicture is how many pixels a picture has at most that stands for a page. Tests lower it.
+var MaxPicture = 40_000_000
+
+// Picture is a page as it looks without its annotations, not turned, with black areas.
+type Picture struct {
+	Width, Height int
+	Gray          bool // one byte for each pixel, else three
+	// Data is a JPEG, or else the pixels in rows from the top, packed with zlib.
+	JPEG bool
+	Data []byte
+	Crop [4]float64 // what it shows, in user space: left, bottom, right, top
+	// Text has the characters outside of the areas, in the order in which a page would draw them.
+	Text []Glyph
+}
+
+// Raster takes areas in user space, as left, bottom, right and top. They are black in the pixels themselves, and a
+// pixel that is only touched by one is black too.
+func Raster(ctx context.Context, e Engine, src *Source, page int, areas [][4]float64) (Picture, error) {
+	areas, err := orderedAreas(areas)
+	if err != nil {
+		return Picture{}, err
+	}
+	return onDocument(ctx, e, src, func(g guarded) (Picture, error) {
+		box, err := g.Box(page)
+		if err != nil {
+			return Picture{}, err
+		}
+		size, err := pictureSize(box.Crop, bestDPI, MaxPicture)
+		if err != nil {
+			return Picture{}, err
+		}
+		if size.dpi < lowestDPI {
+			return Picture{}, newError(CodeTooLarge, "a page of %.0f x %.0f points is too large for a picture", box.Width, box.Height)
+		}
+		picture := Picture{Width: size.w, Height: size.h, Crop: box.Crop, Gray: true}
+		colors := make([]byte, 3*size.w*size.h)
+		err = size.bands(ctx, g, page, box.Rotation, func(top int, pixels []byte) error {
+			size.blacken(pixels, top, areas)
+			gray := picture.Gray
+			row := colors[3*top*size.w:]
+			for i := range len(pixels) / 4 {
+				b, g, r := pixels[4*i], pixels[4*i+1], pixels[4*i+2]
+				gray = gray && r == g && g == b
+				row[3*i], row[3*i+1], row[3*i+2] = r, g, b
+			}
+			picture.Gray = gray
+			return nil
+		})
+		if err != nil {
+			return Picture{}, err
+		}
+		if picture.Gray {
+			for i := range size.w * size.h {
+				colors[i] = colors[3*i]
+			}
+			colors = colors[:size.w*size.h]
+		}
+		if err := picture.pack(colors); err != nil {
+			return Picture{}, err
+		}
+		characters, err := ask(g, textLimit, func(d document) ([]character, error) {
+			reader, ok := d.(characterReader)
+			if !ok {
+				return nil, errors.ErrUnsupported
+			}
+			return reader.characters(page, areas)
+		})
+		picture.Text = glyphs(characters, box.Crop, areas)
+		return picture, err
+	})
+}
+
+// A JPEG blurs letters, so it has to be much smaller to be taken.
+func (p *Picture) pack(pixels []byte) error {
+	var exact, blurred bytes.Buffer
+	z := zlib.NewWriter(&exact)
+	_, err := z.Write(pixels)
+	if err = errors.Join(err, z.Close()); err != nil {
+		return err
+	}
+	var drawn image.Image
+	bounds := image.Rect(0, 0, p.Width, p.Height)
+	if p.Gray {
+		drawn = &image.Gray{Pix: pixels, Stride: p.Width, Rect: bounds}
+	} else {
+		colors := image.NewRGBA(bounds)
+		for i := range p.Width * p.Height {
+			copy(colors.Pix[4*i:], pixels[3*i:3*i+3])
+			colors.Pix[4*i+3] = 0xff
+		}
+		drawn = colors
+	}
+	if err := jpeg.Encode(&blurred, drawn, &jpeg.Options{Quality: jpegQuality}); err != nil {
+		return err
+	}
+	if p.JPEG = blurred.Len() < exact.Len()/3; p.JPEG {
+		exact = blurred
+	}
+	p.Data = bytes.Clone(exact.Bytes())
+	return nil
+}
+
+func onDocument[T any](ctx context.Context, e Engine, src *Source, do func(guarded) (T, error)) (T, error) {
+	var none T
+	found := make(chan T, 1)
+	err := e.With(ctx, src, Background, func(d Doc) error {
+		g, ok := d.(guarded)
+		if !ok {
+			return errors.ErrUnsupported
+		}
+		result, err := do(g)
+		if err == nil {
+			found <- result
+		}
+		return err
+	})
+	if err != nil {
+		return none, err
+	}
+	return <-found, nil
+}
+
+// A mark that can't be read must not leave its place readable, so it is an error.
+func orderedAreas(areas [][4]float64) ([][4]float64, error) {
+	if len(areas) == 0 {
+		return nil, errors.New("no area to redact")
+	}
+	ordered := make([][4]float64, len(areas))
+	for i, a := range areas {
+		for _, n := range a {
+			if math.IsNaN(n) || math.IsInf(n, 0) {
+				return nil, errors.New("an area to redact has no place")
+			}
+		}
+		ordered[i] = [4]float64{min(a[0], a[2]), min(a[1], a[3]), max(a[0], a[2]), max(a[1], a[3])}
+	}
+	return ordered, nil
+}
+
+type pixelSize struct {
+	crop [4]float64
+	w, h int
+	dpi  float64
+}
+
+func pictureSize(crop [4]float64, dpi float64, most int) (pixelSize, error) {
+	width, height := crop[2]-crop[0], crop[3]-crop[1]
+	if !(width > 0 && height > 0) || math.IsInf(width*height, 0) {
+		return pixelSize{}, newError(CodeDamaged, "the page has no size")
+	}
+	scale := min(dpi/72, math.Sqrt(float64(most)/(width*height)), maxSide/width, maxSide/height)
+	side := func(points float64) int { return max(int(math.Round(points*scale)), 1) }
+	return pixelSize{crop, side(width), side(height), scale * 72}, nil
+}
+
+// bands draws the page in parts, as BGRx, so that none takes long.
+func (s pixelSize) bands(ctx context.Context, d Doc, page, turned int, each func(top int, pixels []byte) error) error {
+	rows := max(bandPixels/s.w, 1)
+	buffer := make([]byte, 4*s.w*min(rows, s.h))
+	for top := 0; top < s.h; top += rows {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		pixels := buffer[:4*s.w*min(rows, s.h-top)]
+		if err := d.Render(RenderRequest{
+			Page: page, Rotation: -turned, Bare: true, W: s.w, H: s.h, Y: top, Width: s.w, Height: len(pixels) / 4 / s.w,
+		}, pixels); err != nil {
+			return err
+		}
+		if err := each(top, pixels); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// span returns the pixels that an area touches: from left and top up to, but not including, right and bottom.
+func (s pixelSize) span(area [4]float64) (left, top, right, bottom int) {
+	x := float64(s.w) / (s.crop[2] - s.crop[0])
+	y := float64(s.h) / (s.crop[3] - s.crop[1])
+	cut := func(at float64, most int) int { return int(min(max(at, 0), float64(most))) }
+	return cut(math.Floor((area[0]-s.crop[0])*x), s.w), cut(math.Floor((s.crop[3]-area[3])*y), s.h),
+		cut(math.Floor((area[2]-s.crop[0])*x)+1, s.w), cut(math.Floor((s.crop[3]-area[1])*y)+1, s.h)
+}
+
+func (s pixelSize) blacken(pixels []byte, first int, areas [][4]float64) {
+	rows := len(pixels) / 4 / s.w
+	for _, area := range areas {
+		left, top, right, bottom := s.span(area)
+		for y := max(top-first, 0); y < min(bottom-first, rows); y++ {
+			if left < right {
+				clear(pixels[4*(y*s.w+left) : 4*(y*s.w+right)])
+			}
+		}
+	}
+}
+
+const (
+	checkedBlock = 24 // pixels a side that are compared by their average, since a JPEG has other single pixels
+
+	mostLeft      = 60 // how bright an area may be, since a JPEG isn't exact beside a bright edge
+	mostDifferent = 32
+	samePlace     = 0.01
+)
+
+// CheckRedaction draws and reads both pages again. It fails when something is left in an area, and when the rest looks
+// different. Annotations don't count.
+func CheckRedaction(ctx context.Context, e Engine, original *Source, from int, result *Source, to int, areas [][4]float64) error {
+	areas, err := orderedAreas(areas)
+	if err != nil {
+		return err
+	}
+	before, err := onDocument(ctx, e, original, func(g guarded) (look, error) {
+		box, err := g.Box(from)
+		if err != nil {
+			return look{}, err
+		}
+		size, err := pictureSize(box.Crop, bestDPI, MaxPicture)
+		if err != nil {
+			return look{}, err
+		}
+		l := look{pixelSize: size, covered: size.cover(areas)}
+		err = l.draw(ctx, g, from, box.Rotation)
+		return l, err
+	})
+	if err != nil {
+		return err
+	}
+	after, err := onDocument(ctx, e, result, func(g guarded) (look, error) {
+		box, err := g.Box(to)
+		if err != nil {
+			return look{}, err
+		}
+		for i, at := range before.crop {
+			if math.Abs(at-box.Crop[i]) > samePlace {
+				return look{}, errors.New("a redacted page has another size")
+			}
+		}
+		text, err := g.Text(to)
+		if err != nil {
+			return look{}, err
+		}
+		for _, b := range text.Boxes {
+			// PDFium adds spaces and line ends without a size.
+			if (b[0] < b[2] || b[1] < b[3]) && inside((b[0]+b[2])/2, (b[1]+b[3])/2, areas) {
+				return look{}, errors.New("a character is left in a redacted area")
+			}
+		}
+		l := look{pixelSize: before.pixelSize, covered: before.covered}
+		err = l.draw(ctx, g, to, box.Rotation)
+		return l, err
+	})
+	switch {
+	case err != nil:
+		return err
+	case after.bright:
+		return errors.New("a redacted area isn't black")
+	case !before.like(after):
+		return errors.New("a redacted page looks different outside of its areas")
+	}
+	return nil
+}
+
+func inside(x, y float64, areas [][4]float64) bool {
+	for _, a := range areas {
+		if x >= a[0] && x <= a[2] && y >= a[1] && y <= a[3] {
+			return true
+		}
+	}
+	return false
+}
+
+type coverage byte
+
+const (
+	uncovered coverage = iota
+	edge               // of an area, or next to it
+	covered
+)
+
+// cover says for each pixel whether it is in an area.
+func (s pixelSize) cover(areas [][4]float64) []coverage {
+	found := make([]coverage, s.w*s.h)
+	for _, area := range areas {
+		left, top, right, bottom := s.span(area)
+		for y := max(top-1, 0); y < min(bottom+1, s.h); y++ {
+			for x := max(left-1, 0); x < min(right+1, s.w); x++ {
+				how := edge
+				if x > left && x < right-1 && y > top && y < bottom-1 {
+					how = covered
+				}
+				found[y*s.w+x] = max(found[y*s.w+x], how)
+			}
+		}
+	}
+	return found
+}
+
+// look has the sums of the colors in each block of a page, without its areas.
+type look struct {
+	pixelSize
+	covered []coverage
+	sums    [][3]int
+	counts  []int
+	bright  bool // somewhere in an area
+}
+
+func (l *look) draw(ctx context.Context, d Doc, page, turned int) error {
+	across := (l.w + checkedBlock - 1) / checkedBlock
+	blocks := across * ((l.h + checkedBlock - 1) / checkedBlock)
+	l.sums, l.counts = make([][3]int, blocks), make([]int, blocks)
+	return l.bands(ctx, d, page, turned, func(top int, pixels []byte) error {
+		for i := range len(pixels) / 4 {
+			x, y := i%l.w, top+i/l.w
+			b, g, r := pixels[4*i], pixels[4*i+1], pixels[4*i+2]
+			switch l.covered[y*l.w+x] {
+			case covered:
+				l.bright = l.bright || max(r, g, b) > mostLeft
+			case uncovered:
+				block := y/checkedBlock*across + x/checkedBlock
+				l.counts[block]++
+				sum := &l.sums[block]
+				sum[0], sum[1], sum[2] = sum[0]+int(r), sum[1]+int(g), sum[2]+int(b)
+			}
+		}
+		return nil
+	})
+}
+
+func (l *look) like(other look) bool {
+	for block, sums := range l.sums {
+		// A few pixels between areas or at the end of the page say nothing.
+		if l.counts[block] < checkedBlock*checkedBlock/4 {
+			continue
+		}
+		for color, sum := range sums {
+			if d := sum - other.sums[block][color]; max(d, -d) > mostDifferent*l.counts[block] {
+				return false
+			}
+		}
+	}
+	return true
+}

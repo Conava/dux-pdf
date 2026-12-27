@@ -60,6 +60,7 @@ type RenderRequest struct {
 	Rotation            int // quarter turns clockwise, added to those of the file
 	Hide                []int
 	Layer               []byte // one-page PDF drawn on top, nil for none
+	Bare                bool   // without any annotation, also not the layer
 	W, H                int    // the whole page in pixels, after Rotation
 	X, Y, Width, Height int
 }

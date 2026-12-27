@@ -1,10 +1,12 @@
 package pdfwrite
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/types"
@@ -19,6 +21,9 @@ type Preparation struct {
 	Kept []bool
 	// TakeMetadata is for an encrypted result. With DropMetadata it can't be put back.
 	TakeMetadata, DropMetadata bool
+	// Redactions are by the page's place in the file. With one the whole file loses its descriptions, and all copies of
+	// what was on the page. The caller has to have PDFium write the result anew, or the content stays in it unused.
+	Redactions map[int]Redaction
 }
 
 // PDFium adds a missing identifier when it writes an encrypted file. The key depends on it, so no password would work
@@ -41,17 +46,20 @@ func Prepare(ctx context.Context, data *io.SectionReader, password string, p Pre
 			if p.Encrypted && w.E.R <= mixesID && len(w.ID) == 0 {
 				return nil, ErrNoID
 			}
-			err = w.withoutPages(p.Kept)
-		} else {
-			err = w.emptyMissing()
+			err = w.withoutPages(p.Kept, p.Redactions)
+		} else if err = w.emptyMissing(); err == nil {
+			err = w.withoutPages(slices.Repeat([]bool{true}, len(w.pages)), p.Redactions)
 		}
 		if err != nil {
 			return nil, err
 		}
-		if p.TakeMetadata {
-			taken = w.takeMetadata(p.DropMetadata)
+		if redacted := len(p.Redactions) > 0; redacted || p.TakeMetadata {
+			taken = w.takeMetadata(p.DropMetadata || redacted)
 		}
 		tail, err := w.tail(ctx, data)
+		if err == nil && len(p.Redactions) > 0 {
+			tail, err = withoutTrailerEntries(ctx, data, tail)
+		}
 		if len(tail) == 0 || err != nil {
 			return nil, err
 		}
@@ -104,14 +112,25 @@ func (w *writer) dropEmpty(page int) error {
 	return w.relist(page, d, left)
 }
 
-func (w *writer) withoutPages(kept []bool) error {
+func (w *writer) withoutPages(kept []bool, redactions map[int]Redaction) error {
 	if len(w.pages) != len(kept) {
 		return fmt.Errorf("file has %d pages instead of %d", len(w.pages), len(kept))
 	}
-	if !slices.Contains(kept, false) {
+	pagesGo := slices.Contains(kept, false)
+	if !pagesGo && len(redactions) == 0 {
 		return nil
 	}
-	p := pruner{writer: w, pages: map[int]bool{}, shown: map[int]bool{}, removed: map[int]bool{}, seen: map[int]bool{}}
+	p := pruner{writer: w, pages: map[int]bool{}, shown: map[int]bool{}, removed: map[int]bool{}, seen: map[int]bool{}, secrets: &secrets{}}
+	stays := func(page int) bool { return kept[page] }
+	if len(redactions) > 0 {
+		err := errors.Join(checkRedactions(redactions, len(w.pages)), w.separate(redactions))
+		if err == nil {
+			p.secrets, err = w.secrets(redactions, stays)
+		}
+		if err != nil {
+			return err
+		}
+	}
 	for page, ref := range w.pages {
 		// The same page may be listed twice.
 		p.pages[ref.ObjectNumber.Value()] = p.pages[ref.ObjectNumber.Value()] || kept[page]
@@ -129,19 +148,26 @@ func (w *writer) withoutPages(kept []bool) error {
 			p.Write.IncrementWithObjNr(number)
 		}
 	}
-	if err := p.withoutTargets(kept); err != nil {
+	if pagesGo {
+		if err := p.withoutTargets(kept); err != nil {
+			return err
+		}
+	}
+	if err := p.structure(); err != nil || len(redactions) == 0 {
 		return err
 	}
-	return p.structure()
+	return p.replaceContent(redactions, stays)
 }
 
 // The maps go by object number.
 type pruner struct {
 	*writer
-	pages   map[int]bool // whether they stay
-	shown   map[int]bool // annotations on pages that stay
-	removed map[int]bool // annotations and fields
-	seen    map[int]bool // fields and elements of the structure
+	pages   map[int]bool   // whether they stay
+	shown   map[int]bool   // annotations on pages that stay
+	removed map[int]bool   // annotations and fields
+	seen    map[int]bool   // fields
+	secrets *secrets       // empty when no page is redacted
+	tagged  map[int]places // what is known of elements of the structure
 }
 
 func (p *pruner) annotations() error {
@@ -154,10 +180,13 @@ func (p *pruner) annotations() error {
 			if err != nil {
 				return err
 			}
-			for _, o := range list {
+			for i, o := range list {
 				if ref, ok := o.(types.IndirectRef); ok {
 					number := ref.ObjectNumber.Value()
 					if stays {
+						if p.secrets.leaves[page][i] {
+							continue
+						}
 						p.shown[number] = true
 					} else if !p.shown[number] {
 						p.removed[number] = true
@@ -166,6 +195,7 @@ func (p *pruner) annotations() error {
 			}
 		}
 	}
+	maps.Copy(p.removed, p.secrets.annots)
 	return nil
 }
 
@@ -244,7 +274,7 @@ func (p *pruner) fields(list types.Array, depth int) (left types.Array, changed 
 		if err != nil {
 			return nil, false, err
 		}
-		if gone, _ := p.gone(field["P"]); gone && !p.shown[number] && len(kids) == 0 {
+		if gone, _ := p.gone(field["P"]); (gone || p.redacted(field["P"])) && !p.shown[number] && len(kids) == 0 {
 			p.removed[number] = true
 		}
 		if len(kids) > 0 && !p.removed[number] && !p.seen[number] {
@@ -271,7 +301,7 @@ func (p *pruner) fields(list types.Array, depth int) (left types.Array, changed 
 	return left, changed, nil
 }
 
-// structure removes the text that elements of a tagged file have for content on a page that goes.
+// structure removes the text that elements of a tagged file have for content on a page that goes or is redacted.
 func (p *pruner) structure() error {
 	catalog, err := p.Catalog()
 	if err != nil {
@@ -285,27 +315,37 @@ func (p *pruner) structure() error {
 	if ref, ok := catalog["StructTreeRoot"].(types.IndirectRef); ok {
 		holder = ref
 	}
-	_, err = p.tags(root["K"], nil, holder, 0)
-	return err
+	p.tagged = map[int]places{}
+	if _, err = p.tags(root["K"], nil, holder, 0); err != nil {
+		return err
+	}
+	if len(p.secrets.pages) > 0 && only(root, keptOfStructure) {
+		p.rewrite(holder)
+	}
+	return nil
 }
 
-type places struct{ gone, stays bool }
+type places struct{ gone, stays, redacted bool }
 
-func (a places) and(b places) places { return places{a.gone || b.gone, a.stays || b.stays} }
+func (a places) and(b places) places {
+	return places{a.gone || b.gone, a.stays || b.stays, a.redacted || b.redacted}
+}
 
 // o is one entry or a list, and holder the object it is written in. page is the one the element names.
-func (p *pruner) tags(o, page types.Object, holder types.IndirectRef, depth int) (places, error) {
+func (p *pruner) tags(o, page types.Object, holder types.IndirectRef, depth int) (found places, err error) {
 	if depth > maxTags {
 		return places{}, errors.New("tags are nested too deeply")
 	}
 	if ref, ok := o.(types.IndirectRef); ok {
-		if p.seen[ref.ObjectNumber.Value()] {
-			return places{}, nil
+		number := ref.ObjectNumber.Value()
+		if known, seen := p.tagged[number]; seen {
+			return known, nil
 		}
-		p.seen[ref.ObjectNumber.Value()] = true
+		p.tagged[number] = places{}
+		defer func() { p.tagged[number] = found }()
 		holder = ref
 	}
-	o, err := p.Dereference(o)
+	o, err = p.Dereference(o)
 	if err != nil {
 		return places{}, err
 	}
@@ -323,16 +363,18 @@ func (p *pruner) tags(o, page types.Object, holder types.IndirectRef, depth int)
 		}
 		return all, nil
 	case types.Dict:
-		own := o["Pg"]
-		if kind := o.Type(); kind != nil && (*kind == "MCR" || *kind == "OBJR") {
-			if own == nil {
-				own = page
-			}
-			return p.place(own), nil
+		if isContent(o) {
+			return p.place(cmp.Or(o["Pg"], page)), nil
 		}
 		return p.element(o, holder, depth)
 	}
 	return places{}, nil
+}
+
+// isContent says that an entry leads to content of a page or to an object on it, and isn't an element.
+func isContent(d types.Dict) bool {
+	kind := d.Type()
+	return kind != nil && (*kind == "MCR" || *kind == "OBJR")
 }
 
 func (p *pruner) element(d types.Dict, holder types.IndirectRef, depth int) (places, error) {
@@ -341,19 +383,72 @@ func (p *pruner) element(d types.Dict, holder types.IndirectRef, depth int) (pla
 		return places{}, err
 	}
 	all = all.and(p.place(d["Pg"]))
-	if all.stays || !all.gone {
-		return all, nil
-	}
-	for _, key := range []string{"ActualText", "Alt", "E", "T"} {
-		if d[key] != nil {
-			delete(d, key)
-			p.rewrite(holder)
+	changed := false
+	unknown := all == places{}
+	switch {
+	case all.redacted:
+		content, dropped, err := p.withoutContent(d["K"], d["Pg"])
+		if err != nil {
+			return places{}, err
 		}
+		if dropped {
+			if d["K"] = content; content == nil {
+				delete(d, "K")
+			}
+		}
+		changed = only(d, keptOfElement) || dropped
+	case all.gone && !all.stays, unknown && len(p.secrets.pages) > 0:
+		changed = without(d, textsOfElement)
+	}
+	if changed {
+		p.rewrite(holder)
 	}
 	return all, nil
 }
 
+// withoutContent returns what an element has below it without the content of redacted pages, which would keep that in
+// the file. Annotations that stay are no such content.
+func (p *pruner) withoutContent(o, page types.Object) (left types.Object, dropped bool, err error) {
+	found, err := p.Dereference(o)
+	if err != nil {
+		return nil, false, err
+	}
+	switch found := found.(type) {
+	case types.Integer:
+		if p.redacted(page) {
+			return nil, true, nil
+		}
+	case types.Dict:
+		ref, _ := found["Obj"].(types.IndirectRef)
+		if isContent(found) && p.redacted(cmp.Or(found["Pg"], page)) && !p.shown[ref.ObjectNumber.Value()] {
+			return nil, true, nil
+		}
+	case types.Array:
+		var list types.Array
+		for _, entry := range found {
+			stays, gone, err := p.withoutContent(entry, page)
+			if err != nil {
+				return nil, false, err
+			}
+			dropped = dropped || gone
+			if stays != nil {
+				list = append(list, stays)
+			}
+		}
+		if dropped {
+			return list, true, p.spend(len(found))
+		}
+	}
+	return o, false, nil
+}
+
+func (p *pruner) redacted(page types.Object) bool {
+	ref, ok := page.(types.IndirectRef)
+	return ok && p.secrets.pages[ref.ObjectNumber.Value()]
+}
+
 func (p *pruner) place(page types.Object) places {
 	gone, ok := p.gone(page)
-	return places{gone: ok && gone, stays: ok && !gone}
+	redacted := p.redacted(page)
+	return places{gone: ok && gone, stays: ok && !gone && !redacted, redacted: redacted}
 }
