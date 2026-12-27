@@ -1682,7 +1682,7 @@ read -r n longest p99 _ < <(frames "$from")
 pointer u
 probe draw 0
 fact "     drawing: $n frames, 99th percentile of the gaps $p99 ms"
-check "longest gap between frames while drawing, in ms" "$longest" 33
+speed "longest gap between frames while drawing, in ms" "$longest" 33
 wait_until "the stroke to be done" 5 calm
 ctrl z
 

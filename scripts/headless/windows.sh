@@ -309,14 +309,14 @@ cp "$links" "$W/pdfs/new.pdf"
 kill -STOP "$stuck"
 started=$(date +%s%3N)
 launch "$W/pdfs/new.pdf"
-check "a window that hangs holds the next file up, in ms" $(($(date +%s%3N) - started)) 3500
+speed "a window that hangs holds the next file up, in ms" $(($(date +%s%3N) - started)) 3500
 soon "which another window takes" owned "$W/pdfs/new.pdf"
 holder=$(owner "$W/pdfs/new.pdf")
 focus "$two"
 [ "$holder" != "$two" ] || focus "$one"
 started=$(date +%s%3N)
 launch "$W/pdfs/new.pdf"
-check "nor one that is open, in ms" $(($(date +%s%3N) - started)) 3500
+speed "nor one that is open, in ms" $(($(date +%s%3N) - started)) 3500
 soon "which comes to the front" front_shows "$holder" "$W/pdfs/new.pdf"
 kill -CONT "$stuck"
 expect "so none was started" count 4

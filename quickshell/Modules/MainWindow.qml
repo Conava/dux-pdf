@@ -50,6 +50,8 @@ FloatingWindow {
     property string settingsPage: "general"
     property Item focusBeforeSettings: null
     readonly property var settings: settingsLoader.item
+    readonly property alias saveQuestions: saveFlow
+    readonly property alias reloadQuestion: reloadFlow
 
     function openSettings(): void {
         if (settingsOpen)

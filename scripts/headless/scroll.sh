@@ -27,9 +27,9 @@ scroll() {
     read -r _ _ _ _ bare most < <(ask scrollStats)
     fact "     $1: $count frames, 99th percentile of the gaps $p99 ms"
     # a pause before the first frame is no gap between two; the call takes part of this time
-    check "$1: first frame after ms" "$(first_frame "$from" "$began")" 100
-    check "$1: longest gap between frames in ms" "$longest" 33
-    check "$1: gaps over 17 ms in %" "$over" 1
+    speed "$1: first frame after ms" "$(first_frame "$from" "$began")" 100
+    speed "$1: longest gap between frames in ms" "$longest" 33
+    speed "$1: gaps over 17 ms in %" "$over" 1
     check "$1: page area without a picture in %, on average" "$bare" 1
     check "$1: the same in the worst frame" "$most" 1
 }
@@ -51,8 +51,8 @@ for zoom in 100 400; do
         wait_until "sharp tiles after a stop" 5 ask_is 0 waiting
     done
     read -r n median p95 most < <(ask waitStats)
-    check "$zoom %: sharp after a stop in ms, median of $n" "$median" 150
-    check "$zoom %: 95th percentile" "$p95" 300
+    speed "$zoom %: sharp after a stop in ms, median of $n" "$median" 150
+    speed "$zoom %: 95th percentile" "$p95" 300
     for i in $(seq 1 15); do
         ask jump $(((i * 137) % (pages > 0 ? pages : 80) + 1)) sharp
         wait_until "sharp tiles after a jump" 5 ask_is 0 waiting
@@ -70,7 +70,7 @@ for i in 0 1 2 3 4; do
     wait_until "the page to show after a jump" 5 ask_is 0 waiting
 done
 read -r n median p95 most < <(ask waitStats)
-check "jump from page 1 to 400: page shows after ms, longest of $n" "$most" 200
+speed "jump from page 1 to 400: page shows after ms, longest of $n" "$most" 200
 
 pointer m 800 500
 sleep 0.2

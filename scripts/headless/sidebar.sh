@@ -392,8 +392,8 @@ side scroll 6000 6
 wait_until "the fast scroll to end" 12 eval '[ "$(side scrolling)" = 0 ]'
 read -r frames longest over33 over20 < <(side frames)
 fact "     fast scroll through thumbnails: $frames frames, $over20 gaps over 20 ms, $over33 over 33 ms"
-check "longest gap between frames in ms" "$longest" 33
-check "too few frames" "$((300 - frames))" 0
+speed "longest gap between frames in ms" "$longest" 33
+speed "too few frames" "$((300 - frames))" 0
 wait_until "thumbnails after the scroll" 10 thumbs_sharp
 shot after-scroll
 

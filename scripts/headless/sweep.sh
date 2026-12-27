@@ -11,7 +11,7 @@ trap 'kill "${pids[@]}" 2>/dev/null; exit 130' INT TERM
 [ $# -gt 0 ] || set -- ""
 for scenario in "$here"/*.sh; do
     name=${scenario##*/}
-    case $name in run.sh | session.sh | lib.sh | slots.sh | sweep.sh) continue ;; esac
+    case $name in run.sh | session.sh | lib.sh | forms-lib.sh | slots.sh | sweep.sh) continue ;; esac
     [ -z "${ONLY:-}" ] || grep -qw -- "${name%.sh}" <<<"$ONLY" || continue
     for wanted in "$@"; do
         scale=${wanted:-$(sed -n 's/^# headless-scale:[[:space:]]*\([0-9.]*\).*/\1/p' "$scenario" | head -1)}

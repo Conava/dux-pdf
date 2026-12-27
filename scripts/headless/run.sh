@@ -21,6 +21,9 @@ cd "$W/bin" || exit 1
 wayland-scanner client-header "$here/vp.xml" vp.h
 wayland-scanner private-code "$here/vp.xml" vp.c
 gcc -O1 -o ptr "$here/ptr.c" vp.c -I. -lwayland-client || exit 1
+wayland-scanner client-header "$here/vk.xml" vk.h
+wayland-scanner private-code "$here/vk.xml" vk.c
+gcc -O1 -o kbd "$here/kbd.c" vk.c -I. -lwayland-client -lxkbcommon || exit 1
 
 # A copy of the UI tree whose shell.qml has the "headless" IPC target, so scenarios can look inside.
 for f in "$repo"/quickshell/* "$repo"/quickshell/.[a-z]*; do

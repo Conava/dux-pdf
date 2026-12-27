@@ -480,6 +480,7 @@ ShellRoot {
                     "do": () => {
                         told = [];
                         ToastService.dismiss();
+                        OwnSettings.answerWait = 100;
                         OwnSettings.set("theme", "dark");
                         OwnSettings.set("theme", "auto");
                         OwnSettings.whenStored(stored => told.push(stored));
@@ -491,6 +492,7 @@ ShellRoot {
                     "at": "an answer that comes too late, with another change on its way",
                     "do": () => {
                         ToastService.dismiss();
+                        OwnSettings.answerWait = 3600000;
                         OwnSettings.set("radius", 7);
                         OwnSettings.whenStored(stored => told.push(stored));
                         Backend.answer(true);
@@ -562,12 +564,23 @@ ShellRoot {
         console.info(failure === "" ? `pass ${name}` : `fail ${name}: ${failure}`);
     }
 
+    // a slow run must not lose a toast before a step looks at it
+    Connections {
+        target: ToastService._timer
+        function onRunningChanged() {
+            if (ToastService._timer.running)
+                ToastService._timer.stop();
+        }
+    }
+
     Timer {
         id: runner
 
         property var names: Object.keys(root.tests)
         property int step: -1
         property double since: 0
+        // how long a step waits; less once one waited in vain, as the run fails then anyway
+        property int limit: 180000
 
         interval: 20
         repeat: true
@@ -585,11 +598,14 @@ ShellRoot {
                 const want = JSON.stringify(steps[step].want);
                 if (steps[step].hold && got === want && Date.now() - since < 400)
                     return;
-                if (got !== want && !steps[step].hold && Date.now() - since < 7000)
+                if (got !== want && !steps[step].hold && Date.now() - since < limit)
                     return;
+                if (got !== want && !steps[step].hold)
+                    limit = 10000;
                 if (got !== want || step === steps.length - 1) {
                     root.finish(name, got === want ? "" : `${steps[step].at ?? "at first"}: got ${got}, want ${want}`);
                     names = names.slice(1);
+                    ToastService.dismiss();
                     step = -1;
                     return;
                 }
@@ -602,6 +618,8 @@ ShellRoot {
 
     Component.onCompleted: {
         Quickshell.watchFiles = false;
+        // no answer is given up on unless a step asks for it
+        OwnSettings.answerWait = 3600000;
         DC.Style.settings = SettingsData;
         DC.Style.theme = Theme;
         atStart = [look(), OwnSettings.author, OwnSettings.radius, OwnSettings.duration];

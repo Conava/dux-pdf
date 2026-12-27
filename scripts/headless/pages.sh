@@ -517,7 +517,7 @@ sleep 8.5
 from=$(cat "$W/out/from.txt")
 read -r count longest p99 over < <(frames "$from")
 fact "     dragging through 500 pages: $count frames, 99th percentile of the gaps $p99 ms, over 17 ms: $over %, load $(cut -d' ' -f1 /proc/loadavg)"
-check "dragging: longest gap between frames in ms" "$longest" 33
+speed "dragging: longest gap between frames in ms" "$longest" 33
 read -r _ oy < <(origin)
 bottom=$(ask area | awk '{ print $2 + $4 }')
 top=$(pages scroll)
@@ -528,7 +528,7 @@ sleep 2.5
 expect "the edge scrolls" [ "$(pages scroll)" -gt "$((top + 1000))" ]
 read -r count longest p99 over < <(frames "$from")
 fact "     scrolling at the edge: $count frames, 99th percentile $p99 ms, over 17 ms: $over %"
-check "edge: longest gap between frames in ms" "$longest" 33
+speed "edge: longest gap between frames in ms" "$longest" 33
 shot drag-far
 pointer u
 settled

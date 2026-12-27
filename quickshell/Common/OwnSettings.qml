@@ -30,6 +30,8 @@ Singleton {
 
     // the account's name, empty until the backend has answered
     property string authorDefault: ""
+    // how long an answer may take, set by tests
+    property int answerWait: DC.Timing.timeoutShort
 
     // changed here and not in the file yet
     property var _changed: ({})
@@ -178,7 +180,7 @@ Singleton {
     Timer {
         id: patience
 
-        interval: DC.Timing.timeoutShort
+        interval: root.answerWait
         onTriggered: root._settle(false)
     }
 }

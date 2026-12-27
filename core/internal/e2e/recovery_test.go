@@ -585,6 +585,9 @@ func TestAKillWhileEditingCostsOnlyTheLastChanges(t *testing.T) {
 	a.edit(d, title("0"))
 	a.kept(path, "", onDisk{changes: 1})
 	titles := map[float64]string{d.rev: "0"}
+	// The kill comes while the edits after this one are written.
+	const written = 30
+	var onDiskRev float64
 	for i := 1; i < 60; i++ {
 		if i%5 == 4 {
 			a.change(d, "doc.undo", map[string]any{})
@@ -593,6 +596,10 @@ func TestAKillWhileEditingCostsOnlyTheLastChanges(t *testing.T) {
 		}
 		a.edit(d, title(strconv.Itoa(i)))
 		titles[d.rev] = strconv.Itoa(i)
+		if i == written {
+			a.kept(path, "", onDisk{changes: written + 1})
+			onDiskRev = d.rev
+		}
 	}
 	a.kill()
 
@@ -601,6 +608,6 @@ func TestAKillWhileEditingCostsOnlyTheLastChanges(t *testing.T) {
 	rev := back["rev"].(float64)
 	t.Logf("%v of %v changes are back", rev-1, d.rev-1)
 	assert.Equal(t, titles[rev], b.everything(path)["properties"].(map[string]any)["meta"].(map[string]any)["title"])
-	assert.Greater(t, rev, d.rev-30, "more than a slow disk explains")
+	assert.GreaterOrEqual(t, rev, onDiskRev, "what was on disk is back")
 	b.quit()
 }

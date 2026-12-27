@@ -12,6 +12,8 @@ Singleton {
     readonly property string socketPath: Quickshell.env("DPDF_SOCKET")
     readonly property bool connected: socket.linkUp
     property string version: ""
+    // how long it waits for a backend or an answer before it goes, longer in tests
+    property int patience: 5000
 
     property var pendingCalls: ({})
     property var topicHandlers: ({})
@@ -90,14 +92,14 @@ Singleton {
     Timer {
         id: leaving
 
-        interval: 5000
+        interval: root.patience
         onTriggered: Qt.quit()
     }
 
     // The socket is that of one process. Dialing again takes under a second while that is alive.
     Timer {
         running: root.socketPath !== "" && !root.connected
-        interval: 5000
+        interval: root.patience
         onTriggered: Qt.quit()
     }
 

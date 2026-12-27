@@ -282,6 +282,8 @@ wait_until "the page grid" 5 is gridOpen true
 sleep 0.5
 slots >"$W/out/slots-grid.txt"
 shot grid
+# undo and redo go to the start of the bar there, where the reading tools were
+sed -i '/^undo \|^redo /d' "$W/out/slots-grid.txt"
 expect "and in the page grid" same_slots grid
 click slot-organize
 wait_until "the pages" 5 is gridOpen false

@@ -296,7 +296,7 @@ sleep 3.3
 probe draw 0
 read -r count longest p99 over < <(frames "$from")
 fact "     selecting: $count frames, 99th percentile of the gaps $p99 ms"
-check "selecting: longest gap between frames in ms" "$longest" 33
+speed "selecting: longest gap between frames in ms" "$longest" 33
 pointer u
 wait_until "the selection" 3 settled
 key CTRL A
@@ -312,7 +312,7 @@ for i in 1 2 3 4 5 6 7 8; do
 done
 read -r count longest p99 over < <(frames "$from")
 fact "     scrolling with all selected: $count frames, 99th percentile of the gaps $p99 ms"
-check "scrolling with all selected: longest gap between frames in ms" "$longest" 33
+speed "scrolling with all selected: longest gap between frames in ms" "$longest" 33
 check "times a page in view wasn't marked, of 8" "$unmarked" 0
 wait_until "the end of the scroll" 5 ask_is 0 scrolling
 wait_rested

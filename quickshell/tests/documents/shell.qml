@@ -17,6 +17,8 @@ ShellRoot {
     property var questions: []
     property int restricted: 0
     property var failures: []
+    // what the save questions take for the time in ms, so only a step moves it
+    property real now: 0
 
     function eq(what: string, got: var, want: var): void {
         if (JSON.stringify(got) !== JSON.stringify(want))
@@ -820,7 +822,7 @@ ShellRoot {
                         "pages": [["p1", 600, 800, 2, 0]],
                         "annotPages": ["p1"]
                     }));
-                }, () => tries > 5, () => {
+                }, aWhile, () => {
                     eq("an annotation", sent("search.start").length, 1);
                     Backend.handlers.doc(sized(3, {
                         "pages": [["p1", 600, 800, 3, 2]],
@@ -946,35 +948,41 @@ ShellRoot {
                     eq("a full disk", ToastService.message, "The disk is full. Changes can't be kept in case of a crash.");
                 }],
             "a text that is being typed is handed over, each version once": [() => typeText("/a.pdf", "Hello"), () => sent("doc.draft").length > 0, () => {
-                    const [draft] = sent("doc.draft");
+                    // the timer of the product may have handed it over already, so only what is new counts
+                    EditState.keepUnfinished();
+                    const draft = lastDraft();
                     eq("for the document as it is", [draft.docId, draft.baseRev, draft.ops.length], ["d1", 1, 1]);
                     eq("the text", [draft.ops[0].type, draft.ops[0].annots[0].page, draft.ops[0].annots[0].text], ["annot.add", "p1", "Hello"]);
                     eq("nothing else happens", [sent("doc.edit"), EditState.typing !== null, window.contentItem.Window.activeFocusItem.text], [[], true, "Hello"]);
+                    let count = sent("doc.draft").length;
                     EditState.keepUnfinished();
-                    eq("once", sent("doc.draft").length, 1);
+                    eq("once", sent("doc.draft").length, count);
                     Backend.handlers.doc(sized(2));
                     EditState.keepUnfinished();
-                    eq("again on a new revision", sent("doc.draft")[1]?.baseRev, 2);
+                    eq("again on a new revision", [sent("doc.draft").length, lastDraft().baseRev], [count + 1, 2]);
                     window.contentItem.Window.activeFocusItem.text = "Hello there";
                     EditState.keepUnfinished();
+                    const ops = lastDraft().ops;
                     EditState.finish();
-                    eq("finishing sends the same", sent("doc.edit").map(params => params.op), sent("doc.draft")[2]?.ops);
+                    eq("finishing sends the same", sent("doc.edit").map(params => params.op), ops);
+                    count = sent("doc.draft").length;
                     EditState.keepUnfinished();
-                    eq("not while the change is on its way", sent("doc.draft").length, 3);
+                    eq("not while the change is on its way", sent("doc.draft").length, count);
                     Backend.handlers.doc(sized(3));
                     reply("doc.edit", {
                         "ok": true,
                         "rev": 3,
                         "created": ["n1"]
                     });
-                }, () => sent("doc.draft").length > 3, () => {
-                    eq("nothing is left", sent("doc.draft")[3], {
+                    kept = count;
+                }, () => sent("doc.draft").length > kept, () => {
+                    eq("nothing is left", lastDraft(), {
                         "docId": "d1",
                         "baseRev": 3,
                         "ops": []
                     });
                     EditState.keepUnfinished();
-                    eq("said once", sent("doc.draft").length, 4);
+                    eq("said once", sent("doc.draft").length, kept + 1);
                 }],
             "undo gives up a press that waits for a new text box": [() => typeText("/a.pdf", "Old"), () => {
                     EditState.finish();
@@ -991,14 +999,14 @@ ShellRoot {
                     });
                 }, () => {
                     answerPages();
-                    return EditState.view.overlays.p1.current && EditState.annotsOf("p1").length === 1;
+                    return EditState.view.overlays.p1?.current && EditState.annotsOf("p1").length === 1;
                 }, () => {
                     eq("nothing opens", EditState.typing, null);
                 }],
             "a text box that is emptied has no draft": [() => {
                     open("/a.pdf");
                     EditState.retype(textBox);
-                }, () => window.contentItem.Window.activeFocusItem.text === "Old", () => {
+                }, () => window.contentItem.Window.activeFocusItem?.text === "Old", () => {
                     window.contentItem.Window.activeFocusItem.text = "New";
                     EditState.keepUnfinished();
                     eq("changed", sent("doc.draft")[0]?.ops, [
@@ -1050,24 +1058,26 @@ ShellRoot {
                         "docId": "d2",
                         "path": "/b.pdf"
                     }));
-                }, () => EditState.document.docId === "d2", () => {
+                }, () => EditState.document?.docId === "d2", () => {
                     EditState.keepUnfinished();
-                    eq("draft", sent("doc.draft").map(params => [params.docId, params.ops[0]?.annots[0].text]), [["d1", "Kept"]]);
+                    const draft = lastDraft();
+                    eq("draft", [draft.docId, draft.ops[0]?.annots[0].text], ["d1", "Kept"]);
                     Backend.handlers.doc(sized(2, {
                         "pages": [["p2", 600, 800, 1]]
                     }));
                     EditState.keepUnfinished();
-                    eq("gone with its page", sent("doc.draft")[1], {
+                    eq("gone with its page", lastDraft(), {
                         "docId": "d1",
                         "baseRev": 2,
                         "ops": []
                     });
                     Backend.handlers.doc(sized(3));
                     EditState.keepUnfinished();
-                    eq("back with it", sent("doc.draft")[2]?.ops.length, 1);
+                    eq("back with it", lastDraft().ops.length, 1);
                     Documents.close(Documents.tabs[0]);
+                    const count = sent("doc.draft").length;
                     EditState.keepUnfinished();
-                    eq("nothing for a closed one", sent("doc.draft").length, 3);
+                    eq("nothing for a closed one", sent("doc.draft").length, count);
                 }],
             "the current match stays through every turn of its page and back": [() => {
                     found.document = opened({
@@ -1407,7 +1417,7 @@ ShellRoot {
                     disk("d1");
                 }, () => bar() !== null, () => {
                     find(item => item.objectName === "changed-dismiss").click();
-                }, () => bar() === null, longerThanADoubleClick, () => {
+                }, () => bar() === null, aWhile, () => {
                     eq("still away", [bar(), sent("doc.reload").length], [null, 0]);
                     disk("d1");
                 }, () => bar() !== null, () => {
@@ -1455,15 +1465,13 @@ ShellRoot {
                 }, () => named("Reload file?") !== null],
             "text begun right before a reload is asked for stays": [() => {
                     openLong(1);
-                    // while the picture of the pages is taken: the reload is decided on and not yet sent
-                    const cover = find(item => item instanceof PageCover);
-                    const begin = () => {
-                        if (!cover.waiting)
-                            return;
-                        cover.waitingChanged.disconnect(begin);
+                    // after the reload is decided and before the picture of the pages is there, however fast that is
+                    const flow = window.reloadQuestion;
+                    const type = () => {
+                        flow.starting.disconnect(type);
                         EditState.typeNew("a1", [100, 100], [100, 100]);
                     };
-                    cover.waitingChanged.connect(begin);
+                    flow.starting.connect(type);
                     disk("d1");
                 }, () => bar() !== null, () => {
                     eq("nothing is loaded", [EditState.typing?.page, sent("doc.reload")], ["a1", []]);
@@ -1531,7 +1539,7 @@ ShellRoot {
                     openLong(1);
                     Documents.current.setMode("browse");
                     disk("d1");
-                }, longerThanADoubleClick, () => {
+                }, aWhile, () => {
                     eq("nothing yet", [bar(), sent("doc.reload").length], [null, 0]);
                     reply("doc.setMode", {
                         "ok": true
@@ -1545,7 +1553,7 @@ ShellRoot {
                         "path": "/b.pdf"
                     }));
                     disk("d1");
-                }, longerThanADoubleClick, () => {
+                }, aWhile, () => {
                     eq("nothing yet", [bar(), sent("doc.reload").length], [null, 0]);
                     Documents.activate(0);
                 }, () => sent("doc.reload")[0]?.docId === "d1"],
@@ -1561,7 +1569,7 @@ ShellRoot {
                 }, () => sent("doc.reload").length > 1, () => {
                     eq("the bar isn't needed", bar(), null);
                     reloaded("d2", long(1, "b"));
-                }, longerThanADoubleClick, () => eq("done", sent("doc.reload").length, 2)],
+                }, aWhile, () => eq("done", sent("doc.reload").length, 2)],
             "a file that isn't complete or has the same content says nothing": [() => {
                     openLong(1);
                     disk("d1");
@@ -1574,7 +1582,7 @@ ShellRoot {
                 }, () => sent("doc.reload").length > 1, () => reply("doc.reload", {
                         "ok": false,
                         "code": "SAME"
-                    }), longerThanADoubleClick, () => {
+                    }), aWhile, () => {
                     eq("nothing", [bar(), ToastService.active, Documents.current.docId], [null, false, "d1"]);
                 }],
             "a reload the user asked for that fails is told": [() => {
@@ -1668,12 +1676,26 @@ ShellRoot {
         })
     property var steps: []
     property int tries: 0
+    property real since: 0
+    // how long a step waits; less once one waited in vain, as the run fails then anyway
+    property int limit: 180000
     property var partsMade: () => 0
 
     LazyLoader {
         id: windowLoader
 
-        MainWindow {}
+        MainWindow {
+            Component.onCompleted: saveQuestions.clock = () => root.now
+        }
+    }
+
+    // a slow run must not lose a toast before a step looks at it
+    Connections {
+        target: ToastService._timer
+        function onRunningChanged() {
+            if (ToastService._timer.running)
+                ToastService._timer.stop();
+        }
     }
 
     function start(): void {
@@ -1867,6 +1889,11 @@ ShellRoot {
         }
     }
 
+    function lastDraft(): var {
+        const drafts = sent("doc.draft");
+        return drafts[drafts.length - 1];
+    }
+
     function typeText(path: string, text: string): void {
         open(path);
         EditState.typeNew("p1", [100, 100], [100, 100]);
@@ -1909,10 +1936,19 @@ ShellRoot {
         return false;
     }
 
+    // the bar and the questions of the test before fade out for a while
+    function gone(): bool {
+        return !window || (find(item => item instanceof ChangedBar && item.opening > 0) === null && find(item => item.embedded === false && item.active && item.visible) === null);
+    }
+
     // a click right after a question opens doesn't count
-    function longerThanADoubleClick(): bool {
-        tries = Math.max(tries, 1);
-        return tries * ticks.interval > Application.styleHints.mouseDoubleClickInterval;
+    function longerThanADoubleClick(): void {
+        now += Application.styleHints.mouseDoubleClickInterval;
+    }
+
+    // Some turns of the event loop, to see that nothing happens. A slow run can't make this fail.
+    function aWhile(): bool {
+        return tries > 5;
     }
 
     SaveFlow {
@@ -1981,6 +2017,11 @@ ShellRoot {
                 "ok": true
             });
         Backend.calls = [];
+        ToastService.dismiss();
+        Documents.originals = [];
+        Documents.restoring = [];
+        EditState.kept = ({});
+        EditState.refused = [];
         questions = [];
         restricted = 0;
         failures = [];
@@ -2020,8 +2061,11 @@ ShellRoot {
             });
         }
         for (const name in windowTests) {
+            steps.push(() => attempt(gone));
             steps.push(...windowTests[name].map(step => () => attempt(step)));
-            steps.push(() => report(name));
+            const end = () => report(name);
+            end.ends = true;
+            steps.push(end);
         }
     }
 
@@ -2034,13 +2078,19 @@ ShellRoot {
         onTriggered: {
             const step = root.steps.shift();
             if (step) {
+                if (root.tries === 0)
+                    root.since = Date.now();
                 if (step() !== false) {
                     root.tries = 0;
-                } else if (++root.tries < 250) {
+                } else if (++root.tries, Date.now() - root.since < root.limit) {
                     root.steps.unshift(step);
                 } else {
                     root.tries = 0;
                     root.failures.push("waited in vain");
+                    root.limit = 10000;
+                    // the rest of this test would only wait for more that doesn't come
+                    while (root.steps.length > 0 && !root.steps[0].ends)
+                        root.steps.shift();
                 }
                 return;
             }

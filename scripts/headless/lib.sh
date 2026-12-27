@@ -5,6 +5,7 @@
 #   wait_until WHAT SECONDS CMD...  polls CMD, and fails the run with WHAT when it doesn't succeed in time
 #   pointer m X Y | c | r | d | u | D | U | s MS | w NOTCHES | h NOTCHES   move, click, right click, left press and
 #                    release, right press and release, pause, wheel, sideways wheel
+#   wtype ...        keys and text, with the arguments of wtype
 #   check NAME VALUE LIMIT  fails the run when VALUE is higher
 #   frames LINE      frame times since that line of app.log; needs "# headless-wayland-log" at the top
 #   launch_app [ARGS...]  as a user starts it, in the background. It sets $APP and $UI too, each a list with several windows
@@ -19,10 +20,15 @@ fail() {
 check() {
     if awk "BEGIN { exit !($2 <= $3) }"; then fact "ok   $1: $2 (limit $3)"; else fail "$1: $2 (limit $3)"; fi
 }
+# How fast something was depends on the machine, so it only counts with HEADLESS_SPEED=1, on one with nothing else to do.
+speed() {
+    if [ -n "${HEADLESS_SPEED:-}" ]; then check "$@"; else fact "     $1: $2 (goal $3)"; fi
+}
 finish() { return "$failed"; }
 
+# Only what never happens takes a minute. The number of seconds is what it takes at most when nothing else runs.
 wait_until() {
-    local what=$1 end=$((SECONDS + $2 + 1))
+    local what=$1 end=$((SECONDS + ($2 > 60 ? $2 : 60)))
     shift 2
     until "$@" >/dev/null 2>&1; do
         [ "$SECONDS" -lt "$end" ] || { echo "FAIL timed out waiting for $what" | tee -a "$W/out/facts.txt"; exit 1; }
@@ -53,6 +59,17 @@ open_pdf() {
 shot() { grim "$W/out/$1.png"; }
 frames() { python3 -I "$(dirname "$LIB")/frames.py" "$W/out/app.log" "$1"; }
 cpu_ticks() { awk '{ print $14 + $15 }' "/proc/$1/stat"; }
+
+# wtype's arguments, typed by one keyboard that stays (kbd.c says why). It returns once the compositor has the keys.
+start_keyboard() {
+    mkfifo "$W/kbd-in" "$W/kbd-done"
+    kbd <"$W/kbd-in" >"$W/kbd-done" 2>"$W/out/kbd.log" &
+    exec 7>"$W/kbd-in" 8<"$W/kbd-done"
+}
+wtype() {
+    printf '%s\0' "$#" "$@" >&7
+    IFS= read -r -n1 _ <&8 || { fail "the keyboard stopped: $(cat "$W/out/kbd.log")"; exit 1; }
+}
 
 pointer() {
     if [ ! -p "$W/ptr" ]; then

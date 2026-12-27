@@ -233,14 +233,22 @@ func TestALongCallStopsAndFreezesNothing(t *testing.T) {
 		return err
 	}
 	// Each case is interrupted at a checkpoint it only reaches when its long loops have them. Without one in the loop
-	// over the digits, that drawing has under 3000.
+	// over the digits, that drawing has under 3000, without one in the loop over the bits of the predictor under 100,
+	// and without one in the loop over those of the fax under 2000.
+	const bits = 1 << 20 // zeros, a megabyte of them
+	predictor := fmt.Sprintf("/Filter/FlateDecode/DecodeParms<</Predictor 2/Colors 1/BitsPerComponent 1/Columns %d>>", 8*bits)
+	const fax = "/Type/XObject/Subtype/Image/Width 1728/Height 2000/BitsPerComponent 1/ColorSpace/DeviceGray" +
+		"/Filter[/FlateDecode/CCITTFaxDecode]/DecodeParms[<<>><</K 0/Columns 1728/Rows 2000>>]"
 	tests := map[string]struct {
 		data []byte
 		at   int
 		do   func(document) error
 	}{
-		"one object that takes long": {onePage(page, "", "[1 1] 0 d 0 0 m"+lines.String()+" S"), 20_000, draw},
-		"digits that unfold":         {onePage(page, "/Filter[/FlateDecode/ASCIIHexDecode]", deflated(strings.Repeat("20", 1<<15), 5000)), 100_000, draw},
+		"one object that takes long":  {onePage(page, "", "[1 1] 0 d 0 0 m"+lines.String()+" S"), 20_000, draw},
+		"digits that unfold":          {onePage(page, "/Filter[/FlateDecode/ASCIIHexDecode]", deflated(strings.Repeat("20", 1<<15), 5000)), 100_000, draw},
+		"content unpacked bit by bit": {onePage(page, predictor, deflated("\x00", bits)), 5_000, draw},
+		"an empty fax": {onePage(page+"/Resources<</XObject<</I 5 0 R>>>>", "", "595 0 0 842 0 0 cm /I Do",
+			pdfStream(fax, deflated("\x00", bits))), 5_000, draw},
 		"loading a page": {onePage(page, "", strings.Repeat("0 0 1 1 re f\n", 2_000_000)), 10_000, func(d document) error {
 			_, err := d.Text(0)
 			return err

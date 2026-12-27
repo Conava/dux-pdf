@@ -45,6 +45,7 @@ hypr_ready() {
 wait_until "Hyprland to answer hyprctl" 30 hypr_ready
 hyprctl dismissnotify >/dev/null
 
+start_keyboard
 start_app
 . "$SCENARIO"
 status=$?

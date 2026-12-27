@@ -33,6 +33,9 @@ Item {
     readonly property bool leavingUnderway: leaving !== null && underway(leaving)
     readonly property bool someDue: waiting.some(due)
 
+    // the time in ms, replaced by tests
+    property var clock: () => Date.now()
+
     signal canceled
     signal gridNeeded
 
@@ -332,7 +335,7 @@ Item {
         // The reason why it couldn't be restored has come. It moves the buttons.
         if (dialog.visible && question?.kind === "interrupted" && question.id === shown.id) {
             shown = question;
-            dialog.shownAt = Date.now();
+            dialog.shownAt = root.clock();
             return;
         }
         if (dialog.visible && shown !== question) {
@@ -342,7 +345,7 @@ Item {
         if (!question || dialog.visible)
             return;
         shown = question;
-        dialog.shownAt = Date.now();
+        dialog.shownAt = root.clock();
         dialog.open();
     }
 
@@ -392,7 +395,7 @@ Item {
 
     // The second half of a double click on the question before doesn't count.
     function justShown(): bool {
-        return Date.now() - dialog.shownAt < Application.styleHints.mouseDoubleClickInterval;
+        return root.clock() - dialog.shownAt < Application.styleHints.mouseDoubleClickInterval;
     }
 
     function giveUp(): void {
@@ -527,7 +530,7 @@ Item {
         // somebody who was typing when the message came may go on with Enter
         onCharacterEntered: {
             if (kind === "interrupted")
-                shownAt = Date.now();
+                shownAt = root.clock();
         }
         onAccepted: root.accept()
         onRejected: root.cancel()

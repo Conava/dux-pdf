@@ -80,22 +80,12 @@ func serve() int {
 			engine.Hurry(0)
 			fmt.Println("ok")
 		default: // a garbage collection, which has to stop every goroutine
-			before := cpuTime()
 			runtime.GC()
-			fmt.Println(int64(before), int64(cpuTime()))
+			fmt.Println("ok")
 		}
 	}
 	b.Close()
 	return 0
-}
-
-// cpuTime is what the process has worked so far. It stands still while the machine keeps it waiting.
-func cpuTime() time.Duration {
-	var used syscall.Rusage
-	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &used); err != nil {
-		panic(err)
-	}
-	return time.Duration(used.Utime.Nano() + used.Stime.Nano())
 }
 
 type app struct {
@@ -292,12 +282,10 @@ func (a *app) unhurry() {
 	require.Equal(a.t, "ok\n", a.tell("unhurry", "long limits"))
 }
 
-// collect forces a garbage collection in the app, waits for its end and returns the app's CPU time before and after.
-func (a *app) collect() (before, after time.Duration) {
+// collect forces a garbage collection in the app and waits for its end.
+func (a *app) collect() {
 	a.t.Helper()
-	_, err := fmt.Sscan(a.tell("gc", "the end of a garbage collection"), &before, &after)
-	require.NoError(a.t, err)
-	return before, after
+	require.Equal(a.t, "ok\n", a.tell("gc", "the end of a garbage collection"))
 }
 
 // kill ends the app like a crash does.
