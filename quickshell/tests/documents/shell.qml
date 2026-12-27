@@ -409,6 +409,45 @@ ShellRoot {
                 eq("not while a document is in front", methods(), []);
                 Documents.close(Documents.current);
             },
+            "the start page has a tab while it shows, which goes back to the file read last": () => {
+                const strip = () => [Documents.tabs.length, Documents.tabModel.count];
+                eq("without a document", strip(), [0, 1]);
+                const first = opened();
+                const second = opened({
+                    "docId": "d2",
+                    "path": "/b.pdf"
+                });
+                eq("none beside a document", strip(), [2, 2]);
+                Documents.activate(0);
+                Documents.showStart();
+                Documents.showStart();
+                eq("one at most", strip(), [2, 3]);
+                Documents.move(2, 0);
+                eq("it stays last", Documents.tabs.map(tab => tab.docId), ["d1", "d2"]);
+                Documents.move(0, 2);
+                eq("and documents stay before it", Documents.tabs.map(tab => tab.docId), ["d2", "d1"]);
+                Documents.tabDragged = true;
+                Documents.activate(1);
+                eq("kept while a tab is dragged", strip(), [2, 3]);
+                Documents.tabDragged = false;
+                eq("and gone after", strip(), [2, 2]);
+                Documents.showStart();
+                Documents.closeStart();
+                eq("back to the one used last", [Documents.current === first, strip()], [true, [2, 2]]);
+                Documents.showStart();
+                Documents.cycle(-1);
+                eq("backwards from it to the last tab", [Documents.current === first, strip()], [true, [2, 2]]);
+                Documents.showStart();
+                Documents.cycle(1);
+                eq("forwards to the first", Documents.current === second, true);
+                Documents.showStart();
+                Documents.close(second);
+                Documents.closeStart();
+                eq("that one is gone", [Documents.current === first, strip()], [true, [1, 1]]);
+                Documents.close(first);
+                Documents.closeStart();
+                eq("nothing to go back to", [Documents.current, strip()], [null, [0, 1]]);
+            },
             "quitting gives up what a tab being closed gave up": () => {
                 const first = opened();
                 const second = opened({
@@ -550,6 +589,23 @@ ShellRoot {
 
     // These run in the real window, step by step. One that returns false is tried again for a while.
     readonly property var windowTests: ({
+            "the start page's tab is in front, and closes only back to a document": [() => {
+                    windowLoader.active = true;
+                    start();
+                    reply("recovery.list", listed([]));
+                }, () => window?.contentItem?.Window.window?.visible ?? false, () => {
+                    const tab = () => find(item => item.title === "New tab" && item.closable !== undefined);
+                    eq("alone", [tab()?.current, tab()?.closable], [true, false]);
+                    window.run("close");
+                    const document = opened();
+                    eq("not beside a document", tab(), null);
+                    Documents.showStart();
+                    eq("in front, with a button", [tab()?.current, tab()?.closable], [true, true]);
+                    window.run("close");
+                    eq("Ctrl+W goes back", Documents.current === document, true);
+                    window.run("close");
+                    eq("closing the only one leaves the window on it", [Documents.tabs.length, tab()?.current, window.visible], [0, true, true]);
+                }],
             "a window that starts with a protected document has the cursor in the field": [() => {
                     start();
                     reply("recovery.list", listed(["/a.pdf"], true));

@@ -37,6 +37,9 @@ Singleton {
     property var restoring: []
 
     readonly property bool connected: Backend.connected
+    property PdfDocument lastUsed: null
+    // while a tab is being dragged no row goes, which would end the drag
+    property bool tabDragged: false
     // what to do once it is known what a crash left behind, null while nothing asks for that
     property var early: null
     // {life, params, callback} of documents to bring back, one after the other
@@ -141,16 +144,36 @@ Singleton {
             current = tabs[index];
     }
 
+    // The start page has a tab exactly while no document is in front.
     function showStart(): void {
         current = null;
     }
 
+    function closeStart(): void {
+        if (tabs.length > 0)
+            current = tabs.includes(lastUsed) ? lastUsed : tabs[tabs.length - 1];
+    }
+
+    // The rows are all alike: one per document and one for the start page, which tabs after the last.
+    function syncStart(): void {
+        const rows = tabs.length + (current ? 0 : 1);
+        while (tabModel.count < rows)
+            tabModel.append({
+                "open": true
+            });
+        if (tabModel.count > rows && !tabDragged)
+            tabModel.remove(rows, tabModel.count - rows);
+    }
+
     function cycle(step: int): void {
         if (tabs.length > 0)
-            activate(currentIndex < 0 ? 0 : (currentIndex + step + tabs.length) % tabs.length);
+            activate(currentIndex < 0 ? (step > 0 ? 0 : tabs.length - 1) : (currentIndex + step + tabs.length) % tabs.length);
     }
 
     function move(from: int, to: int): void {
+        if (from >= tabs.length)
+            return;
+        to = Math.min(to, tabs.length - 1);
         const moved = tabs.slice();
         moved.splice(to, 0, moved.splice(from, 1)[0]);
         tabModel.move(from, to, 1);
@@ -441,6 +464,12 @@ Singleton {
         }
     }
 
+    onTabDraggedChanged: syncStart()
+    onCurrentChanged: {
+        if (current)
+            lastUsed = current;
+        syncStart();
+    }
     onConnectedChanged: {
         if (connected)
             listRecoverable();
@@ -456,6 +485,7 @@ Singleton {
     }
 
     Component.onCompleted: {
+        syncStart();
         Backend.subscribe("doc", event => find(event.docId)?.applyEvent(event));
         Backend.subscribe("disk", event => {
             const document = find(event.docId);

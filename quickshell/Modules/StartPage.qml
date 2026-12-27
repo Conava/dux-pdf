@@ -147,6 +147,12 @@ Item {
         }
     }
 
+    // the surface of the tab above, which runs into the page
+    Rectangle {
+        anchors.fill: parent
+        color: Style.foregroundColor(Style.cardSurface, true)
+    }
+
     StyledText {
         id: heading
 

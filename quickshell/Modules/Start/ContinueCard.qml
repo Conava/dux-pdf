@@ -32,13 +32,10 @@ Entry {
     readonly property bool hasBar: exists && !locked && (modelData?.page ?? 0) > 0
     readonly property color titleColor: exists ? Style.onSurface : Style.onSurface_38
     readonly property color detailColor: exists ? Style.onSurfaceVariant : Style.onSurface_38
-    // the space around the glyph of the menu button, so that its dots end on the padding
-    readonly property real dotsRight: (more.width - more.iconSize * 2 / 12) / 2
-    readonly property real dotsTop: (more.height - more.iconSize * 2 / 3) / 2
 
     height: (narrow ? button.y + button.height : bottomEdge) + pad
     radius: Style.cornerRadiusXL
-    color: Style.cardSurface
+    color: Style.chipSurface
     nameText: name
     Accessible.description: [opened, where].filter(text => text !== "").join(", ")
 
@@ -66,7 +63,7 @@ Entry {
         x: root.textLeft
         // its capital letters begin where the preview does
         y: root.pad - Math.round(baselineOffset + capital.tightBoundingRect.y)
-        width: root.width - x - root.pad - Style.spacingXL
+        width: root.width - x - root.pad - more.width - Style.spacingS
         text: root.modelData?.title ?? ""
         textFormat: Text.PlainText
         horizontalAlignment: Text.AlignLeft
@@ -100,8 +97,8 @@ Entry {
         id: more
 
         objectName: "start-card-more"
-        x: root.width - root.pad - width + root.dotsRight
-        y: root.pad - root.dotsTop
+        x: root.width - root.pad - width
+        y: root.pad
         focusPolicy: Qt.TabFocus
         buttonSize: Style.buttonHeightXS
         iconSize: Style.iconSizeMedium
@@ -133,7 +130,8 @@ Entry {
 
         x: page.x + page.width + Style.spacingM
         y: page.y + Math.round((page.height - height) / 2)
-        width: Math.min(Style.spacingL * 10, room)
+        // the limit is only for a window across several screens
+        width: Math.min(Style.spacingL * 100, room)
         height: Style.spacingXS
         visible: root.hasBar && width >= Style.spacingXL
 

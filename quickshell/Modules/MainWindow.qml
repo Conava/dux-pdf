@@ -299,7 +299,10 @@ FloatingWindow {
             Documents.create();
             return;
         case "close":
-            closeDocument(current);
+            if (current)
+                closeDocument(current);
+            else
+                Documents.closeStart();
             return;
         case "nextTab":
             Documents.cycle(1);
@@ -649,17 +652,6 @@ FloatingWindow {
                     controls: header.compositorDecorated ? null : windowControls
                 }
 
-                StyledText {
-                    anchors.left: parent.left
-                    anchors.leftMargin: Style.windowChromeGap
-                    anchors.verticalCenter: parent.verticalCenter
-                    visible: Documents.tabs.length === 0
-                    text: I18n.tr("PDF Viewer", "application name")
-                    font.pixelSize: Style.fontSizeLarge
-                    font.weight: Style.fontWeightMedium
-                    color: Style.onSurface
-                }
-
                 DTabStrip {
                     anchors.left: parent.left
                     anchors.leftMargin: Style.spacingS
@@ -667,26 +659,40 @@ FloatingWindow {
                     anchors.rightMargin: header.compositorDecorated ? Style.spacingS : header.rowReserve
                     anchors.bottom: parent.bottom
                     height: implicitHeight
-                    visible: Documents.tabs.length > 0
                     tabMinWidth: Style.minimumTouchTargetSize * 2
                     tabMaxWidth: Style.sidebarWidth
                     addTooltip: I18n.tr("New tab", "tooltip")
+                    onDraggingIndexChanged: Documents.tabDragged = draggingIndex >= 0
                     model: Documents.tabModel
-                    currentIndex: Documents.currentIndex
+                    currentIndex: Documents.current ? Documents.currentIndex : Documents.tabs.length
                     tabInfo: index => {
                         const tab = Documents.tabs[index];
+                        if (index >= Documents.tabs.length)
+                            return {
+                                "title": I18n.tr("New tab", "title of the tab with the recent files"),
+                                "icon": "home",
+                                "closable": Documents.tabs.length > 0
+                            };
                         return {
                             "title": tab?.title || I18n.tr("Untitled", "name of a new document"),
                             "tooltip": tab?.path ? AppPaths.shortenHome(tab.path) : "",
                             "icon": tab?.stage === "password" || tab?.unlocking ? "lock" : "",
-                            "marked": (tab?.dirty ?? false) || (tab?.recovery ?? "") !== ""
+                            "marked": (tab?.dirty ?? false) || (tab?.recovery ?? "") !== "",
+                            "closable": true
                         };
                     }
                     onActivated: index => Documents.activate(index)
-                    onCloseRequested: index => window.closeDocument(Documents.tabs[index])
+                    onCloseRequested: index => {
+                        if (index < Documents.tabs.length)
+                            window.closeDocument(Documents.tabs[index]);
+                        else
+                            Documents.closeStart();
+                    }
                     onAddRequested: Documents.showStart()
                     onMoveRequested: (from, to) => Documents.move(from, to)
                     onContextMenuRequested: (index, item, at) => {
+                        if (index >= Documents.tabs.length)
+                            return;
                         tabMenu.document = Documents.tabs[index];
                         const point = item.mapToItem(root, at.x, at.y);
                         tabMenu.openAt(point.x, point.y);

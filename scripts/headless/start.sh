@@ -89,6 +89,10 @@ QtObject {
         function start(): void {
             Documents.showStart();
         }
+        // the tabs from left to right, by the names of their files
+        function tabs(): string {
+            return Documents.tabs.map(tab => tab.title).join("|");
+        }
     }
 }
 Q
@@ -238,6 +242,7 @@ read_edges() {
     read -r ex ey ew eh <<<"$(start text Earlier)"
     read -r tx ty tw th <<<"$(start entry "$quarterly" preview)"
     read -r bx by bw bh <<<"$(start named start-continue)"
+    read -r mx my mw mh <<<"$(start named start-card-more)"
 }
 edges() {
     start scroll 0
@@ -251,6 +256,7 @@ edges() {
     check_that "$1: the card has the same padding left and top" near $((px - cx)) $((py - cy))
     check_that "$1: and right of the button" near $((cx + cw - bx - bw)) $((px - cx))
     check_that "$1: and below it" near $((cy + ch - by - bh)) $((py - cy))
+    check_that "$1: the menu button keeps that padding on the right and above" eval "near $((cx + cw - mx - mw)) $((px - cx)) && near $((my - cy)) $((py - cy))"
     check "$1: how far the grid's right edge is from the card's" "$(right_gap "$((cx + cw))")" 1
 }
 right_gap() {
@@ -270,6 +276,7 @@ wait_until "the probe" 10 is 0 count
 size 1100 720
 snap empty-light
 expect "no files: a message" says "No recent files"
+expect "the page has its own tab" says "New tab"
 size 420 720
 snap empty-narrow-light
 
@@ -399,4 +406,75 @@ at "$x" "$y" "$w" "$h"
 sleep 0.2
 pointer c
 expect "Continue reading opens it" wait_until "the file" 10 is "$text" current
+expect "the file takes the place of the page's tab" is false says "New tab"
+snap tab-only-document
+
+# the page beside open documents
+start start
+expect "the page has its tab after the document's" says "New tab"
+size 1870 900
+snap tabs-one-1870-dark
+open_pdf "$lead"
+start start
+snap tabs-two-1870-dark
+theme true
+size 1100 720
+snap tabs-two-1100-light
+size 420 720
+snap tabs-two-420-light
+theme false
+size 420 720
+snap tabs-two-420-dark
+# dragging tabs while the page shows, which pressing one of them leaves
+theme true
+size 1100 720
+file_a=$(basename "$text") file_b=$(basename "$lead")
+# from the middle of one tab's name to another's, or so many points to the right
+drag_tab() {
+    local x y w h to i
+    read -r x y w h <<<"$(start text "$1")"
+    x=$((x + 20)) y=$((y + h / 2))
+    case $2 in
+    *[!0-9-]*)
+        local tx ty tw th
+        read -r tx ty tw th <<<"$(start text "$2")"
+        to=$((tx + tw + 40))
+        ;;
+    *) to=$((x + $2)) ;;
+    esac
+    at "$x" "$y" 0 0
+    pointer s 100
+    pointer d
+    for i in $(seq 1 12); do
+        at $((x + (to - x) * i / 12)) "$y" 0 0
+        pointer s 30
+    done
+    pointer s 200
+    pointer u
+    # not left on the + button, whose tooltip reads like the tab
+    pointer m 5 300
+    sleep 0.3
+}
+start start
+expect "two documents and the page" eval 'is "$file_a|$file_b" tabs && says "New tab"'
+drag_tab "$file_a" "$file_b"
+snap drag-after
+expect "a tab dragged behind the other stays there" wait_until "the order" 10 is "$file_b|$file_a" tabs
+expect "and is in front" is "$text" current
+expect "and the page's tab is gone" is false says "New tab"
+start start
+drag_tab "$file_b" 3
+expect "a click that moves a little opens the tab" wait_until "the file" 10 is "$lead" current
+expect "and moves nothing" is "$file_b|$file_a" tabs
+start start
+drag_tab "New tab" -300
+sleep 0.5
+expect "the page's tab stays behind the documents" eval 'is "$file_b|$file_a" tabs && says "New tab" && is "" current'
+read -r x y w h <<<"$(start named start-card-more)"
+at "$x" "$y" "$w" "$h"
+sleep 0.8
+snap more-hovered
+pointer m 5 300
+wtype -M ctrl -k w -m ctrl
+expect "Ctrl+W leaves the page for the file used last" is false says "New tab"
 finish
