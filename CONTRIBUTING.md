@@ -29,7 +29,7 @@ make run
 - Use the shared widgets from [dux-qml-common](https://github.com/duxlabs-dev/dux-qml-common), and take colors, sizes and spacing from the theme. A fix to a shared widget goes to that repository.
 - Text in the interface is short, in sentence case, and doesn't address the user as "you". It goes through `I18n.tr()`.
 - Go code builds without cgo, and new dependencies must not be GPL-3 or AGPL.
-- If features, commands or shortcuts change, update the README in the same pull request.
+- If features, commands or shortcuts change, update the README and the [feature list](docs/FEATURES.md) in the same pull request.
 
 ## Commit messages
 

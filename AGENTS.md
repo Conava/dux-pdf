@@ -7,6 +7,7 @@ The two sides talk over a unix socket, one JSON object per line. Changing one si
 ## Working on this project
 
 - **Build what was asked.** No extra features, settings or interface. If a request has a problem or needs something more, say so first.
+- **Keep the docs true.** `README.md` and `docs/FEATURES.md` must match a change to a feature, command or shortcut. Both stay short: no small details, and a limit only if many users meet it.
 - **Never use `sudo`.** Give root commands to the developer.
 - **Never post an issue, pull request or comment.** People write those themselves.
 

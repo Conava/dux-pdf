@@ -9,14 +9,16 @@ A PDF viewer and light editor for Linux in the look of [Dux Shell](https://githu
 
 It takes the shell's colors, fonts, corners and motion, and works without the shell. Each of these can also be set for this app alone. The launcher shows it as "PDF Viewer", the command is `dpdf`.
 
-- **Read:** tabs, continuous scroll, search, links, thumbnails, table of contents and a list of comments
+- **Read:** tabs, continuous scroll, search, links, thumbnails, table of contents and a list of comments. A file that another program changes is loaded again, and if you have unsaved changes the app asks first
 - **Annotate:** highlight, underline, strikeout, notes, freehand drawing and text boxes, with undo and redo
 - **Pages:** reorder, rotate, delete and insert pages, also from images and other PDFs, or start a new document
 - **Properties:** title, author, subject and keywords
 
+Printing and filling in forms aren't there yet, see the [roadmap](docs/ROADMAP.md). The [feature list](docs/FEATURES.md) has the rest, with all keyboard shortcuts.
+
 A document opens in browse mode. There, only highlighting a selection and editing or deleting a single annotation change it. Everything else needs edit mode (Ctrl+E). Before a change breaks a digital signature, the app asks.
 
-Unsaved changes come back at the next start after a crash, including what you were typing or drawing. Those of a PDF with a password are kept encrypted, and its tab asks for the password first.
+Unsaved changes come back at the next start after a crash, including what you were typing or drawing.
 
 ## Build and run
 
@@ -47,35 +49,6 @@ dpdf ipc describe         # list the methods for scripts
 ```
 
 Files open in a tab of the window used last, or each in a new window if the settings say so. A file that is already open comes to the front.
-
-## Keyboard shortcuts
-
-| Keys | Action |
-|---|---|
-| Ctrl+O, Ctrl+N, Ctrl+W | Open, new document, close tab |
-| Ctrl+S, Ctrl+Shift+S | Save, save as |
-| Ctrl+Q, Ctrl+comma | Close the window, settings |
-| Ctrl+Tab, Ctrl+Shift+Tab, Alt+1 to Alt+9 | Next tab, previous tab, go to tab |
-| Ctrl+E | Switch between browse and edit mode |
-| Ctrl+F, F3, Shift+F3 | Search, next match, previous match |
-| Ctrl++ or Ctrl+=, Ctrl+-, Ctrl+wheel | Zoom |
-| Ctrl+0, Ctrl+1, Ctrl+2 | 100 %, fit width, fit page |
-| Ctrl+L, Left, Right | Go to page, previous page, next page |
-| V, H | Select tool, hand tool |
-| Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y | Undo, redo |
-| Alt+Enter | Properties |
-| F9, F11 | Sidebar, full screen |
-
-Arrows move a selected annotation, Enter edits it and Delete removes it. In the page grid, Space marks a page, Shift with the arrows marks a range, Alt with the arrows moves pages and Delete removes them.
-
-## Known limits
-
-- Tabs without unsaved changes are not restored after a crash.
-- From its first change until it is closed, a PDF has a copy in `~/.local/state/dpdf/recovery` that can take as much space as the file itself.
-- On GNOME and KDE a window may not come to the front when a file opens in it.
-- Text boxes can't use color fonts (COLR, SVG) and some CFF2 fonts. Without another font for a character, it is refused.
-- Page labels don't move with their pages. Pages from another PDF lose their internal links, form fields, tags and outline entries.
-- Printing, form filling, replies to comments and compression are missing so far. Signing, redaction and OCR are not planned.
 
 ## Development
 
