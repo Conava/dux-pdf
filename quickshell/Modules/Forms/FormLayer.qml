@@ -5,6 +5,7 @@ import Quickshell
 import qs.DCommon.Common
 import qs.DCommon.Widgets
 import qs.Modules.Edit
+import qs.Modules.Forms
 import qs.Services
 import "FormLogic.js" as Logic
 

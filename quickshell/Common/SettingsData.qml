@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import Quickshell
+import qs.Common
 import "../DCommon/Common/settings/SharedSettingsSpec.js" as Shared
 
 // DC.Style.settings: the user's own choice, else what the shell uses, read from its files and never written, else the

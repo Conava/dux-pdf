@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Shapes
 import qs.Common
 import qs.DCommon.Common
+import qs.Modules.Edit
 import "EditLogic.js" as Logic
 
 Item {

@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import qs.Common
+import qs.Services
 
 // Everything about the document comes from the backend's answers and "doc" events and is never changed here.
 QtObject {

@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import Quickshell
+import qs.Common
 
 // DC.Host.cache. SessionData keeps the sidebar's width, the rest is not saved.
 Singleton {

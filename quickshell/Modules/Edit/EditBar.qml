@@ -6,6 +6,7 @@ import qs.DCommon.Common
 import qs.DCommon.Settings
 import qs.DCommon.Widgets
 import qs.Modules.Comments
+import qs.Modules.Edit
 import qs.Widgets
 import "EditLogic.js" as Logic
 

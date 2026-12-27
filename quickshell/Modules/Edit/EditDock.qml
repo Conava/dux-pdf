@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import qs.DCommon.Common
+import qs.Modules.Edit
 import qs.Modules.View
 import qs.Widgets
 

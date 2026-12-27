@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import Quickshell
+import qs.Common
 import qs.DCommon.Common as DC
 import qs.Services
 import "OwnSettings.js" as Own

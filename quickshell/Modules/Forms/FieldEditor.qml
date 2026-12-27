@@ -4,6 +4,7 @@ import QtQuick
 import qs.DCommon.Common
 import qs.DCommon.Widgets
 import qs.Modules.Edit
+import qs.Modules.Forms
 import "FormLogic.js" as Logic
 
 // One field over the drawn one. While it has the keyboard it takes input, afterwards it shows the value until the

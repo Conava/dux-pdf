@@ -104,11 +104,13 @@ for path in "${import_paths[@]}"; do
     [[ -n "${path}" ]] && imports+=(-I "${path}")
 done
 
-# qmllint resolves the VFS symlinks to the source tree, whose directories have no qmldir, so every singleton
-# of a file's own module would be unresolved. A dereferenced copy keeps each file next to its qmldir.
+# The modules to import, as a dereferenced copy, and a second copy with the files to check. That one has no
+# qmldir, so a singleton of a file's own module is only known with an import, like any other singleton.
 cp -rL "${build_dir}/qs" "${root}/qs"
 cp "${quickshell_dir}/shell.qml" "${root}/qs/shell.qml"
 (cd "${quickshell_dir}" && find -L "${own_dirs[@]}" DCommon -name '*.js' -exec cp --parents {} "${root}/qs/" \;)
+cp -r "${root}/qs" "${root}/checked"
+find "${root}/checked" -name qmldir -delete
 
 if [[ $# -gt 0 ]]; then
     files=("$@")
@@ -117,7 +119,7 @@ else
 fi
 
 # a file that isn't covered fails here instead of passing as "no warnings"
-python3 "${quickshell_dir}/scripts/qmllint-names.py" "${qmldom_bin}" "${root}/qs" "${files[@]}" -- \
+python3 "${quickshell_dir}/scripts/qmllint-names.py" "${qmldom_bin}" "${root}/checked" "${files[@]}" -- \
     "${qmllint_bin}" --ignore-settings -I "${root}" "${imports[@]}" >"${root}/warnings.txt"
 # known noise: Quickshell's own type info, not our code
 output="$(grep -v 'not declared as singleton in qmldir' "${root}/warnings.txt" |

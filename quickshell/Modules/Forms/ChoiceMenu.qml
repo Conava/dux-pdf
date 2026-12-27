@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Controls
 import qs.DCommon.Common
 import qs.DCommon.Widgets
+import qs.Modules.Forms
 
 // The choices of a drop-down. Only those in sight are built, since a form can offer thousands.
 Popup {

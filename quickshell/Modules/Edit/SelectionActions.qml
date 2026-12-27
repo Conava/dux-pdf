@@ -4,6 +4,7 @@ import QtQuick
 import qs.Common
 import qs.DCommon.Common
 import qs.DCommon.Widgets
+import qs.Modules.Edit
 import qs.Services
 
 Row {

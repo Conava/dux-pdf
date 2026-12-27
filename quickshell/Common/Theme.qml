@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import Quickshell
+import qs.Common
 import qs.DCommon.Common
 import qs.Services as App
 import "StockTheme.js" as StockTheme

@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import Quickshell
 import qs.DCommon.Common
+import qs.Modules.Edit
 import "EditLogic.js" as Logic
 
 Item {

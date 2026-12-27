@@ -1,4 +1,5 @@
 import QtQuick
+import qs.Modules.Edit
 
 Item {
     id: root
