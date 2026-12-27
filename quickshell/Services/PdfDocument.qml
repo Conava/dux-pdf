@@ -47,6 +47,8 @@ QtObject {
     property int saves: 0
     readonly property bool saving: saves > 0
     property var place: null
+    // the place as the backend stores it, sent again with what ends the document
+    property var sentPlace: null
     property bool closed: false
 
     // how often the file got other content, and how many of these were dealt with

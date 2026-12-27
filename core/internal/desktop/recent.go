@@ -100,7 +100,9 @@ func (m *Module) RecentAdd(path string) {
 	})
 	if err != nil {
 		log.Warnf("recent files: add %q: %v", path, err)
+		return
 	}
+	m.RecentChanged()
 }
 
 func (m *Module) RemoveRecent(path string) error {

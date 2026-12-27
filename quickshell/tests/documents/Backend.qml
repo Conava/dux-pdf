@@ -30,10 +30,11 @@ Singleton {
         handlers[topic] = handler;
     }
 
-    function quit(discard: var): void {
+    function quit(discard: var, places: var): void {
         calls.push({
             "method": "quit",
-            "params": discard
+            "params": discard,
+            "place": places ?? []
         });
     }
 }

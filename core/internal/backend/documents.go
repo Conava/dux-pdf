@@ -99,7 +99,12 @@ func (m *documentsModule) create(ctx context.Context, w *ipc.ConnWriter, req ipc
 }
 
 func (m *documentsModule) close(_ context.Context, w *ipc.ConnWriter, req ipc.Request, _ *ipc.Subscriber) {
-	err := m.store.Close(params.StringOpt(req.Params, "docId", ""), params.BoolOpt(req.Params, "discard", false))
+	docID := params.StringOpt(req.Params, "docId", "")
+	// Requests are handled side by side, so the place comes with the close: sent on its own it could come too late.
+	if at, ok := req.Params["place"].(map[string]any); ok {
+		keepPlace(m.store.Desktop, docID, at)
+	}
+	err := m.store.Close(docID, params.BoolOpt(req.Params, "discard", false))
 	answer(w, req, nil, err)
 }
 

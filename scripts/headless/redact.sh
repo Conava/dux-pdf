@@ -49,12 +49,6 @@ QtObject {
             const at = item.mapToItem(null, item.width / 2, item.height / 2);
             return Math.round(at.x) + " " + Math.round(at.y);
         }
-        // the key for it is lost while a window is still busy with what came before
-        function edit(): void {
-            const document = root.window.shownDocument;
-            if (document && !document.editing)
-                document.setMode("edit");
-        }
         // also while it fades out, when its buttons are already disabled
         function gone(name: string): bool {
             return root.named(name) === null;
@@ -161,7 +155,10 @@ drag() {
 }
 ctrl() { wtype -M ctrl -k "$1" -m ctrl; sleep 0.3; }
 key() { wtype -k "$1"; sleep 0.3; }
-edit_mode() { wait_until "the edit bar" 60 eval 'probe edit; [ -n "$(probe middle '"$1"')" ]'; }
+edit_mode() {
+    ctrl e
+    wait_until "the edit bar" 60 eval '[ -n "$(probe middle '"$1"')" ]'
+}
 sharp() { wait_until "a sharp page" 60 ask_is "$1" shows; }
 
 file=$docs/report.pdf
@@ -422,7 +419,7 @@ echo '{"isLightMode": true}' >"$W/state/dms/session.json"
 # a restricted file asks before anything can be marked
 cp "$W/pdfs/locked-annotations.pdf" "$docs/locked.pdf"
 open_pdf "$docs/locked.pdf"
-probe edit
+ctrl e
 expect "the question about the restrictions" eval '[ -n "$(probe middle restricted-copy)" ]'
 settled
 shot restricted

@@ -68,6 +68,11 @@ func (m *Module) publishScheme(state colorscheme.State) {
 	m.bus.Publish(colorscheme.Topic, map[string]any{"scheme": state.Name()})
 }
 
+// RecentTopic says that the list of recent files, or what it shows of one, is no longer what was read.
+const RecentTopic = "recent"
+
+func (m *Module) RecentChanged() { m.bus.Publish(RecentTopic, map[string]any{}) }
+
 func (m *Module) SetLocator(locate Locator) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -86,6 +91,7 @@ func (m *Module) SetPagePosition(docID, pageID string, y, zoom float64) bool {
 		return false
 	}
 	m.SetPosition(path, Position{Page: page, Y: y, Zoom: zoom})
+	m.RecentChanged()
 	return true
 }
 

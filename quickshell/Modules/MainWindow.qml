@@ -115,11 +115,12 @@ FloatingWindow {
             "zoom": pageView.zoom,
             "fit": pageView.fitMode
         };
-        document.request("position.set", {
+        document.sentPlace = {
             "page": pageView.currentPageId,
             "y": top.y,
             "zoom": pageView.zoom
-        }, null);
+        };
+        document.request("position.set", Object.assign({}, document.sentPlace), null);
     }
 
     // The pages stay where they are in the window while the bar above them comes and goes.

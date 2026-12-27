@@ -61,7 +61,7 @@ Files open in a tab of the window used last, or each in a new window if the sett
 
 `make check` runs what CI runs: linters, tests, the race detector and the build. It also needs Node, Python 3, `dbus-daemon`, a C compiler, `qs` from Quickshell and the Qt 6 tools `qmllint` and `qmlformat`. Some tests are skipped without Poppler and the Noto fonts.
 
-`make headless SCENARIO=scripts/headless/reading.sh` runs the real app in a nested Hyprland with its own home directory and writes screenshots and logs to a temporary folder. It needs Hyprland, KWin, grim, `dbus-run-session`, gcc, the Wayland client library, `wayland-scanner` and Python 3. Some scenarios also need wtype, ImageMagick, Poppler, Pillow, dbus-python, PyGObject and GTK 4.
+`make headless SCENARIO=scripts/headless/reading.sh` runs the real app in a nested Hyprland with its own home directory and writes screenshots and logs to a temporary folder. It needs Hyprland, KWin, grim, `dbus-run-session`, gcc, the Wayland client library, libxkbcommon, `wayland-scanner` and Python 3. Some scenarios also need ImageMagick, Poppler, Pillow, dbus-python, PyGObject and GTK 4.
 
 ## License
 

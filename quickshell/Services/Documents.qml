@@ -19,13 +19,14 @@ Singleton {
 
     property var recent: []
     property bool recentLoaded: false
+    property int recentAsked: 0
 
     property bool windowActive: false
 
     // path to {running, waiting}: how many tabs of the file are being closed, and what to do after the last one
     property var closing: ({})
     // ids of the documents being closed, whose changes the user gave up before
-    readonly property var leaving: new Set()
+    readonly property var leaving: new Map()
     // {docId, path} of documents whose tab was gone when they arrived
     property var orphans: []
     // {kind, id, path, kept} of files whose saving a crash cut off, until the user has read where the original is. They
@@ -126,7 +127,7 @@ Singleton {
                 "id": document.recovery
             });
         else if (document.docId)
-            closeDocument(document.docId, document.path);
+            closeDocument(document.docId, document.path, document.sentPlace);
         const left = tabs.filter(tab => tab !== document);
         if (current === document)
             current = left[Math.min(index, left.length - 1)] ?? null;
@@ -157,7 +158,11 @@ Singleton {
     }
 
     function refreshRecent(): void {
+        const asked = ++recentAsked;
         Backend.call("recent.list", null, answer => {
+            // answers can overtake each other
+            if (asked !== recentAsked)
+                return;
             if (answer.ok)
                 recent = answer.items;
             recentLoaded = true;
@@ -243,12 +248,15 @@ Singleton {
             open();
     }
 
-    function closeDocument(docId: string, path: string): void {
-        leaving.add(docId);
-        closeFile(path, "doc.close", {
+    function closeDocument(docId: string, path: string, place: var): void {
+        leaving.set(docId, place);
+        const params = {
             "docId": docId,
             "discard": true
-        });
+        };
+        if (place)
+            params.place = place;
+        closeFile(path, "doc.close", params);
     }
 
     function closeFile(path: string, method: string, params: var): void {
@@ -416,7 +424,10 @@ Singleton {
     }
 
     function quit(dropped: var): void {
-        Backend.quit([...dropped.map(document => document.docId), ...leaving]);
+        const places = [...leaving, ...tabs.map(tab => [tab.docId, tab.sentPlace])].filter(([docId, place]) => place).map(([docId, place]) => Object.assign({
+                "docId": docId
+            }, place));
+        Backend.quit([...dropped.map(document => document.docId), ...leaving.keys()], places);
     }
 
     // After a refused quit: a hot reload leaves documents behind that have no tab any more.
@@ -436,8 +447,12 @@ Singleton {
     }
     // files from outside go to the window used last
     onWindowActiveChanged: {
-        if (windowActive)
-            Backend.call("ui.focused", null, null);
+        if (!windowActive)
+            return;
+        Backend.call("ui.focused", null, null);
+        // other windows share the recent files and may have changed them
+        if (!current)
+            refreshRecent();
     }
 
     Component.onCompleted: {
@@ -450,6 +465,10 @@ Singleton {
         Backend.subscribe("annots", event => find(event.docId)?.annotsFound(event));
         Backend.subscribe("search", event => find(event.docId)?.searchFound(event));
         Backend.subscribe("original", addOriginal);
+        Backend.subscribe("recent", () => {
+            if (!current)
+                refreshRecent();
+        });
         Backend.subscribe("recovery", event => ToastService.show(event.code === "NOSPACE" ? I18n.tr("The disk is full. Changes can't be kept in case of a crash.", "toast") : I18n.tr("Changes can't be kept in case of a crash. Save your work.", "toast")));
     }
 

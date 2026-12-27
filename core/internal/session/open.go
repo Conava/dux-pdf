@@ -442,6 +442,7 @@ func (st *Store) noteFile(s *Session) {
 		// Somebody else may have written to the file since.
 		if info, err := os.Stat(path); err == nil && atomicfile.Identity(info) == identity {
 			st.Desktop.SetFacts(path, info, facts)
+			st.Desktop.RecentChanged()
 		}
 	})
 }

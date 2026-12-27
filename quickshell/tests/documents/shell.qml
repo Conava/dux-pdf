@@ -364,6 +364,51 @@ ShellRoot {
                 eq("in front", [Documents.current === document, Documents.current.dirty], [false, true]);
                 eq("the other knows its changes too", document.dirty, true);
             },
+            "closing and quitting take the place along": () => {
+                const first = opened();
+                const second = opened({
+                    "docId": "d2",
+                    "path": "/b.pdf"
+                });
+                const place = {
+                    "page": "p1",
+                    "y": 5,
+                    "zoom": 2
+                };
+                first.sentPlace = place;
+                second.sentPlace = place;
+                Documents.close(first);
+                eq("closing", Backend.calls[0].params.place, place);
+                Documents.quit([]);
+                const of = docId => Object.assign({
+                        "docId": docId
+                    }, place);
+                eq("quitting, also the one still closing", Backend.calls[1].place, [of("d1"), of("d2")]);
+            },
+            "the recent list is read again when it changes, and the latest answer counts": () => {
+                const items = name => ({
+                            "ok": true,
+                            "items": [
+                                {
+                                    "path": name
+                                }
+                            ]
+                        });
+                Backend.calls = [];
+                Documents.showStart();
+                Backend.handlers["recent"]({});
+                Documents.windowActive = false;
+                Documents.windowActive = true;
+                const asked = Backend.calls.map((call, index) => call.method === "recent.list" ? index : -1).filter(index => index >= 0);
+                eq("on a change and on coming back to the window", asked.length, 2);
+                Backend.answer(asked[1], items("/new.pdf"));
+                Backend.answer(asked[0], items("/old.pdf"));
+                eq("an answer that is overtaken", Documents.recent.map(item => item.path), ["/new.pdf"]);
+                opened();
+                Backend.handlers["recent"]({});
+                eq("not while a document is in front", methods(), []);
+                Documents.close(Documents.current);
+            },
             "quitting gives up what a tab being closed gave up": () => {
                 const first = opened();
                 const second = opened({

@@ -193,6 +193,13 @@ func (m *desktopModule) quit(ctx context.Context, w *ipc.ConnWriter, req ipc.Req
 		m.ask(ctx, w, req)
 		return
 	}
+	// Before the answer, as nothing sent on its own is sure to arrive before the end.
+	places, _ := req.Params["places"].([]any)
+	for _, place := range places {
+		if at, ok := place.(map[string]any); ok {
+			keepPlace(m.desk, params.StringOpt(at, "docId", ""), at)
+		}
+	}
 	discard := params.StringSlice(req.Params, "discard")
 	left := slices.DeleteFunc(m.unsaved(), func(document map[string]any) bool {
 		return slices.Contains(discard, document["docId"].(string))
@@ -291,12 +298,13 @@ func (m *desktopModule) recentList(_ context.Context, w *ipc.ConnWriter, req ipc
 	respond(w, req, map[string]any{"items": items})
 }
 
+func keepPlace(desk *desktop.Module, docID string, at map[string]any) bool {
+	return desk.SetPagePosition(docID, params.StringOpt(at, "page", ""),
+		params.FloatOpt(at, "y", 0), params.FloatOpt(at, "zoom", 0))
+}
+
 func (m *desktopModule) setPosition(_ context.Context, w *ipc.ConnWriter, req ipc.Request, _ *ipc.Subscriber) {
-	stored := m.desk.SetPagePosition(
-		params.StringOpt(req.Params, "docId", ""),
-		params.StringOpt(req.Params, "page", ""),
-		params.FloatOpt(req.Params, "y", 0),
-		params.FloatOpt(req.Params, "zoom", 0))
+	stored := keepPlace(m.desk, params.StringOpt(req.Params, "docId", ""), req.Params)
 	if !stored {
 		if req.ID != 0 {
 			respondError(w, req, codedError{"NOTFOUND", "no such page in an open document"})

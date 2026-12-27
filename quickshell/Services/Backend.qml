@@ -65,7 +65,7 @@ Singleton {
     }
 
     // discard has the ids of the documents whose changes the user gives up.
-    function quit(discard) {
+    function quit(discard, places) {
         if (!connected) {
             Qt.quit();
             return;
@@ -73,6 +73,7 @@ Singleton {
         call("ui.quit", {
             "confirmed": true,
             "discard": discard,
+            "places": places ?? [],
             "seen": seen
         }, answer => {
             leaving.stop();
