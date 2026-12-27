@@ -16,9 +16,9 @@ The [README](../README.md) has the short version and how to install it, and the 
 
 ## Annotating
 
-- Highlight, underline, strikeout, notes and freehand drawing, in several colors.
+- Highlight, underline, strikeout, comments and freehand drawing, in several colors.
 - Text boxes with emoji and your choice of text size, color, background and border.
-- Comments on highlights and notes, and replies to them, also while reading.
+- Comments on highlights too, and replies to any comment, also while reading.
 - Annotations from other apps can be read and deleted, and most can be changed.
 - Undo and redo for every change.
 

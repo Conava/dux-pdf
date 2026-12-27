@@ -99,7 +99,7 @@ Singleton {
         case "strikeout":
             return I18n.tr("Strikeout", "annotation kind");
         case "note":
-            return I18n.tr("Note", "annotation kind");
+            return I18n.tr("Comment", "annotation kind");
         case "ink":
             return I18n.tr("Drawing", "annotation kind");
         case "textbox":
@@ -156,7 +156,7 @@ Singleton {
         case "strikeout":
             return onPage ? I18n.tr("Strikeouts on this page", "menu entry that removes them") : I18n.tr("All strikeouts", "menu entry that removes them");
         case "note":
-            return onPage ? I18n.tr("Notes on this page", "menu entry that removes them") : I18n.tr("All notes", "menu entry that removes them");
+            return onPage ? I18n.tr("Comments on this page", "menu entry that removes them") : I18n.tr("All comments", "menu entry that removes them");
         case "ink":
             return onPage ? I18n.tr("Drawings on this page", "menu entry that removes them") : I18n.tr("All drawings", "menu entry that removes them");
         case "textbox":
@@ -177,7 +177,7 @@ Singleton {
         case "strikeout":
             return one ? I18n.tr("1 strikeout removed", "toast") : I18n.tr("%1 strikeouts removed", "toast").arg(count);
         case "note":
-            return one ? I18n.tr("1 note removed", "toast") : I18n.tr("%1 notes removed", "toast").arg(count);
+            return one ? I18n.tr("1 comment removed", "toast") : I18n.tr("%1 comments removed", "toast").arg(count);
         case "ink":
             return one ? I18n.tr("1 drawing removed", "toast") : I18n.tr("%1 drawings removed", "toast").arg(count);
         case "textbox":
