@@ -81,6 +81,28 @@ ShellRoot {
         });
     }
 
+    // a redacted save that can be ended after others were started
+    function saveOf(id: string): var {
+        savingRedacted(id);
+        const document = Documents.current;
+        const answer = sent("doc.save")[0].callback;
+        return {
+            "fail": () => answer({
+                    "ok": false,
+                    "code": "REDACT"
+                }),
+            "cancel": () => answer({
+                    "ok": false,
+                    "code": "CANCELED"
+                }),
+            "close": () => Documents.close(document)
+        };
+    }
+
+    function shownProgress(): var {
+        return ToastService.active ? [ToastService.message, ToastService.progress] : [];
+    }
+
     function checkedPage(id: string, done: int): void {
         Backend.handlers.redact({
             "docId": id,
@@ -394,6 +416,43 @@ ShellRoot {
                         "code": "CANCELED"
                     });
                     eq("another message stays", ToastService.message, "Something else");
+                }],
+            "a redacted save that ends leaves the progress of the one that still runs": [() => {
+                    while (Documents.tabs.length > 0)
+                        Documents.close(Documents.tabs[0]);
+                    let n = 0;
+                    for (const end of ["fail", "cancel", "close"]) {
+                        for (const first of [true, false]) {
+                            const what = `${end}, the ${first ? "first" : "second"} ends`;
+                            const ids = [`two${n++}`, `two${n++}`];
+                            const saves = ids.map(id => saveOf(id));
+                            const gone = first ? 0 : 1;
+                            const left = 1 - gone;
+                            checkedPage(ids[left], 1);
+                            checkedPage(ids[gone], 0);
+                            saves[gone][end]();
+                            eq(what, shownProgress(), ["Checking page 2 of 2", 0.5]);
+                            saves[left][end]();
+                            eq(`${what}, then the other`, shownProgress(), []);
+                        }
+                    }
+                }],
+            "a redacted save that ends leaves another one's progress on screen": [() => {
+                    const saves = [saveOf("on0"), saveOf("on1")];
+                    checkedPage("on0", 0);
+                    checkedPage("on1", 1);
+                    saves[0].fail();
+                    eq("still its own", shownProgress(), ["Checking page 2 of 2", 0.5]);
+                    saves[1].cancel();
+                    eq("over", shownProgress(), []);
+                }],
+            "a redacted save that has not said how far it is shows that it is saving": [() => {
+                    const saves = [saveOf("no0"), saveOf("no1")];
+                    checkedPage("no1", 1);
+                    saves[1].fail();
+                    eq("the other one", shownProgress(), ["Saving…", -1]);
+                    saves[0].cancel();
+                    eq("over", shownProgress(), []);
                 }],
             "the finished file is given up when the question is closed, not when it is applied": [() => {
                     flow.start(opened("w"));

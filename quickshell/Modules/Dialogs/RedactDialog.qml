@@ -25,6 +25,9 @@ OverlayDialog {
     property string told: ""
     // what the toast says once the check takes long
     property var latest: null
+    // how far each save of a redacted document is, by docId, and whose progress was told last
+    property var reached: ({})
+    property string shownFor: ""
     // the document whose finished file the backend holds for the save
     property string held: ""
 
@@ -41,6 +44,7 @@ OverlayDialog {
         sent = false;
         checking = true;
         told = "";
+        shownFor = "";
         latest = {
             "message": I18n.tr("Checking…", "toast while the pages are checked before redacting"),
             "share": -1
@@ -108,6 +112,7 @@ OverlayDialog {
         if (ToastService.active && ToastService.message === told)
             ToastService.dismiss();
         told = "";
+        shownFor = "";
     }
 
     function cancel(): void {
@@ -130,6 +135,12 @@ OverlayDialog {
             "actionLabel": cancels ? I18n.tr("Cancel", "button") : "",
             "action": cancels ? () => root.cancel() : null
         });
+    }
+
+    function saved(docId: string): void {
+        const far = reached[docId];
+        shownFor = docId;
+        progress(far?.message ?? I18n.tr("Saving…", "toast while a file is written"), far?.share ?? -1, false);
     }
 
     function numbers(): var {
@@ -221,13 +232,22 @@ OverlayDialog {
     }
 
     // A save that fails, or whose tab is closed, leaves its progress up otherwise.
-    readonly property bool storing: Documents.tabs.some(tab => tab.saving && tab.needsName)
+    readonly property var storing: Documents.tabs.filter(tab => tab.saving && tab.needsName).map(tab => tab.docId)
     onStoringChanged: {
-        if (storing || checking)
+        for (const id in reached) {
+            if (!storing.includes(id))
+                delete reached[id];
+        }
+        if (checking || storing.includes(shownFor))
             return;
+        if (shownFor !== "" && storing.length > 0) {
+            saved(storing[0]);
+            return;
+        }
         if (ToastService.active && ToastService.message === told)
             ToastService.dismiss();
         told = "";
+        shownFor = "";
     }
 
     // Only the proof of several pages is worth counting; until then the plain message stays.
@@ -242,10 +262,12 @@ OverlayDialog {
             if (!patience.running)
                 progress(latest.message, latest.share, true);
         } else if (Documents.tabs.some(tab => tab.docId === event.docId && tab.saving && tab.needsName)) {
-            if (counts)
-                progress(count, event.done / event.pages, false);
-            else if (told !== "")
-                progress(I18n.tr("Saving…", "toast while a file is written"), -1, false);
+            reached[event.docId] = {
+                "message": counts ? count : I18n.tr("Saving…", "toast while a file is written"),
+                "share": counts ? event.done / event.pages : -1
+            };
+            if (counts || told !== "")
+                saved(event.docId);
         }
     })
 
