@@ -59,10 +59,17 @@ type RenderRequest struct {
 	Page                int
 	Rotation            int // quarter turns clockwise, added to those of the file
 	Hide                []int
-	Layer               []byte // one-page PDF drawn on top, nil for none
-	Bare                bool   // without any annotation, also not the layer
-	W, H                int    // the whole page in pixels, after Rotation
+	States              []ButtonState // of checkboxes and radio buttons that differ from the file
+	Layer               []byte        // one-page PDF drawn on top, nil for none
+	Bare                bool          // without any annotation, also not the layer
+	W, H                int           // the whole page in pixels, after Rotation
 	X, Y, Width, Height int
+}
+
+// ButtonState names the look that the file has for a state. Empty is off.
+type ButtonState struct {
+	Index int
+	State string
 }
 
 type Assembly struct {

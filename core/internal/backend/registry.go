@@ -48,7 +48,8 @@ var Methods = spec.Methods{
 	{Name: "doc.unlock", Group: "doc", Desc: "Remove the file's restrictions, in a copy or in the file itself", Params: []spec.Param{docID, req("as", "copy or same"), opt("path", "absolute path or file:// address for the result"), signed}},
 	{Name: "doc.reload", Group: "doc", Desc: "Open the document's file again after a disk event, as another document; close the one that isn't shown. UNREADY while it isn't complete, SAME without other content", Params: []spec.Param{docID, baseRev, opt("discard", "ignore unsaved changes, else UNSAVED"), opt("repair", "take a damaged file, else REPAIR")}},
 
-	{Name: "page.info", Group: "page", Desc: "Lines of text, links and annotations of a page", Params: []spec.Param{docID, req("page", "page id")}},
+	{Name: "page.info", Group: "page", Desc: "Lines of text, links, annotations and form fields of a page", Params: []spec.Param{docID, req("page", "page id")}},
+	{Name: "form.options", Group: "page", Desc: "What a choice of a form offers, as {export, label}", Params: []spec.Param{docID, req("id", "of the field, from page.info")}},
 	{Name: "view.set", Group: "page", Desc: "The pictures a view needs; they follow on the tiles topic", Params: []spec.Param{docID, req("channel", "pages, sidebar or grid"), req("seq", "number of this list"), opt("replaces", "seq of the list before"), opt("scale", "device pixels per point"), req("pages", "list of {page, rev, fit, tiles}")}},
 	{Name: "position.set", Group: "page", Desc: "Remember where the user is reading", Params: []spec.Param{docID, req("page", "page id"), opt("y", "points from the page's top"), opt("zoom", "1 for 100 %")}},
 	{Name: "annots.scan", Group: "page", Desc: "List the annotations of all pages; they follow on the annots topic", Params: []spec.Param{docID, req("scanId", "comes back with the events")}},

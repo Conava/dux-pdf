@@ -498,6 +498,9 @@ func (s *Session) changes(ctx context.Context, state *doc.State, info engine.Doc
 	}, Encrypted: info.Encrypted}
 	edited = changes.Info.Old != changes.Info.New
 	for i, page := range state.Pages {
+		if info.Signatures > 0 {
+			page = withoutLooks(page)
+		}
 		changes.Pages[i].Page = page
 		if !touched(page) {
 			continue
@@ -559,7 +562,7 @@ func (s *Session) verify(ctx context.Context, state *doc.State, data []byte, pas
 			return info, newError(CodeIO, "page %d of the new file lacks annotations", i+1)
 		}
 	}
-	return info, nil
+	return info, s.verifyForm(ctx, state, data, password)
 }
 
 // The kept ones of the file come first, then the added ones.

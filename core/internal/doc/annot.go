@@ -17,6 +17,7 @@ const (
 	Ink       Kind = "ink"
 	TextBox   Kind = "textbox"
 	Other     Kind = "other"
+	FormPart  Kind = "field" // a place of a filled field, which isn't listed as an annotation
 )
 
 const TextBoxPadding = 4.0
@@ -46,10 +47,15 @@ type Annot struct {
 	Line        []float64    `json:"line,omitempty"`     // that line as another app drew it, until it is drawn here
 	Rotation    int          `json:"rotation,omitempty"` // quarter turns clockwise
 	Text        string       `json:"text,omitempty"`
+	Parent      string       `json:"parent,omitempty"` // the id of the annotation this note is a reply to
+	State       string       `json:"state,omitempty"`  // a status that another app gave with a reply
+	StateModel  string       `json:"stateModel,omitempty"`
+	Group       bool         `json:"-"` // grouped with what it refers to in the file, which makes it no reply
 	Author      string       `json:"author,omitempty"`
 	NM          string       `json:"nm,omitempty"`
 	Created     time.Time    `json:"created,omitzero"`
 	Modified    time.Time    `json:"modified,omitzero"`
+	Field       *Field       `json:"field,omitempty"`
 }
 
 type Can struct {
@@ -63,8 +69,8 @@ type Can struct {
 func (a *Annot) Can() Can {
 	return Can{
 		Comment: true,
-		Color:   a.Kind != Other,
-		Move:    a.Kind == Note || a.Kind == Ink || a.Kind == TextBox,
+		Color:   a.Kind != Other && !a.IsReply(),
+		Move:    (a.Kind == Note || a.Kind == Ink || a.Kind == TextBox) && !a.IsReply(),
 		Resize:  a.Kind == TextBox,
 		Delete:  true,
 	}
@@ -104,6 +110,9 @@ func (a *Annot) checkNew() error {
 	if a.Kind != TextBox && (a.Fill != "" || a.Border != 0 || a.BorderColor != "" || a.Radius != 0 || a.Padding != 0 ||
 		a.Dash != nil || a.Tip != nil || a.Line != nil) {
 		return newError(CodeInvalid, "a %s has no background or border", a.Kind)
+	}
+	if a.IsReply() && a.Kind != Note {
+		return newError(CodeInvalid, "a %s can't be a reply", a.Kind)
 	}
 	if err := a.checkFrame(); err != nil {
 		return err

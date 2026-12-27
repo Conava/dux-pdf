@@ -37,18 +37,26 @@ func copyOfPages(env Env, after string, looks []pageLook) (Operation, error) {
 		used[inserted.ID] = true
 		op.Pages = append(op.Pages, inserted)
 	}
+	env.agree(op)
 	return op, nil
 }
 
 func copiedAnnots(page *Page, id string) (added []Annot, changed []Override) {
 	added = slices.Clone(page.Added)
+	ids := make(map[string]string, len(added))
 	for i := range added {
-		added[i].ID = newID("a")
+		ids[added[i].ID] = newID("a")
+		added[i].ID = ids[added[i].ID]
 		added[i].NM = NamePrefix + rand.Text()
+	}
+	// Threads stay on the copy.
+	for i := range added {
+		added[i].Parent = replyTo(added[i].Parent, page.ID, id, ids)
 	}
 	changed = slices.Clone(page.Changed)
 	for i := range changed {
 		changed[i].Annot.ID = fileAnnotID(id, changed[i].Index)
+		changed[i].Annot.Parent = replyTo(changed[i].Annot.Parent, page.ID, id, ids)
 	}
 	return added, changed
 }

@@ -8,6 +8,7 @@ import (
 	"github.com/duxlabs-dev/dux-go/ipc/params"
 	"github.com/duxlabs-dev/dux-go/log"
 
+	"github.com/Conava/dux-pdf/core/internal/doc"
 	"github.com/Conava/dux-pdf/core/internal/session"
 )
 
@@ -24,6 +25,7 @@ func (m *documentsModule) Routes(mux *ipc.Mux) {
 	mux.Handle("doc.outline", withSession(m.store, m.outline))
 	mux.Handle("doc.properties", withSession(m.store, m.properties))
 	mux.Handle("page.info", withSession(m.store, m.pageInfo))
+	mux.Handle("form.options", withSession(m.store, m.options))
 	mux.Handle("annots.scan", withSession(m.store, m.scan))
 	mux.Handle("annots.stop", withSession(m.store, m.stopScan))
 	mux.Handle("annots.count", withSession(m.store, m.count))
@@ -40,7 +42,17 @@ func withSession(store *session.Store, handle sessionHandler) ipc.Handler {
 		if err == nil {
 			fields, err = handle(ctx, s, req.Params)
 		}
-		answer(w, req, fields, err)
+		answerDocument(store, w, req, fields, err)
+	}
+}
+
+// answerDocument is for answers that may have a new document. Its form is looked for afterwards, since the UI drops
+// events of a document that it doesn't know yet.
+func answerDocument(store *session.Store, w *ipc.ConnWriter, req ipc.Request, fields map[string]any, err error) {
+	answer(w, req, fields, err)
+	id, _ := fields["docId"].(string)
+	if s, unknown := store.Get(id); err == nil && unknown == nil {
+		s.FindForm()
 	}
 }
 
@@ -74,7 +86,7 @@ func (m *documentsModule) open(ctx context.Context, w *ipc.ConnWriter, req ipc.R
 	}
 	fields := s.Document()
 	fields["existing"] = existing
-	answer(w, req, fields, nil)
+	answerDocument(m.store, w, req, fields, nil)
 }
 
 func (m *documentsModule) create(ctx context.Context, w *ipc.ConnWriter, req ipc.Request, _ *ipc.Subscriber) {
@@ -120,7 +132,15 @@ func (m *documentsModule) pageInfo(ctx context.Context, s *session.Session, p ma
 			lines = found
 		}
 	}
-	return map[string]any{"rev": info.Rev, "lines": lines, "links": info.Links, "annots": info.Annots}, nil
+	return map[string]any{"rev": info.Rev, "lines": lines, "links": info.Links, "annots": info.Annots, "fields": info.Fields}, nil
+}
+
+func (m *documentsModule) options(ctx context.Context, s *session.Session, p map[string]any) (map[string]any, error) {
+	options, err := s.FieldOptions(ctx, params.StringOpt(p, "id", ""))
+	if options == nil {
+		options = []doc.Option{}
+	}
+	return map[string]any{"options": options}, err
 }
 
 func (m *documentsModule) count(ctx context.Context, s *session.Session, _ map[string]any) (map[string]any, error) {

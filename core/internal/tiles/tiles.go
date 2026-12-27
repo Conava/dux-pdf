@@ -54,6 +54,7 @@ type Page struct {
 	Index, Rotation int
 	Width, Height   float64 // points, as displayed
 	Hide            []int
+	States          []engine.ButtonState
 	Layer           []byte
 }
 
@@ -278,7 +279,7 @@ func (s *Store) warn(l look, err error) {
 }
 
 func (w Want) request(page Page) (engine.RenderRequest, bool) {
-	r := engine.RenderRequest{Page: page.Index, Rotation: page.Rotation, Hide: page.Hide, Layer: page.Layer}
+	r := engine.RenderRequest{Page: page.Index, Rotation: page.Rotation, Hide: page.Hide, States: page.States, Layer: page.Layer}
 	switch w.Fit {
 	case 160, 320, 640, 960, 1280:
 		width, ratio := float64(w.Fit), page.Height/page.Width

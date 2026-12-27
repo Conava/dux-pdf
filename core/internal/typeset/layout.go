@@ -44,8 +44,23 @@ type glyph struct {
 type line struct {
 	glyphs   []glyph // from left to right
 	pictures []glyph
+	start    float64
 	width    float64
 	baseline float64 // below the top of the box
+}
+
+// alignTo leaves a line that is too long at the left edge.
+func (l *line) alignTo(align Align, width float64) {
+	if align == Auto {
+		return
+	}
+	by := max(0, width-l.width)*float64(align-Left)/2 - l.start
+	for _, glyphs := range [][]glyph{l.glyphs, l.pictures} {
+		for i := range glyphs {
+			glyphs[i].x += by
+		}
+	}
+	l.start += by
 }
 
 type item struct {
@@ -455,6 +470,7 @@ func (p *paragraph) line(start, end int, width float64) (l line) {
 	if p.rtl {
 		x = width - l.width
 	}
+	l.start = x
 	parts := slices.Clone(p.between(start, end))
 	toVisualOrder(parts)
 	for _, it := range parts {

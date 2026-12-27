@@ -109,7 +109,7 @@ func (s *Session) Draft(baseRev int, ops []jsontext.Value) error {
 	s.changing.Lock()
 	defer s.changing.Unlock()
 	s.mu.Lock()
-	err := s.checkAllowed()
+	err := s.checkAllowed(!slices.ContainsFunc(ops, func(op jsontext.Value) bool { return !doc.IsFill(op) }))
 	if err == nil {
 		err = s.checkRev(baseRev)
 	}
@@ -266,7 +266,7 @@ func (s *Session) replay(ctx context.Context, content recovery.Content, secret b
 		records[i] = entry.Record
 	}
 	s.mu.Lock() // the signatures of a large file may just be read
-	restricted := s.info.Restricted()
+	restricted, fillable := s.info.Restricted(), s.info.Fillable()
 	s.mu.Unlock()
 	opened, err := doc.NewState(s.base, boxes, content.Start.Meta, content.Start.Pages)
 	if err == nil {
@@ -281,10 +281,17 @@ func (s *Session) replay(ctx context.Context, content recovery.Content, secret b
 		return fmt.Errorf("%w: the changes don't fit the opened file", recovery.ErrDamaged)
 	case err != nil:
 		return fmt.Errorf("%w: %v", recovery.ErrDamaged, err)
-	case restricted:
+	case restricted && (!fillable || !onlyFills(records)):
 		return fmt.Errorf("%w: the opened file doesn't allow changes", recovery.ErrDamaged)
 	}
 	return nil
+}
+
+func onlyFills(records []doc.Record) bool {
+	return !slices.ContainsFunc(records, func(r doc.Record) bool {
+		_, fills := r.Op.(*doc.FormFill)
+		return r.Op != nil && !fills
+	})
 }
 
 // openKept opens the inserted files that a page still needs, also after undo and redo. It goes through all of them even
@@ -430,6 +437,9 @@ func (s *Session) restore(ctx context.Context, content recovery.Content) {
 		}
 	}
 	s.password, s.mode = s.Source(s.base).Password(), Edit
+	if s.info.Restricted() {
+		s.mode, s.marked = Browse, true
+	}
 	if s.path == "" {
 		return
 	}

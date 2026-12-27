@@ -47,6 +47,8 @@ type Result struct {
 	// Bounds is left, bottom, right, top of what is drawn, since letters can stick out of their lines. It is zero when
 	// there is nothing to see.
 	Bounds [4]float64
+	// Width is how far the longest line reaches from its start, without the spaces at its end.
+	Width  float64
 	Height float64
 	// Family is the main font, the one for Latin text.
 	Family string
@@ -77,7 +79,21 @@ var system = sync.OnceValue(func() *typesetter {
 
 // Layout takes points. It is safe for concurrent use. The first call reads the list of installed fonts.
 func Layout(text string, size, width float64) (Result, error) {
-	return system().layout(text, size, width)
+	return LayoutAligned(text, size, width, Auto)
+}
+
+type Align int
+
+const (
+	Auto Align = iota // each paragraph starts at the side its script starts at
+	Left
+	Center
+	Right
+)
+
+// LayoutAligned is Layout with every line at the same side.
+func LayoutAligned(text string, size, width float64, align Align) (Result, error) {
+	return system().layoutAligned(box{text, size, width, align})
 }
 
 // Trim waits for a Layout that is running. The next one loads the fonts again.
@@ -86,6 +102,7 @@ func Trim() { system().trim() }
 type box struct {
 	text        string
 	size, width float64
+	align       Align
 }
 
 type kept struct {
@@ -131,17 +148,20 @@ func newTypesetter(folders func() []string, index, locale string) *typesetter {
 }
 
 func (t *typesetter) layout(text string, size, width float64) (Result, error) {
+	return t.layoutAligned(box{text, size, width, Auto})
+}
+
+func (t *typesetter) layoutAligned(b box) (Result, error) {
 	// Written so that NaN fails too.
-	if !(size >= minSize && size <= maxSize && width > 0 && width <= maxWidth) {
-		return Result{}, fmt.Errorf("text box of size %v and width %v", size, width)
+	if !(b.size >= minSize && b.size <= maxSize && b.width > 0 && b.width <= maxWidth) {
+		return Result{}, fmt.Errorf("text box of size %v and width %v", b.size, b.width)
 	}
-	if utf8.RuneCountInString(text) > MaxRunes {
+	if utf8.RuneCountInString(b.text) > MaxRunes {
 		return Result{}, ErrTooLong
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	b := box{text, size, width}
 	if i := slices.IndexFunc(t.recent, func(k kept) bool { return k.box == b }); i >= 0 {
 		k := t.recent[i]
 		t.recent = append(slices.Delete(t.recent, i, i+1), k)
@@ -195,6 +215,11 @@ func (t *typesetter) build(b box) (r Result, err error) {
 	if err != nil {
 		return Result{}, err
 	}
+	longest := 0.0
+	for i := range lines {
+		lines[i].alignTo(b.align, b.width/b.size*em)
+		longest = max(longest, lines[i].width)
+	}
 	pictures, err := t.placePictures(lines, b.size)
 	if err != nil {
 		return Result{}, err
@@ -209,7 +234,7 @@ func (t *typesetter) build(b box) (r Result, err error) {
 	if bounds.empty() {
 		bounds = extent{}
 	}
-	r = Result{Path: path, Pictures: pictures, Bounds: bounds, Height: height * b.size / em, Family: t.mainFont().name}
+	r = Result{Path: path, Pictures: pictures, Bounds: bounds, Width: longest * b.size / em, Height: height * b.size / em, Family: t.mainFont().name}
 	r.Families = []string{r.Family}
 	addFonts := func(glyphs []glyph) {
 		for _, g := range glyphs {

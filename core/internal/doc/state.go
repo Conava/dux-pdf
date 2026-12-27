@@ -149,6 +149,9 @@ func (p *Page) fileAnnot(originals []FileAnnot, index int) (Annot, bool) {
 	}
 	annot := originals[index].Annot
 	annot.ID = fileAnnotID(p.ID, index)
+	if parent := threadParent(originals, index); parent >= 0 && !p.isDeleted(parent) {
+		annot.Parent = fileAnnotID(p.ID, parent)
+	}
 	return annot, true
 }
 
@@ -167,11 +170,18 @@ func (p *Page) Layer() (hide []int, draw []Annot) {
 	for _, o := range p.Changed {
 		if o.Look {
 			hide = append(hide, o.Index)
-			draw = append(draw, o.Annot)
+			if o.Annot.Field == nil || !o.Annot.Field.Hidden {
+				draw = append(draw, o.Annot)
+			}
 		}
 	}
 	slices.Sort(hide)
-	return hide, append(draw, p.Added...)
+	for _, a := range p.Added {
+		if !a.IsReply() {
+			draw = append(draw, a)
+		}
+	}
+	return hide, draw
 }
 
 // lastID counts for all documents, since ids are unique in the process. It starts at a random number, so the ids of a

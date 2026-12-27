@@ -29,7 +29,7 @@ A document opens in browse mode, for reading and quick highlights. Edit mode has
 - Reorder, rotate and delete pages in an overview, with previews from small to large. It opens at the page you were reading.
 - Cut, copy, paste and duplicate pages, also from the menu of a page in the sidebar. Pages can be pasted within their document.
 - Rotate one page, the selected pages or all of them.
-- Insert blank pages, images and pages from other PDFs, or start a new document. Links and the table of contents come along, form fields don't yet.
+- Insert blank pages, images and pages from other PDFs, or start a new document. Links, the table of contents and form fields come along.
 - Change title, author, subject and keywords.
 
 ## Printing

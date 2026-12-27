@@ -46,9 +46,17 @@ func (w *writer) page(index int, p Page) error {
 		return err
 	}
 	relist := len(p.Added)+len(p.Deleted) > 0
+	if _, err := w.answeredRefs(list, p); err != nil {
+		return err
+	}
+	// The indexes of the file count, which the changes below move.
+	inFile := slices.Clone(list)
 	var top types.Array
 	moved := slices.Clone(p.Deleted)
 	for _, o := range p.Changed {
+		if o.Annot.Field != nil {
+			continue
+		}
 		if o.Index >= len(list) || o.Index >= len(p.Originals) {
 			return fmt.Errorf("no annotation %d", o.Index)
 		}
@@ -84,16 +92,25 @@ func (w *writer) page(index int, p Page) error {
 		list = slices.Delete(list, at, at+1)
 	}
 	list = append(list, top...)
+	added, replies := map[string]types.IndirectRef{}, map[string]types.Dict{}
 	for i := range p.Added {
-		annot, err := w.annot(&p.Added[i], w.pages[index])
-		if err != nil {
+		a := &p.Added[i]
+		var annot types.Dict
+		if a.IsReply() {
+			annot = w.reply(a, w.pages[index])
+			replies[a.ID] = annot
+		} else if annot, err = w.annot(a, w.pages[index]); err != nil {
 			return err
 		}
 		ref, err := w.add(annot)
 		if err != nil {
 			return err
 		}
+		added[a.ID] = ref
 		list = append(list, ref)
+	}
+	if err := answer(inFile, p, added, replies); err != nil {
+		return err
 	}
 	return w.relist(index, page, list)
 }
@@ -199,7 +216,7 @@ func (w *writer) look(d types.Dict, a *doc.Annot) error {
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrDraw, err)
 	}
-	ref, err := w.form(&form)
+	ref, err := w.xobject(&form)
 	if err != nil {
 		return err
 	}
@@ -280,7 +297,7 @@ func (w *writer) look(d types.Dict, a *doc.Annot) error {
 	return nil
 }
 
-func (w *writer) form(form *appearance.Form) (types.IndirectRef, error) {
+func (w *writer) xobject(form *appearance.Form) (types.IndirectRef, error) {
 	resources := types.Dict{}
 	if form.Blend != "" {
 		resources["ExtGState"] = types.Dict{form.Blend: types.Dict{

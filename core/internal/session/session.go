@@ -86,7 +86,8 @@ type Session struct {
 	floor int
 	// marked says that something changed since then, so the undone steps are from browsing as well.
 	marked   bool
-	agreed   bool   // to the loss of the open file's signature
+	agreed   bool // to the loss of the open file's signature
+	form     formFacts
 	unsigned bool   // the document's file was written without the signature of the opened one
 	path     string // "" until a new document is saved
 	// targetPath is path with all links followed, when the file was read or written.
@@ -116,8 +117,11 @@ type Mutation struct {
 	BaseRev int
 	// Highlight marks the highlight of a text selection. While browsing only that is allowed, and what Only does.
 	Highlight bool
-	// Only is the id of the one annotation that may be updated or deleted while browsing.
-	Only          string
+	// Only is the id of the one annotation that may be updated, deleted or replied to while browsing.
+	Only string
+	// Fill is for an operation that fills in a field, which is possible while browsing, and in a file that allows
+	// nothing else.
+	Fill          bool
 	ConfirmSigned bool
 }
 
@@ -173,6 +177,11 @@ func (s *Session) apply(m Mutation, op doc.Operation) (map[string]any, Result, e
 	if err := s.check(m); err != nil {
 		return nil, Result{}, err
 	}
+	if _, fills := op.(*doc.FormFill); !fills {
+		if err := s.checkAllowed(false); err != nil {
+			return nil, Result{}, err
+		}
+	}
 	if s.mode == Browse && !m.allows(op) {
 		return nil, Result{}, errBrowse
 	}
@@ -181,7 +190,7 @@ func (s *Session) apply(m Mutation, op doc.Operation) (map[string]any, Result, e
 		if err != nil {
 			return nil, Result{}, err
 		}
-		if err := s.signatureGuard(breachOf(change), EffectFile, m.ConfirmSigned); err != nil {
+		if err := s.signatureGuard(s.breachOf(change), EffectFile, m.ConfirmSigned); err != nil {
 			return nil, Result{}, err
 		}
 	}
@@ -201,9 +210,11 @@ func (s *Session) apply(m Mutation, op doc.Operation) (map[string]any, Result, e
 func (m Mutation) allows(op doc.Operation) bool {
 	switch op := op.(type) {
 	case *doc.AnnotAdd:
-		return m.Highlight && onlyHighlights(op)
+		return m.Highlight && onlyHighlights(op) || m.Only != "" && op.OnlyReplyTo(m.Only)
 	case *doc.AnnotUpdate:
 		return op.Annot.ID == m.Only
+	case *doc.FormFill:
+		return m.Fill
 	case *doc.AnnotDelete:
 		return op.Matched() == 1 && slices.ContainsFunc(op.Annots, func(ref doc.AnnotRef) bool { return !ref.Along && ref.ID == m.Only })
 	}
@@ -223,20 +234,21 @@ var errBrowse = newError(CodeBrowse, "not possible in browse mode")
 
 // The order of the checks is part of the socket API. The caller holds mu.
 func (s *Session) check(m Mutation) error {
-	if err := s.checkAllowed(); err != nil {
+	if err := s.checkAllowed(m.Fill); err != nil {
 		return err
 	}
-	if s.mode == Browse && !m.Highlight && m.Only == "" {
+	if s.mode == Browse && !m.Highlight && !m.Fill && m.Only == "" {
 		return errBrowse
 	}
 	return s.checkRev(m.BaseRev)
 }
 
-func (s *Session) checkAllowed() error {
+// checkAllowed asks whether the file allows changes, or at least those of the values of its form.
+func (s *Session) checkAllowed(values bool) error {
 	if s.closed {
 		return noDocument(s.ID)
 	}
-	if s.info.Restricted() {
+	if s.info.Restricted() && (!values || !s.info.Fillable()) {
 		return newError(CodeNotAllowed, "the document doesn't allow changes")
 	}
 	return nil
@@ -255,17 +267,21 @@ func (s *Session) rev() int { return s.history.Rev() + 1 }
 type breach int
 
 const (
-	breachAnnots  breach = iota // appended, allowed by most signatures
+	breachFill    breach = iota // appended, allowed by nearly all signatures
+	breachAnnots                // appended, allowed by most
 	breachMeta                  // appended, not allowed by a certified document
 	breachRewrite               // pages or restrictions, which need the file to be written anew
 )
 
-func breachOf(change doc.Change) breach {
+func (s *Session) breachOf(change doc.Change) breach {
 	switch {
-	case change.Structure:
+	// Adobe's copy of the values goes, which no signature covers.
+	case change.Structure, change.Fields && s.form.kind == doc.XFAToo:
 		return breachRewrite
 	case change.Meta:
 		return breachMeta
+	case change.Fields:
+		return breachFill
 	}
 	return breachAnnots
 }
@@ -276,9 +292,10 @@ func (s *Session) signatureGuard(b breach, effect Effect, confirmed bool) error 
 	if s.info.Signatures == 0 || s.agreed {
 		return nil
 	}
-	const annotationsAllowed = 3
+	const nothingAllowed, annotationsAllowed = 1, 3
 	certified := s.info.Certification != 0
-	if b == breachMeta && !certified || b == breachAnnots && (!certified || s.info.Certification == annotationsAllowed) {
+	if b == breachFill && s.info.Certification != nothingAllowed || b == breachMeta && !certified ||
+		b == breachAnnots && (!certified || s.info.Certification == annotationsAllowed) {
 		return nil
 	}
 	if !confirmed {
@@ -302,13 +319,14 @@ func (s *Session) Redo(baseRev int) (Result, error) {
 	return s.step(baseRev, doc.ActionRedo, s.canRedo, func() (doc.Change, bool) { return s.history.Redo() })
 }
 
-// step doesn't ask about signatures: whatever broke one was agreed to when it was done first.
+// step doesn't ask about signatures: whatever broke one was agreed to when it was done first. The steps of a file with
+// restrictions are values of its form.
 func (s *Session) step(baseRev int, action doc.Action, can func() bool, do func() (doc.Change, bool)) (Result, error) {
 	s.changing.Lock()
 	defer s.changing.Unlock()
 	s.mu.Lock()
 	event, err := func() (map[string]any, error) {
-		if err := s.checkAllowed(); err != nil {
+		if err := s.checkAllowed(true); err != nil {
 			return nil, err
 		}
 		if s.mode == Browse && !can() {
@@ -353,7 +371,7 @@ func (s *Session) SetMode(mode Mode) error {
 	case s.closed:
 		err = noDocument(s.ID)
 	case mode == Edit:
-		err = s.checkAllowed()
+		err = s.checkAllowed(false)
 	}
 	if err != nil || mode == s.mode {
 		s.mu.Unlock()
@@ -427,7 +445,7 @@ func (s *Session) event(change doc.Change) map[string]any {
 func (s *Session) status() map[string]any {
 	return map[string]any{
 		"docId": s.ID, "rev": s.rev(), "savedRev": s.savedRev, "dirty": s.history.Dirty(),
-		"canUndo": !s.info.Restricted() && s.canUndo(), "canRedo": !s.info.Restricted() && s.canRedo(),
+		"canUndo": s.canUndo(), "canRedo": s.canRedo(), "form": s.form.shown(), "calculates": s.form.calculates,
 		"mode": s.mode, "title": title(s.path), "path": pathname.Text(s.path),
 	}
 }

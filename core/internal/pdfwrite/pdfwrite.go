@@ -182,6 +182,9 @@ func (w *writer) append(ctx context.Context, data *io.SectionReader, changes Cha
 	if err := w.imported(ctx, changes); err != nil {
 		return nil, fmt.Errorf("inserted pages: %w", err)
 	}
+	if err := w.fill(changes.Pages); err != nil {
+		return nil, fmt.Errorf("form: %w", err)
+	}
 	for i, page := range changes.Pages {
 		if page.touched() {
 			if err := w.page(i, page); err != nil {
@@ -218,7 +221,8 @@ func (w *writer) append(ctx context.Context, data *io.SectionReader, changes Cha
 }
 
 func open(ctx context.Context, data *io.SectionReader, password string, encrypted bool) (*writer, error) {
-	f, err := read(ctx, data, password, model.ADDANNOTATIONS)
+	// What a protected file allows was checked before, and pdfcpu doesn't know that fields may be allowed alone.
+	f, err := read(ctx, data, password, model.LISTINFO)
 	if err != nil {
 		return nil, err
 	}

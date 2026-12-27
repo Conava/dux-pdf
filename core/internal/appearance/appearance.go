@@ -50,6 +50,9 @@ func build(a *doc.Annot, decoded pictures) (Form, error) {
 			return Form{}, errNumber
 		}
 	}
+	if a.Kind == doc.FormPart && a.Field != nil {
+		return fieldForm(a.Field, decoded)
+	}
 	ink, err := parseColor(a)
 	if err != nil {
 		return Form{}, err

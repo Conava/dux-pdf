@@ -573,7 +573,9 @@ func TestReferencesOfInsertedAnnotationsLeadNowhereElse(t *testing.T) {
 	}
 	assert.Equal(t, *ref, link["Dest"].(types.Array)[0])
 	assert.NotContains(t, link, "A", "its page wasn't inserted")
-	assert.NotContains(t, widget, "Parent", "nor was the form")
+	field, err := ctx.DereferenceDict(widget["Parent"])
+	require.NoError(t, err)
+	assert.Equal(t, types.StringLiteral("field"), field["T"], "the fields of a page come along")
 	for o, kind := range map[types.Object]string{square["OC"]: "OCG", square["AP"].(types.Dict)["N"]: "XObject"} {
 		found, err := ctx.Dereference(o)
 		require.NoError(t, err)
@@ -695,11 +697,15 @@ func TestAFileCanBeInsertedIntoItselfAndTwice(t *testing.T) {
 			}
 			edit(t, s, `{"type":"pages.delete","pages":["P0"]}`)
 			edit(t, s, `{"type":"pages.insert","after":"P0","from":{"kind":"file","path":"`+twin+`"}}`)
+			awaitForms(t, s)
 			result := openedSource(t, contents(t, save(t, s, SaveOptions{}).Path), "")
 			defer st.Engine.Forget(result)
 			for i, page := range s.Snapshot().State.Pages {
-				from := s.Source(page.Source)
-				assert.Equal(t, pictureOf(t, st, from, page.Index, 0), pictureOf(t, st, result, i, 0), "page %d", i+1)
+				before := pictureOf(t, st, s.Source(page.Source), page.Index, 0)
+				if name == "form" {
+					before = shownPage(t, st, s, i).pixels // with the values that the file has no look for
+				}
+				assert.Zero(t, differentColors(before, pictureOf(t, st, result, i, 0)), "page %d", i+1)
 			}
 		})
 	}

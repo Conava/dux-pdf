@@ -847,7 +847,7 @@ func TestClearingADocumentIsOneStepAndCounts(t *testing.T) {
 		return answer["counts"]
 	}
 	all := map[string]any{
-		e.page(0): map[string]any{"highlight": 1.0, "note": 2.0, "other": 2.0},
+		e.page(0): map[string]any{"highlight": 1.0, "note": 1.0, "other": 2.0},
 		e.page(1): map[string]any{"ink": 2.0},
 	}
 	assert.Equal(t, all, counts())
@@ -859,7 +859,7 @@ func TestClearingADocumentIsOneStepAndCounts(t *testing.T) {
 	assert.Len(t, e.annots(0), 5)
 
 	answer = e.change("doc.edit", map[string]any{"op": map[string]any{"type": "annot.clear"}})
-	assert.EqualValues(t, 5, answer["removed"])
+	assert.EqualValues(t, 4, answer["removed"])
 	assert.Empty(t, e.annots(0))
 	assert.Equal(t, map[string]any{}, counts())
 	assert.Zero(t, e.draw(1, 0)[0].count([4]float64{60, 242, 120, 40}, inked), "the stamp is off the page")

@@ -19,7 +19,7 @@ func newOperation(typ string) Operation {
 	for _, op := range []Operation{
 		&AnnotAdd{}, &AnnotUpdate{}, &AnnotDelete{},
 		&PagesDelete{}, &PagesMove{}, &PagesRotate{}, &PagesInsert{},
-		&MetaSet{},
+		&MetaSet{}, &FormFill{},
 	} {
 		if op.Type() == typ {
 			return op
@@ -33,6 +33,7 @@ type Change struct {
 	Structure  bool // pages were added, removed, moved or rotated, which breaks a signature
 	AnnotPages []string
 	Meta       bool
+	Fields     bool // only values of a form are different
 	Created    []string
 }
 

@@ -54,6 +54,7 @@ const (
 	MayChange   Permission = 1 << 3
 	MayCopy     Permission = 1 << 4
 	MayAnnotate Permission = 1 << 5
+	MayFill     Permission = 1 << 8 // which the ones for changes and annotations give too
 	MayAssemble Permission = 1 << 10
 )
 
@@ -66,13 +67,19 @@ type DocInfo struct {
 	Permissions                      uint32 // all set for one opened with the owner password
 	Signatures                       int    // see WithSignatures
 	Certification                    int    // 1 to 3 when a signature limits later changes: none, forms, annotations too
-	Rebuilt                          bool   // the cross-reference table was unusable, so nothing can be appended
+	HasForm                          bool
+	Rebuilt                          bool // the cross-reference table was unusable, so nothing can be appended
 }
 
 func (i DocInfo) Allows(p Permission) bool { return i.Permissions&uint32(p) != 0 }
 
 func (i DocInfo) Restricted() bool {
 	return !i.Allows(MayChange) || !i.Allows(MayAnnotate) || !i.Allows(MayAssemble)
+}
+
+// Fillable says whether the fields of a form may get values.
+func (i DocInfo) Fillable() bool {
+	return i.Allows(MayFill) || i.Allows(MayAnnotate) || i.Allows(MayChange)
 }
 
 // Page is -1 when it leads nowhere. At is a point in PDF user space, nil for the top of the page.
@@ -114,6 +121,8 @@ type RawAnnot struct {
 	Line               []float64   // that line as another app drew it, x and y by turns, nil for one drawn here
 	Upright            *int        // rotation of the page at which the text of a text box is upright, nil if unknown
 	Text, Author, Name string
+	Group              bool // grouped with the annotation at Parent, which makes it no reply
+	State, StateModel  string
 	Created, Modified  time.Time
 	Covers             bool // a closed shape that is opaque white and nothing else
 	Remark             bool // there is text besides Text: with formatting, or in a popup
@@ -166,6 +175,11 @@ func (d *pdfiumDoc) Info(stop func() bool) (DocInfo, error) {
 		return DocInfo{}, d.check(err)
 	}
 	info.Rebuilt = !table.DocumentHasValidCrossReferenceTable
+	form, err := d.in.FPDF_GetFormType(&requests.FPDF_GetFormType{Document: d.ref})
+	if err := d.lenient(err); err != nil {
+		return DocInfo{}, err
+	}
+	info.HasForm = err == nil && form.FormType != enums.FPDF_FORMTYPE_NONE
 	info.Signatures, info.Certification, err = d.signatures(stop)
 	return info, err
 }
@@ -615,6 +629,12 @@ func (r *annotReader) read(annots []RawAnnot, index int) {
 	a.Created, a.Modified = parseDate(r.text("CreationDate")), parseDate(r.text("M"))
 	a.Remark = r.has("RC")
 	a.Parent = r.linked("IRT")
+	if a.Parent >= 0 {
+		a.Group = r.text("RT") == "Group"
+		if a.Subtype == "Text" {
+			a.State, a.StateModel = r.text("State"), r.text("StateModel")
+		}
+	}
 	if popup := r.linked("Popup"); popup >= 0 && popup < len(annots) {
 		annots[popup].Parent = index
 	}

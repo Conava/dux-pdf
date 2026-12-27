@@ -180,3 +180,49 @@ func (h *History) Page(id string, rev int) *Page {
 	}
 	return nil
 }
+
+// redraw replaces pages in all states with those that change returns for them, nil for none. It is no step, and the
+// changes that led to the states stay as they are.
+func (h *History) redraw(change func(p *Page) *Page) bool {
+	type look struct {
+		id  string
+		rev int
+	}
+	revs, pages, states := map[look]int{}, map[*Page]*Page{}, map[*State]*State{}
+	page := func(p *Page) *Page {
+		next, known := pages[p]
+		if !known {
+			if next = change(p); next != nil {
+				at := look{p.ID, p.Rev}
+				if revs[at] == 0 {
+					revs[at] = h.ids.nextRev()
+				}
+				next.Rev = revs[at]
+			} else {
+				next = p
+			}
+			pages[p] = next
+		}
+		return next
+	}
+	state := func(s *State) *State {
+		next, known := states[s]
+		if !known {
+			copied := *s
+			copied.Pages = make([]*Page, len(s.Pages))
+			for i, p := range s.Pages {
+				copied.Pages[i] = page(p)
+			}
+			if next = &copied; slices.Equal(copied.Pages, s.Pages) {
+				next = s
+			}
+			states[s] = next
+		}
+		return next
+	}
+	h.base, h.saved = state(h.base), state(h.saved)
+	for i := range h.steps {
+		h.steps[i].state = state(h.steps[i].state)
+	}
+	return len(revs) > 0
+}

@@ -26,6 +26,7 @@ func (w *writer) imported(ctx context.Context, changes Changes) error {
 		copied[page.Origin] = append(copied[page.Origin], at)
 	}
 	route := w.newRoute(changes)
+	fields := &merger{writer: w}
 	for _, origin := range origins {
 		pages := copied[origin]
 		from, err := read(ctx, origin.File, origin.Password, model.LISTINFO)
@@ -46,15 +47,26 @@ func (w *writer) imported(ctx context.Context, changes Changes) error {
 			continue
 		}
 		route.take(guide, pages)
+		if err := fields.merge(from, pages, changes, changes.hasOwn(pages[0])); err != nil {
+			return err
+		}
 		if err := w.layers(from, pages, changes); err != nil {
 			return err
 		}
 		unusable = unusable || from.unusable || w.unusable
 	}
+	if fields.changed {
+		w.rewriteForm()
+	}
 	if unusable {
 		log.Warnf("damaged layer settings are left out")
 	}
 	return errors.Join(route.relabel(), route.addContents(), ctx.Err())
+}
+
+// hasOwn says whether the document has the pages of this one's file already, so that it is another copy.
+func (c *Changes) hasOwn(at int) bool {
+	return slices.ContainsFunc(c.Pages, func(p Page) bool { return p.Origin == nil && p.Source == c.Pages[at].Source })
 }
 
 // PDFium leaves every /Parent with its number from the other file, where something else has it here. One that leads out

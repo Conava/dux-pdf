@@ -83,9 +83,14 @@ func (a *app) content(d *document, path string) content {
 	var c content
 	for _, page := range d.pages {
 		info := a.must("page.info", map[string]any{"docId": d.id, "page": page})
-		annots := []map[string]any{}
-		for _, item := range info["annots"].([]any) {
+		annots, places := []map[string]any{}, map[any]int{}
+		for i, item := range info["annots"].([]any) {
 			annot := item.(map[string]any)
+			places[annot["id"]] = i
+			// What a reply answers, without the id, which each opening gives anew.
+			if parent, ok := annot["parent"]; ok {
+				annot["parent"] = places[parent]
+			}
 			delete(annot, "id")
 			delete(annot, "page")
 			annots = append(annots, rounded(annot).(map[string]any))

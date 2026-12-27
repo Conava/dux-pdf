@@ -17,6 +17,7 @@ import (
 
 func (s *Session) Edit(ctx context.Context, m Mutation, op []byte) (Result, error) {
 	removed := 0
+	m.Fill = doc.IsFill(op)
 	result, err := s.change(ctx, m, func(env doc.Env) (doc.Operation, error) {
 		read, unread := env.Annots, 0
 		env.Annots = func(p *doc.Page) ([]doc.FileAnnot, error) {
@@ -93,6 +94,9 @@ func (s *Session) change(ctx context.Context, m Mutation, build func(doc.Env) (d
 	case err == nil && result.Rev != m.BaseRev:
 		s.dropForgotten(before)
 		s.keepLayers(drawn, result.Rev)
+		if added != "" {
+			s.findForm(added)
+		}
 	case added != "":
 		s.DropSource(added)
 	}
@@ -169,6 +173,14 @@ func (s *Session) drawChanged(ctx context.Context, state *doc.State, op doc.Oper
 		if op.Look {
 			layers[op.Page] = nil
 		}
+	case *doc.FormFill:
+		for i := range op.Fields {
+			for _, place := range op.Fields[i].Places {
+				if place.Drawn {
+					layers[place.Page] = nil
+				}
+			}
+		}
 	}
 	if len(layers) == 0 {
 		return nil, nil
@@ -237,6 +249,18 @@ func (s *Session) layer(page *doc.Page) (hide []int, layer []byte) {
 		return hide, undrawable
 	}
 	return hide, drawnLayers.put(s.ctx, key, data)
+}
+
+// shown is what to hide and to draw on the page: what layer says, without the replies of the file.
+func (s *Session) shown(page *doc.Page) (hide []int, layer []byte) {
+	hide, layer = s.layer(page)
+	// A page that can't be read gets drawn as it is.
+	if file, err := s.filePage(s.ctx, engine.Interactive, page); err == nil {
+		if replies := page.Replies(file.annots); len(replies) > 0 {
+			hide = slices.Compact(slices.Sorted(slices.Values(append(replies, hide...))))
+		}
+	}
+	return hide, layer
 }
 
 // Page ids are unique in the process.

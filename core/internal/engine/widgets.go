@@ -1,6 +1,9 @@
 package engine
 
 import (
+	"cmp"
+	"slices"
+
 	"github.com/klippa-app/go-pdfium/enums"
 	"github.com/klippa-app/go-pdfium/references"
 	"github.com/klippa-app/go-pdfium/requests"
@@ -105,6 +108,52 @@ func (d *pdfiumDoc) undressWidgets(w *worn) (failed error) {
 }
 
 func (d *pdfiumDoc) setSubtype(annot references.FPDF_ANNOTATION, subtype string) error {
-	_, err := d.in.FPDFAnnot_SetStringValue(&requests.FPDFAnnot_SetStringValue{Annotation: annot, Key: "Subtype", Value: subtype})
+	return d.setText(annot, "Subtype", subtype)
+}
+
+func (d *pdfiumDoc) setText(annot references.FPDF_ANNOTATION, key, value string) error {
+	_, err := d.in.FPDFAnnot_SetStringValue(&requests.FPDFAnnot_SetStringValue{Annotation: annot, Key: key, Value: value})
 	return err
+}
+
+type pressedButton struct {
+	ref   references.FPDF_ANNOTATION
+	state string
+}
+
+// press shows the buttons in other states than those of the file.
+func (d *pdfiumDoc) press(w *worn) error {
+	for _, button := range w.states {
+		opened, err := d.in.FPDFPage_GetAnnot(&requests.FPDFPage_GetAnnot{Page: w.page, Index: button.Index})
+		if err != nil {
+			if trapped(err) {
+				return d.check(err)
+			}
+			continue
+		}
+		state := ""
+		before, err := d.in.FPDFAnnot_GetStringValue(&requests.FPDFAnnot_GetStringValue{Annotation: opened.Annotation, Key: "AS"})
+		if err := d.lenient(err); err != nil {
+			return err
+		}
+		if err == nil && before != nil {
+			state = before.Value
+		}
+		w.pressed = append(w.pressed, pressedButton{opened.Annotation, state})
+		if err := d.setText(opened.Annotation, "AS", cmp.Or(button.State, "Off")); err != nil {
+			return d.check(err)
+		}
+	}
+	return nil
+}
+
+// An empty state is for PDFium the same as none.
+func (d *pdfiumDoc) release(w *worn) (failed error) {
+	for _, button := range slices.Backward(w.pressed) {
+		if err := d.setText(button.ref, "AS", button.state); err != nil {
+			failed = err
+		}
+		_, _ = d.in.FPDFPage_CloseAnnot(&requests.FPDFPage_CloseAnnot{Annotation: button.ref})
+	}
+	return failed
 }

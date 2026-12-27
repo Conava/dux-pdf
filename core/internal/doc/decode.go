@@ -31,7 +31,9 @@ type Env struct {
 	// Annots has each annotation at its index in the source page.
 	Annots     func(p *Page) ([]FileAnnot, error)
 	TextHeight func(a *Annot) (float64, error)
-	Insert     func(from InsertFrom) (Insertion, error)
+	// Form is that of the page's source, nil for none.
+	Form   func(p *Page) (*Form, error)
+	Insert func(from InsertFrom) (Insertion, error)
 	// Copied is the page as it looked at that revision, nil when no state has it like that.
 	Copied func(page string, rev int) *Page
 }
@@ -85,6 +87,8 @@ func Decode(raw []byte, env Env) (Operation, error) {
 		op, err = decodePagesInsert(raw, env)
 	case "meta.set":
 		op, err = decodeMetaSet(raw)
+	case "form.fill":
+		op, err = decodeFormFill(raw, env)
 	default:
 		err = newError(CodeInvalid, "unknown operation %q", head.Type)
 	}
@@ -125,6 +129,7 @@ type wireAnnot struct {
 	Width    float64      `json:"width"`
 	FontSize float64      `json:"fontSize"`
 	Text     string       `json:"text"`
+	Parent   string       `json:"parent"`
 	wireFrame
 }
 
@@ -148,6 +153,17 @@ func decodeAnnotAdd(raw []byte, env Env) (Operation, error) {
 		}
 		if err := annot.setFrame(w.wireFrame); err != nil {
 			return nil, err
+		}
+		if w.Parent != "" {
+			if w.Kind != Note || w.Rect != nil || w.Color != "" || w.Width != 0 || w.FontSize != 0 || w.Quads != nil || w.Strokes != nil {
+				return nil, newError(CodeInvalid, "a reply takes its text and what it answers")
+			}
+			reply, err := newReply(env, w.Page, w.Parent)
+			if err != nil {
+				return nil, err
+			}
+			reply.Text, reply.Rotation = w.Text, annot.Rotation
+			annot = reply
 		}
 		if w.Rect != nil {
 			if !w.Kind.hasRect() {
@@ -216,6 +232,9 @@ func NewAnnotAdd(env Env, items []PageAnnot) (Operation, error) {
 		}
 		if annot.isBlank() {
 			return nil, errBlank
+		}
+		if isBlankReply(annot) {
+			return nil, errBlankReply
 		}
 		annot.ID = newID("a")
 		annot.Color = strings.ToLower(annot.Color)
@@ -301,6 +320,9 @@ func decodeAnnotUpdate(raw []byte, env Env) (Operation, error) {
 		if after.isBlank() && !before.isBlank() {
 			return nil, errBlank
 		}
+		if isBlankReply(&after) && !isBlankReply(&before) {
+			return nil, errBlankReply
+		}
 	}
 	if wire.Color != nil {
 		after.Color = strings.ToLower(*wire.Color)
@@ -362,7 +384,7 @@ func decodeAnnotUpdate(raw []byte, env Env) (Operation, error) {
 
 // A file may contain what JSON can't hold.
 func (a *Annot) makeRecordable() {
-	for _, text := range []*string{&a.Color, &a.Text, &a.Author, &a.NM} {
+	for _, text := range []*string{&a.Color, &a.Text, &a.Author, &a.NM, &a.State, &a.StateModel} {
 		*text = strings.ToValidUTF8(*text, "\uFFFD")
 	}
 	a.Created = a.Created.UTC()
@@ -430,7 +452,8 @@ func decodeAnnotClear(raw []byte, env Env) (Operation, error) {
 		}
 		annots := page.Annots(originals)
 		for i := range annots {
-			if (wire.Kind == "" || annots[i].Kind == wire.Kind) && !annots[i].Patch() {
+			// Replies go with what they answer.
+			if (wire.Kind == "" || annots[i].Kind == wire.Kind) && !annots[i].Patch() && !annots[i].IsReply() {
 				d.add(page, annots[i].ID, originals)
 			}
 		}
@@ -449,6 +472,7 @@ type deletion struct {
 func (d *deletion) add(page *Page, id string, originals []FileAnnot) {
 	d.list(page, id, false)
 	d.op.Annots[d.listed[id]].Along = false
+	defer d.addedReplies(page)
 	_, index, fromFile := splitFileAnnotID(id)
 	if !fromFile {
 		return
@@ -645,7 +669,10 @@ func CleanText(text string) string {
 	}, text)
 }
 
-var errBlank = newError(CodeInvalid, "a text box needs text")
+var (
+	errBlank      = newError(CodeInvalid, "a text box needs text")
+	errBlankReply = newError(CodeInvalid, "a reply needs text")
+)
 
 // Only new requests are held to it, since files and records may have blank ones.
 func (a *Annot) isBlank() bool { return a.Kind == TextBox && strings.TrimSpace(a.Text) == "" }

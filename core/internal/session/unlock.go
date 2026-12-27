@@ -5,11 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/Conava/dux-pdf/core/internal/doc"
 	"github.com/Conava/dux-pdf/core/internal/engine"
 	"github.com/Conava/dux-pdf/core/internal/pdfwrite"
 )
@@ -127,6 +129,9 @@ func (s *Session) unrestricted(ctx context.Context, snap Snapshot) ([]byte, erro
 		return nil, err
 	}
 	data, password := open.Bytes(), base.Password()
+	if data, err = s.withValues(ctx, snap.State, data); err != nil {
+		return nil, err
+	}
 	if password != "" {
 		if data, err = pdfwrite.Encrypt(ctx, data, password); errors.Is(err, pdfwrite.ErrTooLarge) {
 			return nil, tooLarge(err)
@@ -149,6 +154,31 @@ func (s *Session) unrestricted(ctx context.Context, snap Snapshot) ([]byte, erro
 		return nil, newError(CodeIO, "the new file isn't encrypted as it should be")
 	}
 	return data, s.compare(ctx, snap.State, files, data, originals, result, false)
+}
+
+// withValues adds the filled fields, which are all that can be changed in a file with restrictions.
+func (s *Session) withValues(ctx context.Context, state *doc.State, data []byte) ([]byte, error) {
+	if !isFilled(state) {
+		return data, nil
+	}
+	s.mu.Lock()
+	info := s.info
+	s.mu.Unlock()
+	info.Encrypted = false
+	changes, _, err := s.changes(ctx, state, info)
+	if err != nil {
+		return nil, err
+	}
+	data, _, err = pdfwrite.Append(ctx, io.NewSectionReader(bytes.NewReader(data), 0, int64(len(data))), "", changes)
+	switch {
+	case errors.Is(err, pdfwrite.ErrDraw):
+		return nil, DrawError(err)
+	case errors.Is(err, pdfwrite.ErrTooLarge):
+		return nil, tooLarge(err)
+	case err != nil:
+		return nil, newError(CodeIO, "add the values of the form: %v", err)
+	}
+	return data, nil
 }
 
 func (s *Session) needsPassword(ctx context.Context, data []byte) error {

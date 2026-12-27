@@ -49,13 +49,13 @@ func TestClearingLeavesPatches(t *testing.T) {
 	counts := func() any { return e.call("annots.count", nil)["counts"] }
 	assert.Equal(t, map[string]any{
 		e.page(0): map[string]any{"other": 7.0, "highlight": 1.0},
-		e.page(1): map[string]any{"other": 17.0, "note": 1.0},
+		e.page(1): map[string]any{"other": 17.0},
 	}, counts())
 	specks := [4]float64{60, 130, 230, 30}
 	assert.Zero(t, e.draw(2, 0)[0].count(specks, dark))
 
 	answer := e.change("doc.edit", map[string]any{"op": map[string]any{"type": "annot.clear"}})
-	assert.EqualValues(t, 26, answer["removed"])
+	assert.EqualValues(t, 25, answer["removed"])
 	assert.Equal(t, map[string]any{}, counts())
 	assert.Zero(t, e.draw(2, 0)[0].count(specks, dark), "the specks stay covered")
 

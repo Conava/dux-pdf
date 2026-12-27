@@ -16,9 +16,11 @@ type worn struct {
 	index   int
 	page    requests.Page
 	hide    []int
+	states  []ButtonState
 	layer   *byte // as in layers
 	hidden  []hiddenAnnot
 	widgets []references.FPDF_ANNOTATION
+	pressed []pressedButton
 	stamp   references.FPDF_ANNOTATION // holds the layer
 }
 
@@ -34,7 +36,8 @@ func (d *pdfiumDoc) dressed(r RenderRequest, stop func() bool) (requests.Page, e
 	if len(r.Layer) > 0 {
 		layer = &r.Layer[0]
 	}
-	if d.worn != nil && d.worn.index == r.Page && d.worn.layer == layer && slices.Equal(d.worn.hide, r.Hide) {
+	if d.worn != nil && d.worn.index == r.Page && d.worn.layer == layer && slices.Equal(d.worn.hide, r.Hide) &&
+		slices.Equal(d.worn.states, r.States) {
 		return d.worn.page, nil
 	}
 	page, err := d.page(r.Page)
@@ -45,8 +48,11 @@ func (d *pdfiumDoc) dressed(r RenderRequest, stop func() bool) (requests.Page, e
 	if err != nil || layer == nil && len(r.Hide) == 0 && len(widgets) == 0 {
 		return page, err
 	}
-	d.worn = &worn{index: r.Page, page: page, hide: slices.Clone(r.Hide), layer: layer}
+	d.worn = &worn{index: r.Page, page: page, hide: slices.Clone(r.Hide), states: slices.Clone(r.States), layer: layer}
 	err = d.dressWidgets(d.worn, widgets)
+	if err == nil {
+		err = d.press(d.worn)
+	}
 	if err == nil {
 		err = d.hide(d.worn)
 	}
@@ -69,6 +75,9 @@ func (d *pdfiumDoc) undress() {
 	var failed error
 	if w.stamp != "" {
 		failed = d.removeLast(w.page, w.stamp)
+	}
+	if err := d.release(w); err != nil {
+		failed = err
 	}
 	if err := d.undressWidgets(w); err != nil {
 		failed = err

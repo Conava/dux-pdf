@@ -546,8 +546,8 @@ func TestClearingRemovesWhatFitsAndNothingElse(t *testing.T) {
 			{"drawings of a page", object{"page": 0, "kind": "ink"}, 2, []int{ink}, nil, 1},
 			{"all drawings", object{"kind": "ink"}, 3, []int{ink}, []int{ink}, 1},
 			{"a highlight takes its popup and replies along", object{"page": 1, "kind": "highlight"}, 1, nil, []int{0, popup, reply, deeper}, 2},
-			{"everything on a page", object{"page": 0}, 8, []int{0, popup, reply, deeper, box, stamp, ink}, nil, 0},
-			{"everything", object{}, 14, []int{0, popup, reply, deeper, box, stamp, ink}, []int{0, popup, reply, deeper, box, stamp, ink}, 0},
+			{"everything on a page", object{"page": 0}, 6, []int{0, popup, reply, deeper, box, stamp, ink}, nil, 0},
+			{"everything", object{}, 10, []int{0, popup, reply, deeper, box, stamp, ink}, []int{0, popup, reply, deeper, box, stamp, ink}, 0},
 			{"nothing there", object{"kind": "underline"}, 0, nil, nil, 2},
 		}
 		for _, tt := range tests {

@@ -229,7 +229,7 @@ func (m *recoveryModule) open(ctx context.Context, w *ipc.ConnWriter, req ipc.Re
 		}
 		return
 	}
-	answer(w, req, fields, err)
+	answerDocument(m.store, w, req, fields, err)
 }
 
 type lockedError struct {

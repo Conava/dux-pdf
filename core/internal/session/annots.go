@@ -42,6 +42,7 @@ type source struct {
 	noContents bool
 	// report is what the file is compared with after a save, nil before the first one.
 	report *pdfwrite.Report
+	form   *formReading // nil until somebody needs it
 }
 
 type filePage struct {
@@ -54,7 +55,8 @@ func (p *filePage) size() int {
 	bytes := 0
 	for i := range p.annots {
 		a := &p.annots[i]
-		bytes += 256 + 8*(len(a.Dash)+len(a.Line)) + len(a.Text) + len(a.Author) + len(a.NM) + 64*len(a.Quads)
+		bytes += 256 + 8*(len(a.Dash)+len(a.Line)) + len(a.Text) + len(a.Author) + len(a.NM) + len(a.State) +
+			len(a.StateModel) + 64*len(a.Quads)
 		for _, stroke := range a.Strokes {
 			bytes += 24 + 8*len(stroke)
 		}
@@ -137,7 +139,7 @@ func fileAnnots(raw []engine.RawAnnot, rotation int) []doc.FileAnnot {
 			Kind: kind, Shape: shape, Rect: r.Rect, Quads: r.Quads, Strokes: r.Strokes, Color: r.Color, Width: r.Width,
 			FontSize: r.FontSize, Fill: r.Fill, Border: r.Border, Padding: r.Padding,
 			BorderColor: r.BorderColor, Radius: r.Radius, Dash: r.Dash, Tip: r.Tip, Line: r.Line, Rotation: upright, Text: r.Text, Author: r.Author, NM: r.Name,
-			Created: r.Created, Modified: r.Modified, Covers: r.Covers && !r.Remark && r.Parent < 0,
+			Group: r.Group, State: r.State, StateModel: r.StateModel, Created: r.Created, Modified: r.Modified, Covers: r.Covers && !r.Remark && r.Parent < 0,
 		}}
 	}
 	// a reply, or a popup with words of its own, makes the shape something to read
@@ -168,6 +170,7 @@ func (s *Session) env(ctx context.Context, state *doc.State) doc.Env {
 			}
 			return page.annots, nil
 		},
+		Form: func(p *doc.Page) (*doc.Form, error) { return s.formOf(ctx, p.Source) },
 		TextHeight: func(a *doc.Annot) (float64, error) {
 			height, err := appearance.TextHeight(a)
 			return height, DrawError(err)
@@ -194,6 +197,9 @@ type Annot struct {
 	Turns       *int         `json:"turns,omitempty"`   // quarter turns clockwise of the text on the page as shown
 	Callout     []float64    `json:"callout,omitempty"` // its line from the tip on, or only the tip when it leads straight to the box
 	Text        string       `json:"text"`
+	Parent      string       `json:"parent,omitempty"` // the annotation this one is a reply to
+	State       string       `json:"state,omitempty"`  // a status of another app, like Accepted
+	StateModel  string       `json:"stateModel,omitempty"`
 	Author      string       `json:"author"`
 	Modified    time.Time    `json:"modified,omitzero"`
 	Foreign     bool         `json:"foreign"`
@@ -219,6 +225,7 @@ func uiAnnot(a *doc.Annot, pageID string, geometry doc.Geometry) Annot {
 	out := Annot{
 		ID: a.ID, Page: pageID, Kind: a.Kind, Rect: geometry.RectToPage(a.Rect), Color: a.Color, Width: a.Width,
 		FontSize: a.FontSize, Text: doc.CleanText(a.Text), Author: cleanLine(a.Author), Modified: a.Modified,
+		Parent: a.Parent, State: cleanLine(a.State), StateModel: cleanLine(a.StateModel),
 		Foreign: a.Foreign(), Shape: a.Shape, Patch: a.Patch(), Can: a.Can(),
 	}
 	if a.Kind == doc.TextBox {
@@ -270,6 +277,7 @@ type PageInfo struct {
 	Rev    int
 	Links  []Link
 	Annots []Annot
+	Fields []Field
 }
 
 func (s *Session) PageInfo(ctx context.Context, pageID string) (PageInfo, error) {
@@ -303,7 +311,7 @@ func (s *Session) PageInfo(ctx context.Context, pageID string) (PageInfo, error)
 		}
 		links = append(links, out)
 	}
-	return PageInfo{Rev: page.Rev, Links: links, Annots: pageAnnots(page, file)}, nil
+	return PageInfo{Rev: page.Rev, Links: links, Annots: pageAnnots(page, file), Fields: s.fields(state, page, geometry)}, nil
 }
 
 func pageOf(state *doc.State, source string, index int) *doc.Page {
@@ -548,7 +556,8 @@ func (s *Session) Document() map[string]any {
 	defer s.mu.Unlock()
 	answer := s.status()
 	maps.Copy(answer, map[string]any{
-		"canEdit": !s.info.Restricted(), "encrypted": s.info.Encrypted, "protected": s.protected,
+		"canEdit": !s.info.Restricted(), "canFill": s.info.Fillable(),
+		"encrypted": s.info.Encrypted, "protected": s.protected,
 		"tilePx": tiles.TileSize, "pages": pageList(s.history.State()),
 	})
 	if s.info.Restricted() {
@@ -629,7 +638,7 @@ func (s *Session) CountAnnots(ctx context.Context) (map[string]map[doc.Kind]int,
 		}
 		annots := page.Annots(file.annots)
 		for i := range annots {
-			if annots[i].Patch() {
+			if annots[i].Patch() || annots[i].IsReply() {
 				continue
 			}
 			if counts[page.ID] == nil {
