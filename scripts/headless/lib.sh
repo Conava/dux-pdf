@@ -37,6 +37,10 @@ wait_until() {
 }
 
 start_app() {
+    # The window of an app that was stopped is listed for a moment longer, and would be taken for the new one.
+    if [ -n "${UI:-}" ] && ! kill -0 $APP 2>/dev/null; then
+        wait_until "the old window to go" 10 eval '! hyprctl clients | grep -qx "[[:space:]]*pid: $UI"'
+    fi
     local log=
     grep -q '^# headless-wayland-log' "$SCENARIO" && log=WAYLAND_DEBUG=client
     env $log setpriv --pdeathsig TERM dpdf run -c "$W/tree" >>"$W/out/app.log" 2>&1 &
@@ -69,6 +73,15 @@ start_keyboard() {
 wtype() {
     printf '%s\0' "$#" "$@" >&7
     IFS= read -r -n1 _ <&8 || { fail "the keyboard stopped: $(cat "$W/out/kbd.log")"; exit 1; }
+}
+
+# Right after a start the app's window may not be listed yet, while the one of the app before still is, so only the
+# running app's counts. Asking for a floating window to float tiles it again.
+floats() {
+    hyprctl clients | awk -v pid="$UI" '/^Window / { f = 0 } /^\tfloating:/ { f = $2 } /^\tpid:/ && $2 == pid && f { found = 1 } END { exit !found }'
+}
+float_window() {
+    wait_until "the window to float" 10 eval 'floats || { hyprctl dispatch "hl.dsp.window.float({action=\"set\"})" >/dev/null; floats; }'
 }
 
 pointer() {

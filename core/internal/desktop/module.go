@@ -25,7 +25,11 @@ type Module struct {
 	Stat func(path string) (os.FileInfo, error)
 	// Late starts the time of one list, and is asked what ends the wait while left files haven't answered.
 	Late     func() func(left int) <-chan time.Time
-	statting map[string]bool
+	statting map[string]*statCall
+	answered map[string]statAnswer
+	// Gather starts the time in which late answers are collected for one word to the UI.
+	Gather          func() <-chan time.Time
+	telling, closed bool
 	// Sweep, when set, is called before the recent files are looked at, and what it returns with what was seen.
 	Sweep func() func(seen map[string]os.FileInfo)
 }
@@ -33,7 +37,8 @@ type Module struct {
 func New(bus *ipc.EventBus) *Module {
 	return &Module{
 		bus: bus, positions: positions{interval: writeInterval, write: writePrivate},
-		Stat: os.Stat, statting: map[string]bool{},
+		Stat: os.Stat, statting: map[string]*statCall{}, answered: map[string]statAnswer{},
+		Gather: func() <-chan time.Time { return time.After(statLimit) },
 		Late: func() func(int) <-chan time.Time {
 			late := time.After(statLimit)
 			return func(int) <-chan time.Time { return late }
@@ -101,6 +106,7 @@ func (m *Module) Close() {
 	m.positions.close()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.closed = true
 	if m.scheme != nil {
 		m.scheme.Close()
 	}

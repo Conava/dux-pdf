@@ -113,8 +113,7 @@ theme() {
     echo "{\"isLightMode\": $1}" >"$W/state/dms/session.json"
 }
 size() {
-    # asking for it a second time would tile the window again
-    hyprctl clients | grep -q 'floating: 1' || hyprctl dispatch 'hl.dsp.window.float({action="set"})' >/dev/null
+    float_window
     hyprctl dispatch "hl.dsp.window.resize({x=$1,y=$2})" >/dev/null
     hyprctl dispatch 'hl.dsp.window.center({})' >/dev/null
     wait_until "the window to be $1 wide" 10 is "$1" width

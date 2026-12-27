@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -161,56 +162,136 @@ func readRecent() ([]RecentItem, error) {
 	return items[:min(len(items), maxRecentItems)], nil
 }
 
+// A statCall is one stat that runs. Lists asking meanwhile wait for the same answer, until one of them has given
+// up on it.
+type statCall struct {
+	waiting []func(statAnswer)
+	gaveUp  bool
+}
+
+type statAnswer struct {
+	info os.FileInfo
+	err  error
+}
+
+func (a statAnswer) differs(b statAnswer) bool {
+	if a.err != nil || b.err != nil {
+		return (a.err == nil) != (b.err == nil)
+	}
+	return a.info.Size() != b.info.Size() || !a.info.ModTime().Equal(b.info.ModTime())
+}
+
 // describe asks for each file on its own, as a drive that doesn't answer must not hold up the list. Such a file is
-// listed as there, and nothing else is said of it. It returns those that answered, nil for one that can't be reached.
+// listed with what its last answer said, or as there, and announced once it answers. It returns those that answered,
+// nil for one that can't be reached.
 func (m *Module) describe(items []RecentItem) map[string]os.FileInfo {
 	seen := map[string]os.FileInfo{}
 	type answer struct {
 		index int
-		info  os.FileInfo
-		err   error
+		statAnswer
 	}
 	answers := make(chan answer, len(items))
+	got := make([]bool, len(items))
+	listed := map[string]bool{}
+	for _, item := range items {
+		listed[item.Path] = true
+	}
 	waiting := 0
 	for i := range items {
 		path := items[i].Path
 		items[i].Exists = true
 		m.mu.Lock()
-		stuck := m.statting[path]
-		m.statting[path] = true
-		m.mu.Unlock()
-		// One that never answered isn't asked again, or a goroutine would be added at every look.
-		if stuck {
+		call := m.statting[path]
+		// One that was given up on isn't waited for again, and no second stat is added to it.
+		if call != nil && call.gaveUp {
+			m.mu.Unlock()
 			continue
 		}
+		start := call == nil
+		if start {
+			call = &statCall{}
+			m.statting[path] = call
+		}
+		call.waiting = append(call.waiting, func(a statAnswer) { answers <- answer{i, a} })
+		m.mu.Unlock()
 		waiting++
-		go func() {
-			info, err := m.Stat(path)
-			m.mu.Lock()
-			delete(m.statting, path)
-			m.mu.Unlock()
-			answers <- answer{i, info, err}
-		}()
+		if start {
+			go m.stat(path, call)
+		}
 	}
 	known := m.positions.all()
+	apply := func(i int, a statAnswer) {
+		item := &items[i]
+		got[i] = true
+		item.Exists = a.err == nil
+		if j := indexOf(known, item.Path); a.err == nil && j >= 0 && known[j].Facts.of(a.info) {
+			item.tell(known[j])
+		}
+	}
 	late := m.Late()
+wait:
 	for ; waiting > 0; waiting-- {
 		select {
 		case a := <-answers:
-			item := &items[a.index]
-			item.Exists = a.err == nil
-			seen[filepath.Clean(item.Path)] = a.info
+			apply(a.index, a.statAnswer)
+			path := filepath.Clean(items[a.index].Path)
+			seen[path] = a.info
 			if a.err != nil {
-				seen[filepath.Clean(item.Path)] = nil
-			}
-			if j := indexOf(known, item.Path); a.err == nil && j >= 0 && known[j].Facts.of(a.info) {
-				item.tell(known[j])
+				seen[path] = nil
 			}
 		case <-late(waiting):
-			return seen
+			break wait
+		}
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	maps.DeleteFunc(m.answered, func(path string, _ statAnswer) bool { return !listed[path] })
+	for i := range items {
+		if got[i] {
+			continue
+		}
+		if call := m.statting[items[i].Path]; call != nil {
+			call.gaveUp = true
+		}
+		// Also an answer that came in just now, which nothing else would announce.
+		if a, ok := m.answered[items[i].Path]; ok {
+			apply(i, a)
 		}
 	}
 	return seen
+}
+
+func (m *Module) stat(path string, call *statCall) {
+	info, err := m.Stat(path)
+	a := statAnswer{info, err}
+	m.mu.Lock()
+	delete(m.statting, path)
+	before, had := m.answered[path]
+	m.answered[path] = a
+	// Only news is announced, or a drive that stays slow would have the list read again and again.
+	tell := call.gaveUp && (!had || a.differs(before)) && !m.telling && !m.closed
+	m.telling = m.telling || tell
+	waiting := call.waiting
+	m.mu.Unlock()
+	for _, answer := range waiting {
+		answer(a)
+	}
+	if tell {
+		go m.tellLate()
+	}
+}
+
+// tellLate says once that the list changed, for all files that answer within one window.
+func (m *Module) tellLate() {
+	<-m.Gather()
+	m.mu.Lock()
+	m.telling = false
+	closed := m.closed
+	m.mu.Unlock()
+	if !closed {
+		m.RecentChanged()
+	}
 }
 
 func (item *RecentItem) tell(known savedPosition) {

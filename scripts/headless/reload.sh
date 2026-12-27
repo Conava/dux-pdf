@@ -157,7 +157,7 @@ theme() {
     sleep 0.7
 }
 size() {
-    hyprctl clients | grep -q 'floating: 1' || hyprctl dispatch 'hl.dsp.window.float({action="set"})' >/dev/null
+    float_window
     hyprctl dispatch "hl.dsp.window.resize({x=$1,y=$2})" >/dev/null
     hyprctl dispatch 'hl.dsp.window.move({x=0,y=0})' >/dev/null
     wait_until "the window to be $1 wide" 5 is window width "$1"
