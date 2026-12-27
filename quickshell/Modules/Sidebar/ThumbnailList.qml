@@ -4,6 +4,7 @@ import QtQuick
 import Quickshell
 import qs.DCommon.Common
 import qs.DCommon.Widgets
+import qs.Modules.Pages
 import qs.Modules.View
 import qs.Services
 import "SidebarLogic.js" as Logic
@@ -27,6 +28,73 @@ Item {
     property string lastWants: ""
 
     signal pageActivated(string page)
+
+    // the page the menu acts on
+    property string menuPage: ""
+    // Only what was inserted here has its questions asked here, the others wait for the overview.
+    property PdfDocument inserting: null
+
+    // Browsing changes nothing, so it has no menu.
+    function openPageMenu(page: string, at: point): void {
+        if (!(document?.editing ?? false))
+            return;
+        menuPage = page;
+        pageMenu.openAt(at.x, at.y);
+    }
+
+    function openPageMenuByKeys(): void {
+        const row = list.currentItem;
+        const page = pages[list.currentIndex];
+        if (row && page)
+            openPageMenu(page[0], row.mapToItem(root, row.width / 2, row.height / 2));
+    }
+
+    // shows new pages once they are rows
+    function revealPage(page: string): void {
+        const index = pages.findIndex(entry => entry[0] === page);
+        if (index >= 0)
+            list.revealIndex(index);
+    }
+
+    function act(what: string): void {
+        const chosen = [menuPage];
+        const reveal = ids => Qt.callLater(root.revealPage, ids[0]);
+        switch (what) {
+        case "cut":
+            PageEdits.cut(document, chosen);
+            break;
+        case "copy":
+            PageEdits.copy(document, chosen);
+            break;
+        case "paste":
+            PageEdits.paste(document, menuPage, reveal);
+            break;
+        case "duplicate":
+            PageEdits.duplicate(document, chosen, reveal);
+            break;
+        case "blank":
+            inserting = document;
+            inserter.blank(menuPage);
+            break;
+        case "image":
+            inserting = document;
+            inserter.image(menuPage);
+            break;
+        case "pdf":
+            inserting = document;
+            inserter.pdf(menuPage);
+            break;
+        case "rotateLeft":
+            PageEdits.rotate(document, chosen, 270);
+            break;
+        case "rotateRight":
+            PageEdits.rotate(document, chosen, 90);
+            break;
+        case "delete":
+            PageEdits.remove(document, chosen, false);
+            break;
+        }
+    }
 
     function refresh(): void {
         const asking = active && docId !== "" && list.height > 0;
@@ -109,6 +177,12 @@ Item {
         }
         onCountChanged: root.later()
         onActivated: index => root.pageActivated(root.pages[index][0])
+        Keys.onPressed: event => {
+            if (event.key === Qt.Key_Menu || event.key === Qt.Key_F10 && event.modifiers === Qt.ShiftModifier) {
+                root.openPageMenuByKeys();
+                event.accepted = true;
+            }
+        }
 
         delegate: Item {
             id: row
@@ -149,6 +223,12 @@ Item {
                     cornerRadius: card.radius
                     stateColor: row.current ? Style.onSelectedContainer : Style.onSurface
                     onClicked: list.activate(row.index)
+                }
+
+                TapHandler {
+                    acceptedButtons: Qt.RightButton
+                    gesturePolicy: TapHandler.WithinBounds
+                    onTapped: eventPoint => root.openPageMenu(row.pageId, card.mapToItem(root, eventPoint.position.x, eventPoint.position.y))
                 }
 
                 ElevationShadow {
@@ -194,5 +274,32 @@ Item {
                 }
             }
         }
+    }
+
+    PageInserter {
+        id: inserter
+
+        anchors.fill: parent
+        document: root.active && root.inserting === root.document && root.document?.editing ? root.document : null
+        place: () => root.pages[root.currentPage]?.[0] ?? null
+    }
+
+    Connections {
+        target: Inserts
+        function onFinished(document, pages) {
+            if (document !== root.inserting)
+                return;
+            root.inserting = null;
+            if (pages.length > 0)
+                Qt.callLater(root.revealPage, pages[0]);
+        }
+    }
+
+    PageMenu {
+        id: pageMenu
+
+        document: root.document
+        pages: [root.menuPage]
+        onChosen: what => root.act(what)
     }
 }

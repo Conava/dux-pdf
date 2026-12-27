@@ -103,8 +103,10 @@ Rectangle {
         spacing: root.compact ? Style.spacingXXS : Style.spacingXS
         visible: !(root.compact && root.searchOpen)
 
+        // In the overview undo and redo take these places.
         Slot {
             name: "slot-sidebar"
+            visible: !root.gridOpen
             available: root.onPages
             iconName: root.sidebarOpen ? "menu_open" : "menu"
             tooltipText: Shortcuts.hint(I18n.tr("Toggle sidebar", "tooltip"), "sidebar")
@@ -113,6 +115,7 @@ Rectangle {
 
         PointerToolPair {
             objectName: "slot-tools"
+            visible: !root.gridOpen
             available: root.onPages
             compact: root.compact
         }

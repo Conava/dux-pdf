@@ -199,6 +199,9 @@ func (w *writer) append(ctx context.Context, data *io.SectionReader, changes Cha
 			}
 		}
 	}
+	if err := w.ownNames(changes); err != nil {
+		return nil, fmt.Errorf("copied pages: %w", err)
+	}
 	if err := w.info(changes.Info); err != nil {
 		return nil, fmt.Errorf("document information: %w", err)
 	}

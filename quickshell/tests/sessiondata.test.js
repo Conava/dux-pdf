@@ -45,3 +45,8 @@ test("a damaged option of a text box keeps its default", { skip: missing }, t =>
         { tools: { textbox: {} } }, /start 264/);
     assert.deepStrictEqual(tools.textbox, { color: "#e5484d", fill: "", border: "#4c8dff", rounded: false });
 });
+
+test("the size of the page previews is kept within its limits", { skip: missing }, t => {
+    for (const [saved, want] of [[160, 160], [9000, 300], [1, 60], ["big", 100]])
+        stored(t, { pageGridSize: saved }, {}, new RegExp(`start \\d+ \\S* ${want}\\b`));
+});

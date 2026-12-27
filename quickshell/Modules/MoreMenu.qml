@@ -18,6 +18,50 @@ DMenu {
 
     signal chosen(string id)
 
+    readonly property DMenu rotateMenu: DMenu {
+        id: rotateMenu
+
+        parent: root.parent
+
+        Turn {
+            command: "rotateLeft"
+            iconName: "rotate_left"
+            text: root.gridOpen ? I18n.tr("Selected pages left", "rotate") : I18n.tr("This page left", "rotate")
+        }
+
+        Turn {
+            command: "rotateRight"
+            iconName: "rotate_right"
+            text: root.gridOpen ? I18n.tr("Selected pages right", "rotate") : I18n.tr("This page right", "rotate")
+        }
+
+        DMenuDivider {}
+
+        Turn {
+            command: "rotateAllLeft"
+            iconName: "rotate_left"
+            text: I18n.tr("All pages left", "rotate")
+        }
+
+        Turn {
+            command: "rotateAllRight"
+            iconName: "rotate_right"
+            text: I18n.tr("All pages right", "rotate")
+        }
+    }
+
+    component Turn: DMenuItem {
+        id: turn
+
+        required property string command
+
+        objectName: "more-" + turn.command
+        onClicked: {
+            root.close();
+            root.chosen(turn.command);
+        }
+    }
+
     component Action: DMenuItem {
         id: row
 
@@ -64,6 +108,17 @@ DMenu {
         visible: root.compact && root.ready && root.gridOpen
         iconName: "select_all"
         text: I18n.tr("Select all", "action")
+    }
+
+    DMenuItem {
+        id: rotateRow
+
+        objectName: "more-rotate"
+        visible: root.ready && root.document.editing
+        iconName: "rotate_right"
+        text: I18n.tr("Rotate", "menu of ways to rotate pages")
+        submenu: true
+        onClicked: root.openSubmenu(rotateMenu, rotateRow)
     }
 
     DMenuDivider {}

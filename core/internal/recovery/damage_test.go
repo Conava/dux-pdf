@@ -148,7 +148,7 @@ func TestDamageInTheMiddleOfTheLogIsNoticed(t *testing.T) {
 		for _, change := range changes {
 			payload, err := json.Marshal(change)
 			require.NoError(t, err)
-			payloads = append(payloads, bytes.Replace(payload, []byte(`{"record":{"v":2`), []byte(`{"record":{"v":1`), 1))
+			payloads = append(payloads, bytes.Replace(payload, []byte(`{"record":{"v":3`), []byte(`{"record":{"v":1`), 1))
 		}
 		root := t.TempDir()
 		folder := leaveBehind(t, root, "", changes...)

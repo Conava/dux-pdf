@@ -1,9 +1,10 @@
 # The page grid. After every step the window shows the order the backend has. Then frames while pages are dragged.
-# headless-timeout: 400
+# headless-timeout: 600
 # headless-wayland-log
 cat >"$W/tree/PagesProbe.qml" <<'Q'
 import QtQuick
 import Quickshell.Io
+import qs.Common
 import qs.Services
 
 QtObject {
@@ -80,6 +81,19 @@ QtObject {
         function cell(slot: int): string {
             const cell = root.cells().find(cell => cell.slot === slot && !cell.gone);
             return cell ? root.rect(cell) : "";
+        }
+        function percent(): int {
+            return SessionData.pageGridSize;
+        }
+        function here(): int {
+            return root.grid().slots[root.grid().here] ?? -1;
+        }
+        function sheet(): string {
+            return root.grid().sheetWidth + " " + root.grid().sheetHeight;
+        }
+        function thumb(index: int): string {
+            const row = root.find(root.content, item => item.imageWidth !== undefined && item.index === index && item.visible);
+            return row ? root.rect(row) : "";
         }
         function pictures(): string {
             const all = root.cells();
@@ -594,7 +608,7 @@ back() {
     for _ in $(seq 1 6); do key z CTRL; done
     sleep 0.5
     [ "$(pages open)" = 1 ] || { click slot-organize; sleep 0.8; }
-    [ -z "$(pages selected)" ] || key Escape
+    pages call select ',[]' >/dev/null
     soon "back to the start" is_order "$start"
 }
 
@@ -700,6 +714,9 @@ sleep 0.5
 click slot-organize
 sleep 0.6
 expect "the pages have the keyboard" [ "$(pages focus)" = pages ]
+# with a selection its actions come first
+pages call select ',[]' >/dev/null
+sleep 0.5
 key Tab
 expect "Tab goes to Insert" [ "$(pages focus)" = pages-insert ]
 key Tab SHIFT
@@ -710,13 +727,13 @@ expect "and the arrows work" [ "$(pages current)" = $((at + 1)) ]
 shot tab-back
 key Menu
 sleep 0.4
-expect "the Menu key opens the page menu" [ "$(pages text "Insert blank page")" = 1 ]
+expect "the Menu key opens the page menu" [ "$(pages text "Insert blank page after")" = 1 ]
 shot page-menu
 key Escape
 sleep 0.3
 key F10 SHIFT
 sleep 0.4
-expect "Shift+F10 too" [ "$(pages text "Insert blank page")" = 1 ]
+expect "Shift+F10 too" [ "$(pages text "Insert blank page after")" = 1 ]
 key Escape
 sleep 0.3
 back
@@ -804,5 +821,222 @@ sleep 0.4
 click_cell 0
 expect "its only page can't be deleted" [ "$(pages enabled pages-delete)" = 0 ]
 shot new
+# Previews: their shape and size, the page last read, copies, and the menus. On a deck of slides.
+python3 -I - "$W/pdfs/slides.pdf" <<'P'
+import sys
+from PIL import Image, ImageDraw
+pages = []
+for n in range(1, 25):
+    page = Image.new("RGB", (960, 540), "white")
+    draw = ImageDraw.Draw(page)
+    draw.rectangle((0, 0, 960, 90), fill="#2a6f97")
+    draw.text((40, 24), f"Slide {n}", fill="white", font_size=40)
+    for line in range(5):
+        draw.text((60, 150 + 60 * line), "A point that is made on this slide", fill="#333333", font_size=28)
+    pages.append(page)
+pages[0].save(sys.argv[1], save_all=True, append_images=pages[1:], resolution=72)
+P
+theme false
+size 1280 830
+pdf=$W/pdfs/slides.pdf
+open_pdf "$pdf"
+[ "$(pages mode)" = edit ] || key e CTRL
+wait_until "edit mode" 5 eval '[ "$(pages mode)" = edit ]'
+pages view 9
+soon "on page 9" eval '[ "$(pages pageInView)" = 8 ]'
+grid_opens() {
+    click slot-organize
+    wait_until "the grid" 5 eval '[ "$(pages open)" = 1 ]'
+    wait_until "thumbnails" 10 pictures_there
+    sleep 0.6
+}
+grid_opens
+expect "the page last read is marked, has the keyboard and is selected" [ "$(pages here) $(pages current) $(pages selected)" = "8 8 8" ]
+read -r sw sh <<<"$(pages sheet)"
+expect "slides have cards of their shape" [ "$((sh * 16))" -le "$((sw * 9 + 16))" ]
+read -r undo_x _ <<<"$(pages place slot-undo)"
+expect "undo stands at the start of the toolbar" [ "$undo_x" -lt 60 ]
+shot slides
+key Escape
+soon "one Escape leaves an overview that wasn't used" eval '[ "$(pages open)" = 0 ]'
+expect "at the same page, with nothing changed" [ "$(pages pageInView) $(pages dirty)" = "8 0" ]
+
+grid_opens
+start=$(pages order)
+read -r -a p <<<"$start"
+usual=$sw
+key equal CTRL
+larger() { [ "$(pages sheet | cut -d' ' -f1)" -gt "$usual" ]; }
+soon "Ctrl++ makes the previews larger" larger
+soon "and the current page stays in view" eval '[ -n "$(pages cell 8)" ]'
+soon "sharp at the new size" pictures_there
+shot slides-larger
+key 0 CTRL
+soon "Ctrl+0 is the usual size" eval '[ "$(pages percent) $(pages sheet)" = "100 $sw $sh" ]'
+key minus CTRL
+soon "Ctrl+- makes them smaller" eval '[ "$(pages sheet | cut -d" " -f1)" -lt "$usual" ]'
+shot slides-smaller
+key 0 CTRL
+soon "usual again" eval '[ "$(pages percent)" = 100 ]'
+sleep 0.5
+read -r x y < <(middle "$(pages cell 8)" "cell 8")
+pointer m "$x" "$y"
+ctrl_wheel() {
+    wtype -M ctrl -s 500 -m ctrl &
+    local keys=$!
+    sleep 0.2
+    pointer w "$1"
+    wait "$keys"
+}
+ctrl_wheel -1
+soon "Ctrl+wheel makes them larger" larger
+sleep 0.6
+read -r cx cy cw ch <<<"$(pages cell 8)"
+read -r ox oy < <(origin)
+expect "the page under the pointer stays under it" [ "$((y >= oy + cy && y <= oy + cy + ch))" = 1 ]
+ctrl_wheel 1
+soon "and back" eval '[ "$(pages sheet)" = "$sw $sh" ]'
+ctrl_wheel -1
+soon "larger once more" larger
+size_kept() { grep -q "\"pageGridSize\": $(pages percent)\b" "$W/state/dpdf/session.json"; }
+soon "the size is remembered" size_kept
+key 0 CTRL
+soon "usual size" eval '[ "$(pages percent)" = 100 ]'
+sleep 0.5
+
+count_of() { [ "$(pages order | wc -w)" = "$1" ]; }
+n=${#p[@]}
+# a long deck has cells only near the view, so their places aren't compared
+deck_is() {
+    wait_until "$1" 5 is_order "$2"
+    settled
+    expect "$1" same
+}
+click_cell 1
+key c CTRL
+click_cell 3
+key v CTRL
+wait_until "a pasted page" 5 count_of $((n + 1))
+settled
+expect "Ctrl+C and Ctrl+V put a copy after the selected page" [ "$(pages selected) $(pages current)" = "4 4" ]
+expect "paste: the window has the backend's order" same
+key z CTRL
+deck_is "one step undoes it" "$start"
+click_cell 1
+key x CTRL
+deck_is "Ctrl+X takes the page out" "${p[0]} ${p[*]:2}"
+soon "and offers to undo" says "1 page cut"
+click_cell 3
+key v CTRL
+deck_is "the same page comes back after the selected one" "${p[0]} ${p[*]:2:3} ${p[1]} ${p[*]:5}"
+key d CTRL
+wait_until "a duplicate" 5 count_of $((n + 1))
+settled
+expect "Ctrl+D duplicates the selection" [ "$(pages selected)" = 5 ]
+key z CTRL
+key z CTRL
+key z CTRL
+deck_is "undone" "$start"
+
+press_at_right() {
+    pointer m $(middle "$1" "$2")
+    pointer s 60
+    pointer r
+    sleep 0.5
+}
+press_at_right "$(pages cell 2)" "cell 2"
+expect "a right click opens the menu" [ -n "$(pages place page-duplicate)" ]
+shot cell-menu
+before=$(sizes)
+click page-rotateRight
+settled
+soon "its Rotate right turns that page" eval '[ "$(sizes | cut -d" " -f3)" = 540x960 ]'
+key z CTRL
+soon "undone" eval '[ "$(sizes)" = "$before" ]'
+
+rotate_from_more() {
+    click slot-more
+    sleep 0.4
+    click more-rotate
+    sleep 0.5
+    [ -z "${2:-}" ] || shot "$2"
+    click "more-$1"
+}
+all_turned() { ! sizes | grep -q 960x540; }
+rotate_from_more rotateAllLeft rotate-menu
+soon "All pages left turns them all" all_turned
+sleep 0.5
+shot slides-turned
+key z CTRL
+soon "one undo turns all back" eval '[ "$(sizes)" = "$before" ]'
+pages toggleGrid
+soon "the overview closes" eval '[ "$(pages open)" = 0 ]'
+pages view 5
+soon "on page 5" eval '[ "$(pages pageInView)" = 4 ]'
+rotate_from_more rotateRight
+soon "This page right turns the page being read" eval '[ "$(sizes | cut -d" " -f5)" = 540x960 ]'
+expect "and no other" [ "$(sizes | tr " " "\n" | grep -c 540x960)" = 1 ]
+key z CTRL
+soon "undone" eval '[ "$(sizes)" = "$before" ]'
+
+pages view 1
+soon "on page 1" eval '[ "$(pages pageInView)" = 0 ]'
+[ -n "$(pages thumb 1)" ] || key F9
+soon "the sidebar" eval '[ -n "$(pages thumb 1)" ]'
+sleep 0.6
+thumb_menu() { press_at_right "$(pages thumb "$1")" "thumbnail $1"; }
+thumb_menu 1
+expect "a thumbnail has the menu in edit mode" [ -n "$(pages place page-duplicate)" ]
+shot sidebar-menu
+click page-duplicate
+on_disk() { [ "$(backend | wc -w)" = "$1" ]; }
+soon "Duplicate there" on_disk $((n + 1))
+key z CTRL
+soon "undone" on_disk "$n"
+thumb_menu 1
+click page-cut
+soon "Cut there" on_disk $((n - 1))
+thumb_menu 2
+click page-paste
+soon "Paste after there" on_disk "$n"
+expect "it is the same page, after the one clicked" [ "$(backend | cut -d' ' -f1-4)" = "${p[0]} ${p[2]} ${p[3]} ${p[1]}" ]
+thumb_menu 1
+click page-delete
+soon "Delete there" on_disk $((n - 1))
+thumb_menu 0
+click page-blank
+soon "Insert blank page after there" on_disk "$n"
+for _ in 1 2 3 4; do key z CTRL; done
+soon "all undone" eval '[ "$(backend)" = "$start" ]'
+key e CTRL
+wait_until "browse mode" 5 eval '[ "$(pages mode)" = browse ]'
+thumb_menu 1
+expect "browsing has no page menu" [ -z "$(pages place page-duplicate)" ]
+key e CTRL
+wait_until "edit mode" 5 eval '[ "$(pages mode)" = edit ]'
+
+overview_shots() {
+    pdf=$2
+    open_pdf "$pdf"
+    [ "$(pages mode)" = edit ] || key e CTRL
+    wait_until "edit mode" 5 eval '[ "$(pages mode)" = edit ]'
+    pages view 3
+    sleep 0.5
+    grid_opens
+    shot "$1"
+    key Escape
+    sleep 0.3
+}
+cp "$W/pdfs/mixed.pdf" "$W/pdfs/shapes.pdf"
+cp "$W/pdfs/text.pdf" "$W/pdfs/long.pdf"
+for look in wide:1280:false narrow:480:false wide:1280:true narrow:480:true; do
+    IFS=: read -r name width light <<<"$look"
+    theme "$light"
+    size "$width" 830
+    shade=$([ "$light" = true ] && echo light || echo dark)
+    overview_shots "$name-$shade-slides" "$W/pdfs/slides.pdf"
+    overview_shots "$name-$shade-mixed" "$W/pdfs/shapes.pdf"
+    overview_shots "$name-$shade-portrait" "$W/pdfs/long.pdf"
+done
 kill "$PORTAL" 2>/dev/null
 finish

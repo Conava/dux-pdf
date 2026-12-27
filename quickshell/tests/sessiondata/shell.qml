@@ -15,7 +15,7 @@ ShellRoot {
         interval: 50
         running: true
         onTriggered: {
-            console.info(`start ${SessionData.sidebarWidth} ${SessionData.toolColor("draw")}`);
+            console.info(`start ${SessionData.sidebarWidth} ${SessionData.toolColor("draw")} ${SessionData.pageGridSize}`);
             other.setText(Quickshell.env("OTHER"));
             SessionData.windowWidth = 900;
             SessionData.setToolColor("draw", "#111111");

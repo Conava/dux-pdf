@@ -11,7 +11,7 @@ It takes the shell's colors, fonts, corners and motion, and works without the sh
 
 - **Read:** tabs, continuous scroll, search, links, thumbnails, table of contents and a list of comments. A file that another program changes is loaded again, and if you have unsaved changes the app asks first
 - **Annotate:** highlight, underline, strikeout, notes, freehand drawing and text boxes, with undo and redo
-- **Pages:** reorder, rotate, delete and insert pages, also from images and other PDFs, or start a new document
+- **Pages:** reorder, rotate, copy, delete and insert pages, also from images and other PDFs, or start a new document
 - **Properties:** title, author, subject and keywords
 
 Printing and filling in forms aren't there yet, see the [roadmap](docs/ROADMAP.md). The [feature list](docs/FEATURES.md) has the rest, with all keyboard shortcuts.

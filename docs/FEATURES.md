@@ -24,7 +24,9 @@ A document opens in browse mode, for reading and quick highlights. Edit mode has
 
 ## Pages
 
-- Reorder, rotate and delete pages in a grid.
+- Reorder, rotate and delete pages in an overview, with previews from small to large. It opens at the page you were reading.
+- Cut, copy, paste and duplicate pages, also from the menu of a page in the sidebar. Pages can be pasted within their document.
+- Rotate one page, the selected pages or all of them.
 - Insert blank pages, images and pages from other PDFs, or start a new document. Links and the table of contents come along, form fields don't yet.
 - Change title, author, subject and keywords.
 
@@ -50,12 +52,13 @@ A document opens in browse mode, for reading and quick highlights. Edit mode has
 | Ctrl+Tab, Ctrl+Shift+Tab, Alt+1 to Alt+9 | Next tab, previous tab, go to tab |
 | Ctrl+E | Switch between browse and edit mode |
 | Ctrl+F, F3, Shift+F3 | Search, next match, previous match |
-| Ctrl++ or Ctrl+=, Ctrl+-, Ctrl+wheel | Zoom |
+| Ctrl++ or Ctrl+=, Ctrl+-, Ctrl+wheel | Zoom, in the page overview the size of the previews |
 | Ctrl+0, Ctrl+1, Ctrl+2 | 100 %, fit width, fit page |
 | Ctrl+L, Left, Right | Go to page, previous page, next page |
 | Space, Shift+Space, Page Down, Page Up | Scroll by a screen |
 | Home, End | First page, end of the document |
-| Ctrl+A, Ctrl+C | Select all, copy |
+| Ctrl+A, Ctrl+C | Select all, copy text or, in the page overview, pages |
+| Ctrl+X, Ctrl+V, Ctrl+D | Cut, paste and duplicate pages in the overview |
 | V, H | Select tool, hand tool |
 | Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y | Undo, redo |
 | Alt+Enter | Properties |
@@ -63,4 +66,4 @@ A document opens in browse mode, for reading and quick highlights. Edit mode has
 | Escape | Close or leave what is open |
 
 Arrows move a selected annotation, Enter edits it and Delete removes it.
-In the page grid, Space marks a page, Shift with the arrows marks a range, Alt with the arrows moves pages, Enter opens a page and Delete removes the marked ones.
+In the page overview, Space marks a page, Shift with the arrows marks a range, Alt with the arrows moves pages, Enter opens a page and Delete removes the marked ones.

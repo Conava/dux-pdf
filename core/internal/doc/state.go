@@ -45,9 +45,9 @@ type Page struct {
 }
 
 type Override struct {
-	Index int
-	Annot Annot
-	Look  bool // the original must not be drawn any more
+	Index int   `json:"index"`
+	Annot Annot `json:"annot"`
+	Look  bool  `json:"look,omitzero"` // the original must not be drawn any more
 }
 
 // ids are the page ids to use again, nil for new ones.

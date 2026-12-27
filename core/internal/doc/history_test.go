@@ -209,7 +209,7 @@ func TestReplayOfAJournalThatDoesNotFit(t *testing.T) {
 	})
 	t.Run("refuses a broken line", func(t *testing.T) {
 		for name, line := range map[string]string{
-			"newer version":    `{"v":3,"action":"apply","type":"meta.set","op":{"title":"a"}}`,
+			"newer version":    `{"v":4,"action":"apply","type":"meta.set","op":{"title":"a"}}`,
 			"no version":       `{"action":"apply","type":"meta.set","op":{"title":"a"}}`,
 			"unknown action":   `{"v":1,"action":"jump"}`,
 			"unknown type":     `{"v":1,"action":"apply","type":"pages.burn","op":{}}`,

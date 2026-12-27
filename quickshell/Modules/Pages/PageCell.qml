@@ -13,6 +13,7 @@ Item {
     readonly property bool selected: grid.selection[pageId] === true
     readonly property bool lifted: grid.lifted[pageId] === true
     readonly property bool hovered: grid.hovered === pageId
+    readonly property bool here: grid.here === pageId
     readonly property bool focused: grid.current === pageId && grid.pagesFocused && grid.keyboardUsed
     readonly property color contentColor: selected ? Style.onSelectedContainer : Style.onSurfaceVariant
     readonly property int spatialDuration: Style.reduceMotion ? 0 : Style.expressiveDurations.expressiveDefaultSpatial
@@ -104,7 +105,7 @@ Item {
     scale: gone ? leaveScale + (1 - leaveScale) * presence : enterScale + (1 - enterScale) * presence
 
     Accessible.role: Accessible.ListItem
-    Accessible.name: I18n.tr("Page %1", "page thumbnail").arg(slot + 1)
+    Accessible.name: (here ? I18n.tr("Page %1, last read", "page thumbnail") : I18n.tr("Page %1", "page thumbnail")).arg(slot + 1)
     Accessible.selectable: true
     Accessible.selected: selected
     Accessible.focusable: true
@@ -237,19 +238,43 @@ Item {
             fit: root.grid.pictureWidth
             turn: (before, after) => root.grid.turnBetween(root.pageId, before, after)
         }
+
+        // where the user was reading
+        Loader {
+            anchors.fill: sheet
+            anchors.margins: -2 * Style.focusRingWidth
+            active: root.here
+            sourceComponent: Rectangle {
+                color: "transparent"
+                radius: Style.cornerRadiusXXS
+                border.width: Style.focusRingWidth
+                border.color: Style.primary
+            }
+        }
     }
 
-    StyledText {
+    Rectangle {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: Style.spacingS
-        text: root.slot + 1
-        font.pixelSize: Style.fontSizeMedium
-        font.features: ({
-                "tnum": 1
-            })
-        color: root.contentColor
-        Accessible.ignored: true
+        anchors.bottomMargin: Style.spacingXS
+        width: Math.max(height, number.implicitWidth + 2 * Style.spacingS)
+        height: number.implicitHeight + 2 * Style.spacingXXS
+        radius: Style.fullRadius(width, height)
+        color: root.here ? Style.primary : "transparent"
+
+        StyledText {
+            id: number
+
+            anchors.centerIn: parent
+            text: root.slot + 1
+            font.pixelSize: Style.fontSizeMedium
+            font.weight: root.here ? Style.fontWeightMedium : Font.Normal
+            font.features: ({
+                    "tnum": 1
+                })
+            color: root.here ? Style.buttonText : root.contentColor
+            Accessible.ignored: true
+        }
     }
 
     // made with the first selection, most pages never have one

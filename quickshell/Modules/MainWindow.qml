@@ -336,6 +336,12 @@ FloatingWindow {
             if (!EditState.putBack())
                 shownDocument.redo();
             return;
+        case "rotateLeft":
+        case "rotateRight":
+        case "rotateAllLeft":
+        case "rotateAllRight":
+            rotate(id.includes("All"), id.endsWith("Left") ? 270 : 90);
+            return;
         case "selectAll":
             if (gridOpen)
                 (gridLoader.item as PageGrid)?.selectAll();
@@ -343,8 +349,43 @@ FloatingWindow {
                 shownDocument.selectAllRequested();
             return;
         }
-        if (!gridOpen)
+        if (gridOpen)
+            runOnGrid(id);
+        else
             runOnPages(id);
+    }
+
+    function runOnGrid(id: string): void {
+        const grid = gridLoader.item as PageGrid;
+        switch (id) {
+        case "cut":
+        case "copy":
+        case "paste":
+        case "duplicate":
+            grid?.act(id);
+            return;
+        case "zoomIn":
+            grid?.zoomStep(1, null);
+            return;
+        case "zoomOut":
+            grid?.zoomStep(-1, null);
+            return;
+        case "zoomFull":
+            grid?.zoomTo(100, null);
+            return;
+        }
+    }
+
+    // the current page, in the overview the selected ones, or all pages
+    function rotate(all: bool, by: int): void {
+        if (!shownDocument.editing)
+            return;
+        const grid = gridLoader.item as PageGrid;
+        const ids = all ? shownDocument.pages.map(page => page[0]) : grid ? grid.targets() : [shownDocument.pages[pageView.currentPage]?.[0]].filter(id => id !== undefined);
+        if (grid)
+            grid.rotatePages(ids, by);
+        else
+            PageEdits.rotate(shownDocument, ids, by);
     }
 
     function runOnPages(id: string): void {

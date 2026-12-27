@@ -51,7 +51,50 @@ function readRange(text, count) {
     return parts.join(",");
 }
 
+// the sheet of a page at 100 %, of which the area counts for cards of any shape
+const sheetWidth = 148;
+const sheetHeight = 210;
+const smallestPercent = 60;
+const largestPercent = 300;
+
+// Height to width of the card: the middle one of the pages', so most of them leave little of it empty.
+function boxAspect(pages) {
+    const shapes = pages.map(page => Math.log(page[2] / page[1])).sort((a, b) => a - b);
+    if (shapes.length === 0)
+        return Math.SQRT2;
+    const middle = (shapes[(shapes.length - 1) >> 1] + shapes[shapes.length >> 1]) / 2;
+    return Math.max(0.5, Math.min(1.8, Math.exp(middle)));
+}
+
+function boxSize(aspect, percent) {
+    const side = Math.sqrt(sheetWidth * sheetHeight) * percent / 100;
+    return {
+        "width": side / Math.sqrt(aspect),
+        "height": side * Math.sqrt(aspect)
+    };
+}
+
+// One column less for a larger size and one more for a smaller one, so every step shows. grid: width, columns, gap,
+// pad beside a sheet, base is the sheet's width at 100 % and widest the most a sheet may take.
+function zoomedPercent(direction, percent, grid) {
+    const columns = grid.columns - direction;
+    if (columns < 1)
+        return percent;
+    const sheet = (grid.width - (columns - 1) * grid.gap) / columns - grid.pad;
+    const next = Math.floor(sheet / grid.base * 100);
+    if (next < smallestPercent || next > largestPercent || direction > 0 && sheet > grid.widest)
+        return percent;
+    return next;
+}
+
+// Returns the steps of a notch each that the wheel moved, and what is left over.
+function wheelSteps(pending, delta) {
+    const sum = (pending * delta < 0 ? 0 : pending) + delta;
+    const steps = Math.trunc(sum / 120) || 0;
+    return [steps, sum - steps * 120];
+}
+
 // the widths the backend offers
 function pictureWidth(width) {
-    return [160, 320, 640].find(offered => offered >= width) ?? 640;
+    return [160, 320, 640, 960, 1280].find(offered => offered >= width) ?? 1280;
 }

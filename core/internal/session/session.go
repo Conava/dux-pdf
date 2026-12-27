@@ -138,7 +138,13 @@ func (s *Session) Mutate(ctx context.Context, m Mutation, build func(env doc.Env
 	if err != nil {
 		return Result{}, err
 	}
-	op, err := build(s.env(ctx, state))
+	env := s.env(ctx, state)
+	env.Copied = func(page string, rev int) *doc.Page {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.history.Page(page, rev)
+	}
+	op, err := build(env)
 	if err != nil {
 		return Result{}, err
 	}

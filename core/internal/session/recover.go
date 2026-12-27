@@ -297,8 +297,8 @@ func (s *Session) openKept(ctx context.Context, f *recovery.Folder, content reco
 	needed, locked := s.remembered(), (*LockedError)(nil)
 	for _, entry := range content.Entries {
 		insert, ok := entry.Record.Op.(*doc.PagesInsert)
-		if !ok {
-			continue
+		if !ok || insert.Origin.Kind == doc.KindPages {
+			continue // copies take files that another entry brought
 		}
 		number, err := strconv.Atoi(strings.TrimPrefix(insert.Source, "s"))
 		if err != nil {

@@ -13,6 +13,8 @@ Singleton {
     property int windowHeight: 760
     property int sidebarWidth: defaultSidebarWidth
     property string sidebarView: "thumbs"
+    // percent of the usual size of the previews in the page overview
+    property int pageGridSize: 100
     // Annotation colors are document content and don't follow the theme.
     property var tools: ({
             "highlight": {
@@ -49,6 +51,7 @@ Singleton {
             "windowHeight": windowHeight,
             "sidebarWidth": sidebarWidth,
             "sidebarView": sidebarView,
+            "pageGridSize": pageGridSize,
             "tools": tools
         })
 
@@ -139,6 +142,7 @@ Singleton {
             windowWidth = _clamped(data.windowWidth, 420, 16384, windowWidth);
             windowHeight = _clamped(data.windowHeight, 320, 16384, windowHeight);
             sidebarWidth = _clamped(data.sidebarWidth, minSidebarWidth, maxSidebarWidth, sidebarWidth);
+            pageGridSize = _clamped(data.pageGridSize, 60, 300, pageGridSize);
             if (["thumbs", "toc", "annots"].includes(data.sidebarView))
                 sidebarView = data.sidebarView;
             for (const tool in tools) {

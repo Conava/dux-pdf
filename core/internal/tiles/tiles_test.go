@@ -550,6 +550,7 @@ func TestWhatIsDrawnForAWant(t *testing.T) {
 			{Page: "page", Rev: 1, Scale: 2}:                 {1024, 1024},
 			{Page: "page", Rev: 1, Scale: 2, Col: 1, Row: 2}: {976, 952},
 			{Page: "page", Rev: 1, Fit: 160}:                 {160, 240},
+			{Page: "page", Rev: 1, Fit: 1280}:                {1280, 1920},
 			{Page: "tall", Rev: 1, Fit: 320}:                 {128, 1280},
 			{Page: "thin", Rev: 1, Scale: 0.2}:               {100, 1},
 		}

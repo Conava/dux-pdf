@@ -20,22 +20,33 @@ Item {
         menu.openAt(Math.max(Style.spacingS, Math.min(at.x, width - menu.width - Style.spacingS)), at.y - menu.implicitHeight - Style.spacingXS);
     }
 
-    function blank(): void {
+    // without after, the new pages go to place()
+    function blank(after: var): void {
         Inserts.add(document, [
             {
                 "path": "",
                 "name": ""
             }
-        ], place(), false);
+        ], after ?? place(), false);
+    }
+
+    function image(after: var): void {
+        Inserts.pick(document, I18n.tr("Insert image", "title of the file dialog"), "image", after ?? place());
+    }
+
+    function pdf(after: var): void {
+        Inserts.pick(document, I18n.tr("Pages from PDF", "title of the dialog that inserts pages"), "pdf", after ?? place());
     }
 
     function attend(): void {
-        Inserts.attended = document;
+        if (!document)
+            return;
+        Inserts.attendant = root;
         Qt.callLater(root.showQuestion);
     }
 
     function showQuestion(): void {
-        if (question)
+        if (question && Inserts.attendant === root)
             dialog.ask(question);
     }
 
@@ -47,8 +58,8 @@ Item {
     }
     Component.onCompleted: attend()
     Component.onDestruction: {
-        if (Inserts.attended === document)
-            Inserts.attended = null;
+        if (Inserts.attendant === root)
+            Inserts.attendant = null;
     }
 
     Timer {
@@ -66,7 +77,7 @@ Item {
             text: I18n.tr("Blank page", "what to insert")
             onClicked: {
                 menu.close();
-                root.blank();
+                root.blank(undefined);
             }
         }
 
@@ -76,7 +87,7 @@ Item {
             text: I18n.tr("Image…", "what to insert, asks for a file")
             onClicked: {
                 menu.close();
-                Inserts.pick(root.document, I18n.tr("Insert image", "title of the file dialog"), "image", root.place());
+                root.image(undefined);
             }
         }
 
@@ -86,7 +97,7 @@ Item {
             text: I18n.tr("Pages from PDF…", "what to insert, asks for a file")
             onClicked: {
                 menu.close();
-                Inserts.pick(root.document, I18n.tr("Pages from PDF", "title of the dialog that inserts pages"), "pdf", root.place());
+                root.pdf(undefined);
             }
         }
     }

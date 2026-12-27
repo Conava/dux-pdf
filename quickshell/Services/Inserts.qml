@@ -10,7 +10,9 @@ Singleton {
 
     // the first one of each document is at work
     property var jobs: []
-    property PdfDocument attended: null
+    // whoever asks the questions for its document: the one that came last
+    property var attendant: null
+    readonly property PdfDocument attended: attendant?.document ?? null
 
     property var messages: []
 

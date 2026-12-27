@@ -8,8 +8,8 @@ import (
 	"slices"
 )
 
-// Version 1 had no dashes and callouts. Its records are read as they are.
-const recordVersion = 2
+// Version 1 had no dashes and callouts, version 2 no copies of pages. Their records are read as they are.
+const recordVersion = 3
 
 type Action string
 

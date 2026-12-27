@@ -114,11 +114,28 @@ func (c checker) entry(e Entry) bool {
 	for i, page := range insert.Pages {
 		pages[i] = page.ID
 	}
+	if insert.Origin.Kind == doc.KindPages {
+		// Copies take files that came with earlier entries.
+		known := func(page doc.InsertedPage) bool { return sourceID.MatchString(page.Source) && c[page.Source] }
+		return insert.Source == "" && !slices.ContainsFunc(insert.Pages, func(p doc.InsertedPage) bool { return !known(p) }) &&
+			c.copies(pages)
+	}
 	return sourceID.MatchString(insert.Source) && c.isNew(insert.Source) && c.pages(pages)
 }
 
 func (c checker) pages(ids []string) bool {
 	return !slices.ContainsFunc(ids, func(id string) bool { return !isPageID(id) || !c.isNew(id) })
+}
+
+// A page that was cut comes back with its id.
+func (c checker) copies(ids []string) bool {
+	for _, id := range ids {
+		if !isPageID(id) {
+			return false
+		}
+		c[id] = true
+	}
+	return true
 }
 
 func (c checker) isNew(id string) bool {

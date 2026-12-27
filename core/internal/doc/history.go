@@ -144,3 +144,24 @@ func (h *History) Operations() []Operation {
 	}
 	return ops
 }
+
+// Page is the page with that id and revision in the current state, or else in the nearest one that undo or redo reaches.
+func (h *History) Page(id string, rev int) *Page {
+	states := make([]*State, 0, len(h.steps)+1)
+	states = append(states, h.State())
+	for i := h.applied - 2; i >= 0; i-- {
+		states = append(states, h.steps[i].state)
+	}
+	if h.applied > 0 {
+		states = append(states, h.base)
+	}
+	for _, step := range h.steps[h.applied:] {
+		states = append(states, step.state)
+	}
+	for _, state := range states {
+		if page := state.Page(id); page != nil && page.Rev == rev {
+			return page
+		}
+	}
+	return nil
+}

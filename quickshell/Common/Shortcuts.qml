@@ -121,6 +121,21 @@ Singleton {
             "fieldKey": true
         },
         {
+            "id": "cut",
+            "keys": ["Ctrl+X"],
+            "fieldKey": true
+        },
+        {
+            "id": "paste",
+            "keys": ["Ctrl+V"],
+            "fieldKey": true
+        },
+        {
+            "id": "duplicate",
+            "keys": ["Ctrl+D"],
+            "fieldKey": true
+        },
+        {
             "id": "settings",
             "keys": ["Ctrl+,"]
         },

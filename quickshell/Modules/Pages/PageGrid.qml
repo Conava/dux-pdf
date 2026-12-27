@@ -21,17 +21,25 @@ FocusScope {
     readonly property string docId: document?.docId ?? ""
 
     readonly property real pixelRatio: Window.window?.devicePixelRatio ?? Screen.devicePixelRatio
-    readonly property real sheetWidth: 148
-    readonly property real sheetHeight: 210
+    // cards have the shape of the document's pages
+    readonly property real aspect: Logic.boxAspect(document?.pages ?? [])
+    readonly property real sizeFactor: compact ? 0.85 : 1
+    readonly property real sidePadding: compact ? Style.spacingM : Style.spacingXL
+    readonly property real minimumCellWidth: Logic.boxSize(aspect, SessionData.pageGridSize * sizeFactor).width + sidePadding
+    // a page is never so high that it can't be seen whole
+    readonly property real tallest: Math.max(210, flickable.height * 0.7)
+    readonly property real sheetWidth: Math.max(1, Math.floor(Math.min(cellWidth - sidePadding, tallest / aspect)))
+    readonly property real sheetHeight: Math.round(sheetWidth * aspect)
     readonly property real sheetTop: Style.spacingL
-    readonly property real minimumCellWidth: compact ? 150 : 184
     readonly property real margin: compact ? Style.spacingM : Style.spacingXL
     readonly property real gap: compact ? Style.spacingS : Style.spacingM
     readonly property int columns: Logic.columns(area.width - 2 * margin, minimumCellWidth, gap)
     readonly property real cellWidth: (area.width - 2 * margin - (columns - 1) * gap) / columns
     readonly property real cellHeight: sheetTop + sheetHeight + Style.spacingXL + Style.spacingL
     readonly property real fullHeight: heightFor(order.length)
-    readonly property int pictureWidth: Logic.pictureWidth(Math.round(sheetWidth * pixelRatio))
+    readonly property int sharpWidth: Logic.pictureWidth(Math.round(sheetWidth * pixelRatio))
+    // follows once the size has settled
+    property int pictureWidth: 0
     // with more pages than this on their way they fade in at their new places instead
     readonly property int mostGliding: 60
     readonly property int cellsPerFrame: 2
@@ -52,11 +60,15 @@ FocusScope {
     property bool keyboardUsed: false
     readonly property bool pagesFocused: pagesItem.activeFocus
     property string hovered: ""
+    // the page last read
+    property string here: ""
+    // the selection made when the overview opened, until the user makes one
+    property var opening: null
+    property int wheelRest: 0
 
     property var turns: ({})
     property var rotating: []
     property int moving: 0
-    property bool removing: false
 
     readonly property bool dragging: dragged.length > 0
     property var dragged: []
@@ -68,7 +80,6 @@ FocusScope {
     property int dropAt: -1
     property bool dropping: false
 
-    property string offer: ""
     property string wantedDocument: ""
     property string lastWants: ""
     property bool filling: false
@@ -340,7 +351,7 @@ FocusScope {
             extendTo(page);
         else if (modifiers & Qt.ControlModifier)
             toggle(page);
-        else if (selected.length === 1 && selection[page])
+        else if (selected.length === 1 && selection[page] && selection !== opening)
             selection = {};
         else
             selectOnly(page);
@@ -355,7 +366,8 @@ FocusScope {
             show(base, entries, true);
             return true;
         }
-        if (selected.length === 0)
+        // nothing was chosen yet, so there is nothing to leave before the overview
+        if (selected.length === 0 || selection === opening)
             return false;
         selection = {};
         return true;
@@ -373,48 +385,113 @@ FocusScope {
     }
 
     function rotate(by: int): void {
-        if (selected.length === 0)
+        rotatePages(selected, by);
+    }
+
+    function rotatePages(pages: var, by: int): void {
+        if (pages.length === 0)
             return;
         rotating = rotating.concat({
-            "pages": selected,
+            "pages": pages,
             "by": by
         });
         edit({
             "type": "pages.rotate",
-            "pages": selected,
+            "pages": pages,
             "by": by
         }, () => rotating = rotating.slice(1));
     }
 
     function remove(): void {
-        const pages = selected;
-        if (pages.length === 0 || removing)
-            return;
-        if (pages.length === order.length) {
-            ToastService.show(I18n.tr("Can't delete every page", "why deleting isn't possible"));
-            return;
-        }
-        removing = true;
-        edit({
-            "type": "pages.delete",
-            "pages": pages
-        }, answer => {
-            removing = false;
-            if (!answer.ok)
-                return;
-            const document = root.document;
-            offer = pages.length === 1 ? I18n.tr("1 page deleted", "toast") : I18n.tr("%1 pages deleted", "toast").arg(pages.length);
-            ToastService.show(offer, {
-                "actionLabel": I18n.tr("Undo", "action"),
-                "action": () => document.undo()
-            });
-        });
+        PageEdits.remove(document, selected, false);
     }
 
-    function withdrawOffer(): void {
-        if (offer !== "" && ToastService.active && ToastService.message === offer)
-            ToastService.dismiss();
-        offer = "";
+    // the selection, or else the page with the keyboard
+    function targets(): var {
+        return selected.length > 0 ? selected : current === "" ? [] : [current];
+    }
+
+    // selects new pages and brings them into view
+    function showNew(ids: var): void {
+        select(ids);
+        current = ids[0];
+        anchor = ids[0];
+        reveal(ids[0]);
+    }
+
+    function act(what: string): void {
+        const pages = targets();
+        if (pages.length === 0)
+            return;
+        const after = pages[pages.length - 1];
+        const life = root.life;
+        const took = ids => {
+            if (!life.over)
+                root.showNew(ids);
+        };
+        switch (what) {
+        case "cut":
+            PageEdits.cut(document, pages);
+            break;
+        case "copy":
+            PageEdits.copy(document, pages);
+            break;
+        case "paste":
+            PageEdits.paste(document, after, took);
+            break;
+        case "duplicate":
+            PageEdits.duplicate(document, pages, took);
+            break;
+        case "blank":
+            inserter.blank(after);
+            break;
+        case "image":
+            inserter.image(after);
+            break;
+        case "pdf":
+            inserter.pdf(after);
+            break;
+        case "rotateLeft":
+            rotatePages(pages, 270);
+            break;
+        case "rotateRight":
+            rotatePages(pages, 90);
+            break;
+        case "delete":
+            PageEdits.remove(document, pages, false);
+            break;
+        }
+    }
+
+    function zoomStep(direction: int, at: var): void {
+        zoomTo(Logic.zoomedPercent(direction, SessionData.pageGridSize, {
+            "width": area.width - 2 * margin,
+            "columns": columns,
+            "gap": gap,
+            "pad": sidePadding,
+            "base": Logic.boxSize(aspect, 100 * sizeFactor).width,
+            "widest": tallest / aspect
+        }), at);
+    }
+
+    // What is at that point of the view stays there, without one the current page if it is in view.
+    function zoomTo(percent: int, at: var): void {
+        if (percent === SessionData.pageGridSize || dragging || order.length === 0)
+            return;
+        let point = at;
+        if (!point) {
+            const slot = slots[current] ?? 0;
+            const y = slotY(slot) + cellHeight / 2 - flickable.contentY;
+            point = y > 0 && y < flickable.height ? Qt.point(slotX(slot) + cellWidth / 2, y) : Qt.point(area.width / 2, flickable.height / 2);
+        }
+        const slot = Logic.slotAt(point.x, point.y + flickable.contentY, root, order.length, I18n.isRtl);
+        const part = (point.y + flickable.contentY - slotY(slot)) / cellHeight;
+        flickable.stopMomentum();
+        scrolling.stop();
+        SessionData.pageGridSize = percent;
+        heldSlot = slot;
+        heldOffset = point.y - part * cellHeight;
+        holdPlace();
     }
 
     function move(pages: var, at: int): void {
@@ -623,7 +700,17 @@ FocusScope {
     }
     onColumnsChanged: {
         if (placed)
-            Qt.callLater(root.holdPlace);
+            replace.restart();
+    }
+    onCellHeightChanged: {
+        if (placed)
+            replace.restart();
+    }
+    onSharpWidthChanged: {
+        if (pictureWidth === 0)
+            pictureWidth = sharpWidth;
+        else
+            sharpen.restart();
     }
     onSuspendedChanged: refresh()
     onNearChanged: {
@@ -632,16 +719,22 @@ FocusScope {
     }
     onPictureWidthChanged: refresh()
     Component.onCompleted: {
+        pictureWidth = sharpWidth;
         sync(false);
         current = order[currentPage] ?? "";
         anchor = current;
+        here = current;
+        if (document?.editing && current !== "") {
+            select([current]);
+            opening = selection;
+        }
         placed = false;
         showFirst();
         focusPages();
     }
     Component.onDestruction: {
         life.over = true;
-        withdrawOffer();
+        PageEdits.withdraw();
         if (wantedDocument)
             Tiles.want(wantedDocument, "grid", 1, []);
     }
@@ -655,10 +748,7 @@ FocusScope {
                 root.closeRoom();
             if (pages.length === 0)
                 return;
-            root.select(pages);
-            root.current = pages[0];
-            root.anchor = pages[0];
-            root.reveal(pages[0]);
+            root.showNew(pages);
         }
     }
 
@@ -666,9 +756,6 @@ FocusScope {
         target: root.document
         function onPagesChanged() {
             root.sync(true);
-        }
-        function onRevChanged() {
-            root.withdrawOffer();
         }
     }
 
@@ -679,6 +766,21 @@ FocusScope {
     FrameAnimation {
         running: root.filling
         onTriggered: root.makeCells()
+    }
+
+    // A timer rather than Qt.callLater, which would still run while the grid goes away.
+    Timer {
+        id: replace
+
+        interval: 0
+        onTriggered: root.holdPlace()
+    }
+
+    Timer {
+        id: sharpen
+
+        interval: Timing.settle
+        onTriggered: root.pictureWidth = root.sharpWidth
     }
 
     Timer {
@@ -812,6 +914,18 @@ FocusScope {
                             scrolling.stop();
                             flickable.heldHeight = 0;
                             event.accepted = false;
+                        }
+                    }
+
+                    WheelHandler {
+                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                        acceptedModifiers: Qt.ControlModifier
+                        onWheel: event => {
+                            const [steps, rest] = Logic.wheelSteps(root.wheelRest, event.angleDelta.y);
+                            root.wheelRest = rest;
+                            const at = Qt.point(event.x, event.y - flickable.contentY);
+                            for (let i = 0; i < Math.abs(steps); i++)
+                                root.zoomStep(Math.sign(steps), at);
                         }
                     }
                 }
@@ -982,49 +1096,13 @@ FocusScope {
             place: () => root.selected[root.selected.length - 1] ?? root.order[root.order.length - 1] ?? null
         }
 
-        DMenu {
+        PageMenu {
             id: pageMenu
 
-            DMenuItem {
-                iconName: "rotate_left"
-                text: I18n.tr("Rotate left", "action")
-                onClicked: {
-                    pageMenu.close();
-                    root.rotate(270);
-                }
-            }
-
-            DMenuItem {
-                iconName: "rotate_right"
-                text: I18n.tr("Rotate right", "action")
-                onClicked: {
-                    pageMenu.close();
-                    root.rotate(90);
-                }
-            }
-
-            DMenuItem {
-                iconName: "note_add"
-                text: I18n.tr("Insert blank page", "action")
-                onClicked: {
-                    pageMenu.close();
-                    inserter.blank();
-                }
-            }
-
-            DMenuDivider {}
-
-            DMenuItem {
-                iconName: "delete"
-                text: I18n.tr("Delete", "action")
-                shortcutText: I18n.tr("Del", "name of the Delete key")
-                enabled: root.selected.length < root.order.length
-                danger: true
-                onClicked: {
-                    pageMenu.close();
-                    root.remove();
-                }
-            }
+            document: root.document
+            pages: root.selected
+            keys: true
+            onChosen: what => root.act(what)
         }
     }
 }

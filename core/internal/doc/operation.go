@@ -322,9 +322,16 @@ type Origin struct {
 	Range  string        `json:"range,omitempty"`
 }
 
+// InsertedPage is a page of a source. A copy of a page of the document also has what was changed on it, and its own
+// Source unless that is the one of the operation.
 type InsertedPage struct {
 	ID string `json:"id"`
 	SourcePage
+	Source   string     `json:"source,omitempty"`
+	Rotation int        `json:"rotation,omitzero"`
+	Added    []Annot    `json:"added,omitempty"`
+	Changed  []Override `json:"changed,omitempty"`
+	Deleted  []int      `json:"deleted,omitempty"`
 }
 
 type SourcePage struct {
@@ -352,15 +359,37 @@ func (op *PagesInsert) Apply(s *State, ids *IDs) (*State, Change, error) {
 	rev := ids.nextRev()
 	pages := make([]*Page, len(op.Pages))
 	created := make([]string, len(op.Pages))
+	taken := make(map[string]bool, len(s.Pages))
+	for _, page := range s.Pages {
+		taken[page.ID] = true
+	}
+	var annotated []string
 	for i, page := range op.Pages {
 		if page.Index < 0 || !page.Box.valid() {
 			return nil, Change{}, newError(CodeInvalid, "page %d to insert has no usable size", page.Index)
 		}
-		pages[i] = &Page{ID: page.ID, Source: op.Source, Index: page.Index, Box: page.Box, Rev: rev}
+		if page.ID == "" || taken[page.ID] {
+			return nil, Change{}, newError(CodeInvalid, "page id %q is empty or in use", page.ID)
+		}
+		taken[page.ID] = true
+		source := op.Source
+		if page.Source != "" {
+			source = page.Source
+		}
+		pages[i] = &Page{
+			ID: page.ID, Source: source, Index: page.Index, Box: page.Box, Rev: rev,
+			Rotation: page.Rotation, Added: page.Added, Changed: page.Changed, Deleted: page.Deleted,
+		}
 		created[i] = page.ID
+		for _, annot := range page.Added {
+			reserveID(annot.ID) // the ids of a copy's annotations are only in the record
+		}
+		if len(page.Added)+len(page.Changed) > 0 {
+			annotated = append(annotated, page.ID)
+		}
 	}
 	next := &State{Pages: slices.Concat(s.Pages[:target], pages, s.Pages[target:]), Meta: s.Meta}
-	return next, Change{Pages: true, Structure: true, Created: created}, nil
+	return next, Change{Pages: true, Structure: true, AnnotPages: annotated, Created: created}, nil
 }
 
 func (b Box) valid() bool {

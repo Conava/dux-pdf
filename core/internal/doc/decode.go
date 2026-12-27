@@ -32,11 +32,14 @@ type Env struct {
 	Annots     func(p *Page) ([]FileAnnot, error)
 	TextHeight func(a *Annot) (float64, error)
 	Insert     func(from InsertFrom) (Insertion, error)
+	// Copied is the page as it looked at that revision, nil when no state has it like that.
+	Copied func(page string, rev int) *Page
 }
 
 const (
 	KindBlank = "blank"
 	KindFile  = "file"
+	KindPages = "pages" // copies of pages the document has or had
 )
 
 type InsertFrom struct {
@@ -525,15 +528,25 @@ func decodePagesInsert(raw []byte, env Env) (Operation, error) {
 			Path     pathname.Path `json:"path"`
 			Password string        `json:"password"`
 			Range    string        `json:"range"`
+			Pages    []pageLook    `json:"pages"`
 		} `json:"from"`
 	}
 	if err := strict(raw, &wire); err != nil {
 		return nil, err
 	}
 	from := InsertFrom{Kind: wire.From.Kind, Size: A4, Path: string(wire.From.Path), Password: wire.From.Password, Range: wire.From.Range}
-	switch {
-	case !wire.After.given:
+	if !wire.After.given {
 		return nil, newError(CodeInvalid, "after is missing")
+	}
+	if from.Kind == KindPages {
+		if from.Path+from.Password+from.Range != "" || wire.From.Size != nil {
+			return nil, newError(CodeInvalid, "from doesn't describe pages to copy")
+		}
+		return copyOfPages(env, wire.After.id, wire.From.Pages)
+	}
+	switch {
+	case len(wire.From.Pages) > 0:
+		return nil, newError(CodeInvalid, "only copies name pages")
 	case from.Kind == KindBlank && from.Path+from.Password+from.Range != "",
 		from.Kind == KindFile && (from.Path == "" || wire.From.Size != nil),
 		from.Kind != KindBlank && from.Kind != KindFile:

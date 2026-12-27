@@ -639,7 +639,7 @@ page_entry() {
 }
 page_entry "Rotate right" '[ "$(narrow_page)" != "$width" ]'
 page_entry "Rotate left" '[ "$(narrow_page)" = "$width" ]'
-page_entry "Insert blank page" 'pages_are $((all + 1))'
+page_entry "Insert blank page after" 'pages_are $((all + 1))'
 page_entry "Delete" 'pages_are "$all"'
 insert_from() {
     sleep 0.8
