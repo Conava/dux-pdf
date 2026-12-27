@@ -12,8 +12,8 @@ import (
 
 type saveModule struct {
 	store *session.Store
-	// forget drops the previews of a file.
-	forget func(path string)
+	// forget drops the previews, in every window.
+	forget func()
 }
 
 func (m *saveModule) Routes(mux *ipc.Mux) {
@@ -36,7 +36,7 @@ func (m *saveModule) save(ctx context.Context, s *session.Session, p map[string]
 		return nil, err
 	}
 	if saved.Redacted != nil {
-		m.forget(saved.Path)
+		m.forget()
 		answer := saved.Redacted.Document()
 		answer["redacted"], answer["replaces"] = true, s.ID
 		return answer, nil

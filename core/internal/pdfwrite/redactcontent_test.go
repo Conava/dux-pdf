@@ -19,7 +19,7 @@ import (
 func strip(t *testing.T, data []byte, password string, areas [][4]float64, annots []int) *redacted {
 	t.Helper()
 	r := &redacted{t: t, engine: enginetest.Start(t, compiled), original: opening(t, data, password), password: password, areas: areas}
-	done, refused, err := Strip(t.Context(), r.original.Reader(), password, map[int][][4]float64{0: areas})
+	done, refused, _, err := Strip(t.Context(), r.original.Reader(), password, Stripping{Areas: map[int][][4]float64{0: areas}})
 	require.NoError(t, err)
 	require.Empty(t, refused)
 	redaction := Redaction{Content: done[0], Annots: annots}
@@ -27,7 +27,8 @@ func strip(t *testing.T, data []byte, password string, areas [][4]float64, annot
 		Encrypted: password != "", TakeMetadata: password != "", Redactions: map[int]Redaction{0: redaction},
 	})
 	require.NoError(t, err)
-	r.result = r.writtenAnew(opening(t, everyByte(t, r.prepared), password))
+	r.made = r.writtenAnew(opening(t, everyByte(t, r.prepared), password))
+	r.result = r.cleaned(r.made)
 	require.NoError(t, r.engine.With(t.Context(), r.original, engine.Interactive, func(d engine.Doc) error {
 		boxes, err := d.Pages()
 		for page := range boxes {
@@ -54,7 +55,7 @@ func (r *redacted) proof(result []byte) error {
 	if err := r.leftovers(result); err != nil {
 		return err
 	}
-	return engine.CheckRemoval(r.t.Context(), r.engine, r.original, 0, opening(r.t, result, r.password), 0, r.areas, r.traced[0].Redaction.Content.Changed)
+	return engine.CheckRemoval(r.t.Context(), r.engine, r.original, 0, opening(r.t, r.made, r.password), opening(r.t, result, r.password), 0, r.areas, r.traced[0].Redaction.Content.Changed, nil)
 }
 
 // around is what somebody marks who selects a word.
@@ -98,13 +99,13 @@ func TestOnlyWhatIsMarkedGoesFromAPageThatKeepsItsText(t *testing.T) {
 
 func TestAPageThatCanNotKeepItsTextIsRefusedWithoutAnyOfIt(t *testing.T) {
 	data := section(pdftest.Secrets(""))
-	done, refused, err := Strip(t.Context(), data, "", map[int][][4]float64{0: {pdftest.SecretArea}, 1: corner})
+	done, refused, _, err := Strip(t.Context(), data, "", Stripping{Areas: map[int][][4]float64{0: {pdftest.SecretArea}, 1: corner}})
 	require.NoError(t, err)
 	assert.Contains(t, done, 1)
 	assert.NotContains(t, done, 0)
 	require.ErrorIs(t, refused[0], removal.ErrUnsure)
 	assert.NotContains(t, refused[0].Error(), pdftest.SecretWord)
-	_, _, err = Strip(t.Context(), data, "", map[int][][4]float64{7: corner})
+	_, _, _, err = Strip(t.Context(), data, "", Stripping{Areas: map[int][][4]float64{7: corner}})
 	assert.Error(t, err, "no such page")
 }
 
@@ -160,4 +161,21 @@ func TestAFormThatStaysLosesWhatItListsWithoutShowingIt(t *testing.T) {
 	assert.NoError(t, r.proof(r.result))
 	assert.Empty(t, mentions(t, r.result, "", pdftest.SecretWord))
 	assert.Equal(t, "Shown by a form", r.text(r.result, 0))
+}
+
+// Moves that nothing is shown after tell where the removed letters were.
+func TestAPageWithTracesOfWhatWasRemovedIsRefused(t *testing.T) {
+	before := stripPage
+	t.Cleanup(func() { stripPage = before })
+	for traces, fine := range map[string]bool{"": true, "BT 7 0 Td 6 0 Td ET\n": false} {
+		stripPage = func(ctx context.Context, page removal.Page, areas []removal.Area) (removal.Result, error) {
+			result, err := before(ctx, page, areas)
+			result.Content = append(result.Content, traces...)
+			return result, err
+		}
+		done, refused, _, err := Strip(t.Context(), section(pdftest.PlainSecrets("")), "", Stripping{Areas: map[int][][4]float64{0: {pdftest.SecretArea}}})
+		require.NoError(t, err)
+		assert.Equal(t, fine, done[0] != nil)
+		assert.Equal(t, fine, refused[0] == nil)
+	}
 }

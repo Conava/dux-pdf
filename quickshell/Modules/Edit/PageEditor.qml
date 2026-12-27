@@ -3,6 +3,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import qs.Common
 import qs.DCommon.Common
+import "../../Common/PageContent.js" as Content
 import "EditLogic.js" as Logic
 
 Item {
@@ -14,6 +15,8 @@ Item {
 
     readonly property string tool: EditState.tool
     readonly property bool placing: ["note", "draw", "textbox"].includes(tool)
+    // text under the pointer is selected by the view, everywhere else a rectangle is drawn
+    readonly property bool redacting: tool === "redact"
     readonly property var pageSize: EditState.sizeOf(pageId)
     readonly property bool typingHere: EditState.typing?.page === pageId
     readonly property var chosen: EditState.chosen?.page === pageId ? EditState.chosen : null
@@ -30,6 +33,14 @@ Item {
             annots = annots.filter(annot => annot.kind === "textbox" && annot.id !== EditState.typing?.id);
         const found = Logic.hit(annots, x / toView, y / toView, pointer.tolerance / toView);
         return found && (tool === "textbox" || found.can.move) ? found : null;
+    }
+
+    function textAt(x: real, y: real): bool {
+        return Content.inQuads(view.overlays[pageId]?.lines ?? [], x / toView, y / toView);
+    }
+
+    function markAt(x: real, y: real): var {
+        return Logic.hit(EditState.annotsOf(pageId).filter(annot => annot.kind === "redact"), x / toView, y / toView, pointer.tolerance / toView);
     }
 
     function onText(annot: var, x: real, y: real): bool {
@@ -62,13 +73,13 @@ Item {
                 return under.can.comment ? Qt.IBeamCursor : Qt.ArrowCursor;
             if (under)
                 return under.can.move ? Qt.SizeAllCursor : Qt.ArrowCursor;
-            return EditState.typing ? Qt.ArrowCursor : root.placing ? Qt.CrossCursor : Qt.SizeAllCursor;
+            return EditState.typing ? Qt.ArrowCursor : root.placing || root.redacting ? Qt.CrossCursor : Qt.SizeAllCursor;
         }
         containmentMask: QtObject {
             function contains(point: point): bool {
                 if (point.x < 0 || point.y < 0 || point.x > pointer.width || point.y > pointer.height)
                     return false;
-                return root.placing || EditState.typing !== null || root.takenAt(point.x, point.y) !== null;
+                return root.placing || root.redacting && !root.textAt(point.x, point.y) || EditState.typing !== null || root.takenAt(point.x, point.y) !== null;
             }
         }
 
@@ -76,7 +87,7 @@ Item {
             const open = (EditState.card?.opened ?? false) || EditState.chosenBox !== null;
             EditState.choose(null);
             EditState.card?.close();
-            return open && root.tool !== "draw";
+            return open && !["draw", "redact"].includes(root.tool);
         }
 
         onPressed: mouse => {
@@ -131,7 +142,7 @@ Item {
             }
             if (grabbed)
                 EditState.drag((mouse.x - pressedAt.x) / root.toView, (mouse.y - pressedAt.y) / root.toView);
-            else if (root.tool === "textbox")
+            else if (root.tool === "textbox" || root.redacting)
                 outline.to = Qt.point(x, y);
         }
         onReleased: mouse => {
@@ -149,7 +160,13 @@ Item {
                 EditState.endStroke();
             else if (root.tool === "note")
                 EditState.addNote(root.pageId, from[0], from[1]);
-            else if (root.tool === "textbox")
+            else if (root.redacting) {
+                const mark = moved ? null : root.markAt(pressedAt.x, pressedAt.y);
+                if (moved)
+                    EditState.addArea(root.pageId, from, [outline.to.x / root.toView, outline.to.y / root.toView]);
+                else if (mark)
+                    root.view.annotationActivated(root.pageId, mark.id);
+            } else if (root.tool === "textbox")
                 EditState.placeBox(root.pageId, from, moved ? [outline.to.x / root.toView, outline.to.y / root.toView] : null, tolerance / root.toView);
             moved = false;
             grabbed = null;
@@ -181,10 +198,12 @@ Item {
         y: Math.min(pointer.pressedAt.y, to.y)
         width: Math.abs(to.x - pointer.pressedAt.x)
         height: Math.abs(to.y - pointer.pressedAt.y)
-        visible: pointer.pressed && pointer.moved && root.tool === "textbox"
-        color: Style.withAlpha(AnnotationKinds.accent, 0.12)
+        readonly property color line: root.redacting ? AnnotationKinds.redaction : AnnotationKinds.accent
+
+        visible: pointer.pressed && pointer.moved && (root.tool === "textbox" || root.redacting)
+        color: Style.withAlpha(line, 0.12)
         border.width: Style.outlineWidth
-        border.color: AnnotationKinds.accent
+        border.color: line
     }
 
     Loader {

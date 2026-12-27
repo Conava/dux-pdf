@@ -15,7 +15,10 @@ import (
 	"github.com/Conava/dux-pdf/core/internal/pdftest/await"
 )
 
-func init() { engine.Unhurried() }
+func init() {
+	engine.Unhurried()
+	engine.WithoutSystemFonts()
+}
 
 var (
 	mu      sync.Mutex

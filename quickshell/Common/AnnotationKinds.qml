@@ -12,6 +12,8 @@ Singleton {
     readonly property color paper: paperCode
     readonly property color ink: "#1d1b20"
     readonly property color accent: "#4c8dff"
+    // the same as the backend's outline of a mark
+    readonly property color redaction: "#b3261e"
     readonly property var colors: [
         {
             "color": "#ffd54a",
@@ -102,6 +104,8 @@ Singleton {
             return I18n.tr("Drawing", "annotation kind");
         case "textbox":
             return I18n.tr("Text box", "annotation kind");
+        case "redact":
+            return I18n.tr("Marked for redaction", "annotation kind");
         }
         return I18n.tr("Annotation", "annotation kind");
     }
@@ -126,8 +130,6 @@ Singleton {
             return I18n.tr("Insertion mark", "annotation kind");
         case "FileAttachment":
             return I18n.tr("Attached file", "annotation kind");
-        case "Redact":
-            return I18n.tr("Redaction", "annotation kind");
         }
         return name(annot?.kind ?? "");
     }
@@ -159,6 +161,8 @@ Singleton {
             return onPage ? I18n.tr("Drawings on this page", "menu entry that removes them") : I18n.tr("All drawings", "menu entry that removes them");
         case "textbox":
             return onPage ? I18n.tr("Text boxes on this page", "menu entry that removes them") : I18n.tr("All text boxes", "menu entry that removes them");
+        case "redact":
+            return onPage ? I18n.tr("Redaction marks on this page", "menu entry that removes them") : I18n.tr("All redaction marks", "menu entry that removes them");
         }
         return onPage ? I18n.tr("All annotations on this page", "menu entry that removes them") : I18n.tr("All annotations", "menu entry that removes them");
     }
@@ -178,6 +182,8 @@ Singleton {
             return one ? I18n.tr("1 drawing removed", "toast") : I18n.tr("%1 drawings removed", "toast").arg(count);
         case "textbox":
             return one ? I18n.tr("1 text box removed", "toast") : I18n.tr("%1 text boxes removed", "toast").arg(count);
+        case "redact":
+            return one ? I18n.tr("1 redaction mark removed", "toast") : I18n.tr("%1 redaction marks removed", "toast").arg(count);
         }
         return one ? I18n.tr("1 annotation removed", "toast") : I18n.tr("%1 annotations removed", "toast").arg(count);
     }
@@ -189,7 +195,9 @@ Singleton {
                 "strikeout": "strikethrough_s",
                 "note": "add_comment",
                 "ink": "draw",
-                "textbox": "text_fields"
+                "textbox": "text_fields",
+                // blank: keeps the place where RedactIcon is drawn
+                "redact": " "
             })[kind] ?? "comment";
     }
 }

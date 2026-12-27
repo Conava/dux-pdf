@@ -29,6 +29,12 @@ Singleton {
         send();
     }
 
+    // Something was removed from a file for good, so no picture stays. What is in view is made anew.
+    function forget(): void {
+        pictures = ({});
+        send();
+    }
+
     function send(): void {
         if (Backend.connected)
             Backend.call("preview.set", {
@@ -47,6 +53,10 @@ Singleton {
     }
 
     Component.onCompleted: Backend.subscribe("previews", event => {
+        if (event.forgotten) {
+            forget();
+            return;
+        }
         const next = Object.assign({}, pictures);
         next[key(event.path, event.read === true)] = event;
         pictures = next;

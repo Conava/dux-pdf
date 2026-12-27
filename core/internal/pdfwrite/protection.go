@@ -26,7 +26,7 @@ type Report struct {
 
 // Inspect reads with pdfcpu, so that PDFium isn't the only judge of what it wrote itself.
 func Inspect(ctx context.Context, data source, password string) (Report, error) {
-	return alone(ctx, func(ctx context.Context) (Report, error) {
+	return sharing(ctx, shareOf(data.Size()), func(ctx context.Context) (Report, error) {
 		f, err := read(ctx, data, password, model.LISTINFO)
 		if err != nil {
 			return Report{}, err

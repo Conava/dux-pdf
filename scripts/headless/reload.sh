@@ -37,7 +37,7 @@ QtObject {
         return find(content, item => item.objectName === name && item.visible);
     }
     function cover() {
-        return find(named("pageView"), item => item.takenAt !== undefined);
+        return find(named("pageView"), item => typeof item.takenAt === "string");
     }
 
     property IpcHandler handler: IpcHandler {

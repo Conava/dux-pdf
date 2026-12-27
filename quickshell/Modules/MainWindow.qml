@@ -30,7 +30,7 @@ FloatingWindow {
     readonly property bool compact: root.width < compactBelow
     readonly property real compactBelow: 720
     readonly property real dropAlpha: 0.9
-    readonly property bool dialogOpen: propertiesDialog.opened || saveFlow.opened || signatureDialog.opened || restrictedDialog.opened || reloadFlow.opened
+    readonly property bool dialogOpen: propertiesDialog.opened || saveFlow.opened || signatureDialog.opened || restrictedDialog.opened || reloadFlow.opened || redactDialog.opened
     // these need the window, even after the compositor closed it
     readonly property bool asking: (saveFlow.question !== null && saveFlow.question.kind !== "interrupted") || signatureDialog.visible
     property bool quitting: false
@@ -184,6 +184,8 @@ FloatingWindow {
     function requestClose(): void {
         quitting = true;
         const round = ++closeRound;
+        redactDialog.cancel();
+        redactDialog.close();
         finishTyping();
         propertiesDialog.finish();
         saveFlow.confirm(Documents.tabs, true, dropped => OwnSettings.whenStored(stored => {
@@ -256,9 +258,11 @@ FloatingWindow {
     }
 
     function dismiss(): void {
-        if (FormState.dismiss())
+        if (redactDialog.checking)
+            redactDialog.cancel();
+        else if (FormState.dismiss())
             return;
-        if (EditState.typing || EditState.held)
+        else if (EditState.typing || EditState.held)
             EditState.dismiss();
         else if (sidebarOverlaid && compact)
             sidebarOverlaid = false;
@@ -843,6 +847,7 @@ FloatingWindow {
                             compact: window.compact
                             shown: editLoader.wanted
                             onGone: editLoader.active = editLoader.wanted
+                            onApplyRequested: redactDialog.start(window.shownDocument)
                         }
                     }
 
@@ -1106,6 +1111,7 @@ FloatingWindow {
             anchors.bottomMargin: Style.buttonHeightM + Style.spacingXL * 2
             maximumWidth: (window.shownDocument && !window.settingsOpen ? stage.width : root.width) - Style.spacingL * 2
             message: ToastService.message
+            progress: ToastService.progress
             // the action may change the document, which the settings hide
             actionLabel: window.settingsOpen ? "" : ToastService.actionLabel
             // a dialog shows it above itself
@@ -1179,6 +1185,12 @@ FloatingWindow {
 
         SignatureDialog {
             id: signatureDialog
+        }
+
+        RedactDialog {
+            id: redactDialog
+
+            document: window.shownDocument
         }
 
         ReloadFlow {

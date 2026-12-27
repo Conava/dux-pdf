@@ -359,7 +359,8 @@ func TestAValueInThePropertiesIsTold(t *testing.T) {
 	s := openSecretForm(t, st)
 	edit(t, s, `{"type":"meta.set","title":"Letter to `+pdftest.SecretWord+`"}`)
 	mark(t, s, 0, pdftest.SecretFields)
-	assert.Equal(t, []string{"properties"}, apply(t, s).Stays.Found)
+	// A field on another page has the same value as one of those that go.
+	assert.Equal(t, []string{"properties", "fields"}, apply(t, s).Stays.Found)
 }
 
 // Old objects are found wherever the file has them, also where no program looks for a value.
@@ -377,21 +378,33 @@ func TestAnOldFieldOrLookThatIsStillInTheFileStopsTheSaving(t *testing.T) {
 			beforeProof = func(data []byte) []byte { return data }
 			s := openSecretForm(t, st)
 			mark(t, s, 0, pdftest.SecretFields)
-			apply(t, s)
-			beforeProof = func(data []byte) []byte {
+			putBack := func(data []byte) []byte {
 				ctx, _ := parsed(t, data, "")
 				ref, err := ctx.IndRefForNewObject(object)
 				require.NoError(t, err)
-				fieldDicts(ctx, "other")[0]["Older"] = *ref
+				if name == "its long value" {
+					fieldDicts(ctx, "other")[0]["RV"] = *ref
+				} else {
+					root, err := ctx.Catalog()
+					require.NoError(t, err)
+					form, err := ctx.DereferenceDict(root["AcroForm"])
+					require.NoError(t, err)
+					form["Fields"] = append(form["Fields"].(types.Array), *ref)
+				}
 				var out bytes.Buffer
 				require.NoError(t, api.WriteContext(t.Context(), ctx, &out))
 				return rewritten(t, out.Bytes(), "", "")
 			}
-			_, err := s.Save(t.Context(), SaveOptions{Path: s.Snapshot().Path})
 			if name == "nothing" {
+				beforeProof = putBack
+				apply(t, s)
+				s.StopRedactionCheck()
+				_, err := s.Save(t.Context(), SaveOptions{Path: s.Snapshot().Path})
 				require.NoError(t, err)
 				return
 			}
+			applyWithLeftover(t, s, putBack)
+			_, err := s.Save(t.Context(), SaveOptions{Path: s.Snapshot().Path})
 			require.Equal(t, CodeRedact, code(err))
 		})
 	}
@@ -404,8 +417,7 @@ func TestASignatureThatIsLeftOnACopyStopsTheSaving(t *testing.T) {
 	s := openSecretForm(t, st)
 	edit(t, s, copyOp(t, s.Snapshot().State.Pages[2].ID, s.Snapshot().State.Pages[1]))
 	mark(t, s, 0, pdftest.SecretFields)
-	apply(t, s)
-	beforeProof = func(data []byte) []byte {
+	applyWithLeftover(t, s, func(data []byte) []byte {
 		ctx, _ := parsed(t, data, "")
 		_, list := annotList(t, ctx, 4)
 		found := 0
@@ -421,7 +433,7 @@ func TestASignatureThatIsLeftOnACopyStopsTheSaving(t *testing.T) {
 		var out bytes.Buffer
 		require.NoError(t, api.WriteContext(t.Context(), ctx, &out))
 		return rewritten(t, out.Bytes(), "", "")
-	}
+	})
 	_, err := s.Save(t.Context(), SaveOptions{Path: s.Snapshot().Path})
 	require.Equal(t, CodeRedact, code(err))
 }
@@ -458,8 +470,7 @@ func TestAValueThatIsLeftStopsTheSaving(t *testing.T) {
 			beforeProof = func(data []byte) []byte { return data }
 			s := openSecretForm(t, st)
 			mark(t, s, 0, pdftest.SecretFields)
-			apply(t, s)
-			beforeProof = func(data []byte) []byte { return rewritten(t, data, change[0], change[1]) }
+			applyWithLeftover(t, s, func(data []byte) []byte { return rewritten(t, data, change[0], change[1]) })
 			_, err := s.Save(t.Context(), SaveOptions{Path: s.Snapshot().Path})
 			require.Equal(t, CodeRedact, code(err))
 			assert.NotContains(t, err.Error(), pdftest.SecretWord)

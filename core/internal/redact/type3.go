@@ -10,6 +10,40 @@ type type3 struct {
 	procs  Dict
 	names  [256]string
 	matrix matrix
+	// rawWidth is in the units of the drawings.
+	rawWidth func(code int) float64
+}
+
+// renumbered completes the dictionary of a new font.
+func (t *type3) renumbered(r *run, d, old Dict, order []*shown, names []string) error {
+	procs := Dict{}
+	// The height of a line, in the units of the drawings.
+	const under, over = -0.25, 0.95
+	box := rect{0, under / math.Abs(t.matrix[3]), 0, over / math.Abs(t.matrix[3])}
+	for i, s := range order {
+		if s.proc == nil {
+			continue
+		}
+		procs[Name(names[i])] = r.add(s.proc)
+		content, _ := r.unpacked(s.proc, maxOther)
+		if drawn, ok := r.boxOfDrawing(content, t.own); !ok {
+			box = rect{} // four zeros say that nothing is known
+		} else if box != (rect{}) && !drawn.empty() {
+			box = box.union(drawn)
+		}
+	}
+	if math.IsInf(box.y1, 0) {
+		box = rect{}
+	}
+	sides := boxOf(box)
+	d["CharProcs"], d["FontBBox"] = procs, Array{float64(sides[0]), float64(sides[1]), float64(sides[2]), float64(sides[3])}
+	d["FontMatrix"] = Array{t.matrix[0], t.matrix[1], t.matrix[2], t.matrix[3], t.matrix[4], t.matrix[5]}
+	name := untagged(r.name(r.dict(old["FontDescriptor"])["FontName"]))
+	if descriptor := r.descriptor(old["FontDescriptor"], name, &[4]int{}); descriptor != nil {
+		delete(descriptor, "FontBBox")
+		d["FontDescriptor"] = descriptor
+	}
+	return nil
 }
 
 func (t *type3) only(codes map[string]bool) Dict {
@@ -34,7 +68,12 @@ func (f *font) fromContent(s *scope) {
 		t.own = newScope(s.run, resources)
 	}
 	f.type3 = t
+	f.glyphNames = t.names
 	widths := f.simpleWidths(s.run, t.names)
+	t.rawWidth = func(code int) float64 {
+		width, _ := widths(code)
+		return width * 1000
+	}
 	f.width = func(code int) (float64, bool) {
 		width, ok := widths(code)
 		return width * 1000 * t.matrix[0], ok && t.matrix[1] == 0
@@ -57,6 +96,19 @@ func (f *font) fromContent(s *scope) {
 		}
 		return inkKnown, []rect{t.matrix.box(box)}
 	}
+}
+
+// boxOfDrawing is for a character that is known to be readable.
+func (r *run) boxOfDrawing(content []byte, s *scope) (box rect, ok bool) {
+	defer func() {
+		if problem, failed := recover().(failure); failed {
+			if r.ctx.Err() != nil || r.work < 0 {
+				panic(problem)
+			}
+			ok = false
+		}
+	}()
+	return r.drawnBox(content, s, 0)
 }
 
 // drawnBox returns how far a content stream without text reaches. ok is false when it has something else inside.

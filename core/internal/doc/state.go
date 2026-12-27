@@ -20,6 +20,9 @@ type State struct {
 	Meta  Meta
 	// Emptied are the fields that were redacted, also when no page has them any more.
 	Emptied []Emptied
+	// Struck are the pages of sources that something was redacted on, also when the document has none of them any more.
+	// Other pages of the source can still lead to what was on them.
+	Struck []StruckPage
 }
 
 type Meta struct {

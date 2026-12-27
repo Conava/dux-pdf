@@ -396,6 +396,7 @@ func (op *PagesInsert) Apply(s *State, ids *IDs) (*State, Change, error) {
 		}
 	}
 	next := s.with(slices.Concat(s.Pages[:target], pages, s.Pages[target:]))
+	next.strike(pages)
 	return next, Change{Pages: true, Structure: true, AnnotPages: annotated, Created: created}, nil
 }
 

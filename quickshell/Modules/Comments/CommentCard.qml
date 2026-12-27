@@ -6,6 +6,7 @@ import qs.DCommon.Common
 import qs.DCommon.Widgets
 import qs.Modules.View
 import qs.Services
+import qs.Widgets
 import "../Sidebar/SidebarLogic.js" as Logic
 
 Item {
@@ -384,6 +385,12 @@ Item {
                         name: AnnotationKinds.icon(root.annotation?.kind ?? "")
                         size: Style.iconSizeMedium
                         color: Style.onSurfaceVariant
+
+                        RedactIcon {
+                            visible: root.annotation?.kind === "redact"
+                            size: Style.iconSizeMedium
+                            color: Style.onSurfaceVariant
+                        }
                     }
 
                     StyledText {
@@ -478,7 +485,8 @@ Item {
 
                         width: parent.width
                         height: Math.min(contentHeight, Style.textEditHeight * 2, content.room)
-                        visible: !root.writable
+                        // a mark for redaction has no comment
+                        visible: !root.writable && root.annotation?.kind !== "redact"
                         clip: true
                         contentWidth: width
                         contentHeight: commentText.height

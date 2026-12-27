@@ -36,6 +36,8 @@ func write(dir string) error {
 	files["odd-values.pdf"] = pdftest.OddValues
 	files["colored.pdf"] = pdftest.ColoredFields
 	files["fields-and-links.pdf"] = pdftest.FieldsAndLinks
+	files["personal.pdf"] = func() []byte { return pdftest.Personal("Complaint of Mrs Oduya") }
+	files["secret-form.pdf"] = pdftest.SecretForm
 	for name, build := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), build(), 0o644); err != nil {
 			return err

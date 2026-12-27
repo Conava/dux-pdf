@@ -30,7 +30,7 @@ func TestAPageThatKeepsItsTextHasToKeepAllOfIt(t *testing.T) {
 		result := openFixture(t, pdfFile("<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Count 1/Kids[3 0 R]>>",
 			"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents 4 0 R/Resources<</Font<</F1 5 0 R/F2 6 0 R>>>>>>", pdfStream("", test.content),
 			"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>", "<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold>>"))
-		err := CheckRemoval(t.Context(), e, src, 0, result, 0, area, test.changed)
+		err := CheckRemoval(t.Context(), e, src, 0, result, result, 0, area, test.changed, nil)
 		if test.want == "" {
 			assert.NoError(t, err, name)
 		} else {

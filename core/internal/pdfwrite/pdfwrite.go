@@ -159,7 +159,7 @@ func (w *writer) relist(page int, d types.Dict, list types.Array) error {
 
 // before is what Inspect says about the file without the changes.
 func Append(ctx context.Context, data *io.SectionReader, password string, changes Changes) (out []byte, before Report, err error) {
-	out, err = alone(ctx, func(ctx context.Context) ([]byte, error) {
+	out, err = sharing(ctx, shareOf(data.Size()), func(ctx context.Context) ([]byte, error) {
 		w, err := open(ctx, data, password, changes.Encrypted)
 		if err != nil {
 			return nil, err

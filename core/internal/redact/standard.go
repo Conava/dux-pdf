@@ -2,6 +2,7 @@ package redact
 
 import (
 	_ "embed"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -19,6 +20,9 @@ var (
 	symbolTable string
 	//go:embed standard/dingbats.txt
 	dingbatsTable string
+	// The other names that fonts for formulas and for Cyrillic have for their characters.
+	//go:embed standard/names.txt
+	moreNames string
 )
 
 type face struct {
@@ -37,9 +41,11 @@ func (f *face) width(name string) (float64, bool) {
 
 type tables struct {
 	std, mac, win    [256]string
+	doc              [256]string // only what is different in texts outside of pages
 	unicode          map[string]int
 	latin            [6]face
 	symbol, dingbats face
+	names            map[string]bool // of characters
 }
 
 var standard = sync.OnceValue(func() *tables {
@@ -67,7 +73,20 @@ var standard = sync.OnceValue(func() *tables {
 			t.win[i] = "bullet"
 		}
 	}
+	for start, names := range map[int]string{
+		0x18: "breve caron circumflex dotaccent hungarumlaut ogonek ring tilde",
+		0x80: "bullet dagger daggerdbl ellipsis emdash endash florin fraction guilsinglleft guilsinglright minus perthousand " +
+			"quotedblbase quotedblleft quotedblright quoteleft quoteright quotesinglbase trademark fi fl Lslash OE Scaron " +
+			"Ydieresis Zcaron dotlessi lslash oe scaron zcaron",
+		0xa0: "Euro",
+	} {
+		copy(t.doc[start:], strings.Fields(names))
+	}
 	t.symbol, t.dingbats = coded(symbolTable), coded(dingbatsTable)
+	t.names = map[string]bool{}
+	for _, name := range slices.Concat(strings.Fields(moreNames), slices.Collect(maps.Keys(t.unicode)), slices.Collect(maps.Keys(t.symbol.widths))) {
+		t.names[name] = true
+	}
 	return t
 })
 
@@ -128,3 +147,32 @@ func unicodeOf(name string) int {
 }
 
 func macCode(name string) int { return slices.Index(standard().mac[:], name) }
+
+// IsStandard says whether every program has the font.
+func IsStandard(name string) bool { return !tag.MatchString(name) && standardFace(Name(name)) != nil }
+
+// IsUsual says whether a code stands for this character in one of the encodings that all programs know.
+func IsUsual(code int, name string) bool {
+	if code < 0 || code > 255 {
+		return false
+	}
+	t := standard()
+	return name == t.std[code] || name == t.mac[code] || name == t.win[code] || name == t.doc[code]
+}
+
+var (
+	codedName = regexp.MustCompile(`^(uni[0-9A-F]{4}|u[0-9A-F]{4,6}|afii\d{5})$`)
+	accented  = regexp.MustCompile(`^[A-Za-z]{1,2}(acute|grave|breve|caron|cedilla|circumflex|dieresis|macron|ogonek|tilde|ring|dotaccent|commaaccent|` +
+		`hungarumlaut|slash|bar|cross|croat|dotbelow|hookabove|horn)+$`)
+	variantOf = regexp.MustCompile(`\.(alt|c2sc|case|cyr|dnom|fina|fitted|init|isol|lf|lnum|medi|new|numr|oldstyle|onum|osf|pnum|sc|small|smcp|sups|swsh|tf|tnum|ts1)$`)
+)
+
+// neutral says whether a name is one that fonts have for a character. Any other can be made from a text, or count the
+// glyphs.
+func neutral(name string) bool {
+	parts := strings.Split(variantOf.ReplaceAllString(name, ""), "_")
+	const longest = 3 // like f_f_i
+	return len(parts) <= longest && !slices.ContainsFunc(parts, func(part string) bool {
+		return !standard().names[part] && !codedName.MatchString(part) && !accented.MatchString(part)
+	})
+}

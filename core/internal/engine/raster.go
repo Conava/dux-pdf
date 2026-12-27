@@ -229,16 +229,19 @@ const (
 // CheckRedaction draws and reads both pages again. It fails when something is left in an area, and when the rest looks
 // different. Annotations don't count.
 func CheckRedaction(ctx context.Context, e Engine, original *Source, from int, result *Source, to int, areas [][4]float64) error {
-	return checkRedaction(ctx, e, original, from, result, to, areas, nil, false)
+	return checkRedaction(ctx, e, original, from, nil, result, to, areas, nil, nil)
 }
 
-// CheckRemoval is CheckRedaction for a page that isn't a picture. It fails too when text outside of the areas is gone.
-// changed has places that may look different.
-func CheckRemoval(ctx context.Context, e Engine, original *Source, from int, result *Source, to int, areas, changed [][4]float64) error {
-	return checkRedaction(ctx, e, original, from, result, to, areas, changed, true)
+// CheckRemoval is CheckRedaction for a page that isn't a picture. It fails too when text outside of the areas is gone
+// from before, which has the same pages as result, only with the old numbers of characters. Some fonts don't say what
+// their characters mean, and then programs take these numbers for it. changed has places that may look different, and
+// unseen those of removed letters that weren't visible.
+func CheckRemoval(ctx context.Context, e Engine, original *Source, from int, before, result *Source, to int, areas, changed, unseen [][4]float64) error {
+	return checkRedaction(ctx, e, original, from, before, result, to, areas, changed, unseen)
 }
 
-func checkRedaction(ctx context.Context, e Engine, original *Source, from int, result *Source, to int, areas, changed [][4]float64, text bool) error {
+func checkRedaction(ctx context.Context, e Engine, original *Source, from int, readable, result *Source, to int, areas, changed, unseen [][4]float64) error {
+	text := readable != nil
 	areas, err := orderedAreas(areas)
 	if err != nil {
 		return err
@@ -262,13 +265,22 @@ func checkRedaction(ctx context.Context, e Engine, original *Source, from int, r
 			if err != nil {
 				return look{}, err
 			}
-			l.count(page, slices.Concat(areas, changed))
+			l.count(page, slices.Concat(areas, changed, unseen))
 		}
 		err = l.draw(ctx, g, from, box.Rotation)
 		return l, err
 	})
 	if err != nil {
 		return err
+	}
+	if text {
+		read, err := onDocument(ctx, e, readable, func(g guarded) (PageText, error) { return g.Text(to) })
+		if err != nil {
+			return err
+		}
+		if before.lacks(read) {
+			return errors.New("a character outside of the redacted areas is gone")
+		}
 	}
 	after, err := onDocument(ctx, e, result, func(g guarded) (look, error) {
 		box, err := g.Box(to)
@@ -289,9 +301,6 @@ func checkRedaction(ctx context.Context, e Engine, original *Source, from int, r
 			if (b[0] < b[2] || b[1] < b[3]) && inside((b[0]+b[2])/2, (b[1]+b[3])/2, areas) {
 				return look{}, errors.New("a character is left in a redacted area")
 			}
-		}
-		if before.lacks(text) {
-			return look{}, errors.New("a character outside of the redacted areas is gone")
 		}
 		l := look{pixelSize: before.pixelSize, covered: before.covered, block: before.block}
 		err = l.draw(ctx, g, to, box.Rotation)
@@ -391,17 +400,25 @@ func (l *look) draw(ctx context.Context, d Doc, page, turned int) error {
 	blocks := across * ((l.h + l.block - 1) / l.block)
 	l.sums, l.counts = make([][3]int, blocks), make([]int, blocks)
 	return l.bands(ctx, d, page, turned, func(top int, pixels []byte) error {
-		for i := range len(pixels) / 4 {
-			x, y := i%l.w, top+i/l.w
-			b, g, r := pixels[4*i], pixels[4*i+1], pixels[4*i+2]
-			switch l.covered[y*l.w+x] {
-			case covered:
-				l.bright = l.bright || max(r, g, b) > mostLeft
-			case uncovered:
-				block := y/l.block*across + x/l.block
-				l.counts[block]++
-				sum := &l.sums[block]
-				sum[0], sum[1], sum[2] = sum[0]+int(r), sum[1]+int(g), sum[2]+int(b)
+		for y := range len(pixels) / 4 / l.w {
+			row, how := pixels[4*y*l.w:][:4*l.w], l.covered[(top+y)*l.w:][:l.w]
+			for from := 0; from < l.w; from += l.block {
+				count, sum := 0, [3]int{}
+				for x := from; x < min(from+l.block, l.w); x++ {
+					b, g, r := row[4*x], row[4*x+1], row[4*x+2]
+					switch how[x] {
+					case covered:
+						l.bright = l.bright || max(r, g, b) > mostLeft
+					case uncovered:
+						count++
+						sum[0], sum[1], sum[2] = sum[0]+int(r), sum[1]+int(g), sum[2]+int(b)
+					}
+				}
+				block := (top+y)/l.block*across + from/l.block
+				l.counts[block] += count
+				for i := range sum {
+					l.sums[block][i] += sum[i]
+				}
 			}
 		}
 		return nil

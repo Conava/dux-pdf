@@ -1,9 +1,7 @@
 package redact
 
 import (
-	"fmt"
 	"math"
-	"slices"
 	"strings"
 )
 
@@ -69,6 +67,12 @@ type font struct {
 	read    bool
 	broken  bool
 	type3   *type3
+	// What a new font is made from. glyphOf returns the place in the program, and whether all programs take that one.
+	program    *program
+	glyphNames [256]string
+	glyphOf    func(r *run, code int) (index int, certain bool)
+	descendant any
+	down       func(cid int) [3]float64 // the measures of text from top to bottom
 }
 
 func (s *scope) load(value any) *font {
@@ -127,8 +131,9 @@ func (f *font) next(r *run, text []byte) glyph {
 
 func (f *font) simple(r *run) {
 	names, embedded := f.names(r)
-	f.width = f.simpleWidths(r, names)
+	f.width, f.glyphNames = f.simpleWidths(r, names), names
 	program := r.program(f.dict["FontDescriptor"])
+	f.program = program
 	if program == nil {
 		return
 	}
@@ -140,6 +145,67 @@ func (f *font) simple(r *run) {
 	f.draw = func(r *run, code int) (ink, []rect) {
 		return program.drawn(r, program.candidates(r, code, names[code], embedded, trueType))
 	}
+	f.glyphOf = func(r *run, code int) (int, bool) {
+		all := program.candidates(r, code, names[code], embedded, trueType)
+		if len(all) == 1 {
+			return all[0], true
+		}
+		return f.likely(r, code, all), false
+	}
+}
+
+// likely picks one of the glyphs that programs may take for a code, in the way that most of them do.
+func (f *font) likely(r *run, code int, all []int) int {
+	p, name := f.program, f.glyphNames[code]
+	flags := int(r.number(r.dict(f.dict["FontDescriptor"])["Flags"], 0))
+	base := baseEncoding(r, f)
+	_, changed := r.get(f.dict["Encoding"]).(Dict)
+	byKind := func(platform, encoding int) *codeMap {
+		for i := range p.maps {
+			if p.maps[i].platform == platform && p.maps[i].encoding == encoding {
+				return &p.maps[i]
+			}
+		}
+		return nil
+	}
+	try := func(m *codeMap, codes ...int) int {
+		for _, c := range codes {
+			if m != nil && c > 0 {
+				if index := m.glyph(r, c); index != 0 {
+					return index
+				}
+			}
+		}
+		return 0
+	}
+	const nonsymbolic = 32
+	symbols := []int{code, 0xf000 + code, 0xf100 + code, 0xf200 + code}
+	if flags&nonsymbolic != 0 || (base == "WinAnsiEncoding" || base == "MacRomanEncoding") && !changed {
+		unicode, mac := byKind(3, 1), byKind(1, 0)
+		index := 0
+		switch {
+		case unicode != nil:
+			index = try(unicode, unicodeOf(name))
+		case mac != nil && name != "":
+			index = try(mac, macCode(name))
+		default:
+			index = try(byKind(3, 0), symbols...)
+		}
+		if index == 0 {
+			index = p.byName[name]
+		}
+		if index != 0 {
+			return index
+		}
+		return all[0]
+	}
+	if index := try(byKind(3, 0), symbols...); index != 0 {
+		return index
+	}
+	if index := try(byKind(1, 0), code); index != 0 {
+		return index
+	}
+	return all[0]
 }
 
 // names returns the name of the glyph for each code. own is true when the font in the file decides about those that
@@ -218,6 +284,7 @@ func (f *font) composite(r *run) {
 		return
 	}
 	d := r.dict(inner[0])
+	f.descendant = inner[0]
 	varies := false
 	switch encoding := r.get(f.dict["Encoding"]).(type) {
 	case Name:
@@ -252,12 +319,69 @@ func (f *font) composite(r *run) {
 		}
 		return usual / 1000, !varies || len(widths) == 0
 	}
+	if f.vertical {
+		if f.down, ok = r.cidHeights(d, func(cid int) float64 {
+			width, _ := f.width(cid)
+			return width * 1000
+		}); !ok {
+			f.opaque = true
+			return
+		}
+	}
 	f.compositeInk(r, d, varies)
+}
+
+// cidHeights reads how far each character goes down, and where its two starts are apart.
+func (r *run) cidHeights(d Dict, width func(cid int) float64) (func(cid int) [3]float64, bool) {
+	usual, ok := r.numbers(d["DW2"], 2)
+	if !ok {
+		usual = []float64{880, -1000}
+	}
+	found := map[int][3]float64{}
+	list, _ := get[Array](r, d["W2"])
+	for i := 0; i < len(list); {
+		first := int(r.number(list[i], -1))
+		if i+1 == len(list) || first < 0 || first > 0xffff {
+			return nil, false
+		}
+		if values, ok := get[Array](r, list[i+1]); ok {
+			r.spend(len(values))
+			for j := 0; j+2 < len(values); j += 3 {
+				three, ok := r.numbers(values[j:j+3], 3)
+				if !ok {
+					return nil, false
+				}
+				found[first+j/3] = [3]float64(three)
+			}
+			i += 2
+			continue
+		}
+		if i+4 >= len(list) {
+			return nil, false
+		}
+		last := int(r.number(list[i+1], -1))
+		three, ok := r.numbers(list[i+2:i+5], 3)
+		if !ok || last < first || last > 0xffff {
+			return nil, false
+		}
+		r.spend(last - first)
+		for cid := first; cid <= last; cid++ {
+			found[cid] = [3]float64(three)
+		}
+		i += 5
+	}
+	return func(cid int) [3]float64 {
+		if three, ok := found[cid]; ok {
+			return three
+		}
+		return [3]float64{usual[1], width(cid) / 2, usual[0]}
+	}, true
 }
 
 func (f *font) compositeInk(r *run, d Dict, varies bool) {
 	unknown := func(*run, int) (ink, []rect) { return inkUnknown, nil }
 	program := r.program(d["FontDescriptor"])
+	f.program = program
 	if program == nil {
 		return
 	}
@@ -271,7 +395,7 @@ func (f *font) compositeInk(r *run, d Dict, varies bool) {
 			return
 		}
 	}
-	f.draw = func(r *run, cid int) (ink, []rect) {
+	f.glyphOf = func(_ *run, cid int) (int, bool) {
 		index := cid
 		switch {
 		case program.byCID != nil:
@@ -284,6 +408,10 @@ func (f *font) compositeInk(r *run, d Dict, varies bool) {
 				index = int(toGlyph[2*cid])<<8 | int(toGlyph[2*cid+1])
 			}
 		}
+		return index, true
+	}
+	f.draw = func(r *run, cid int) (ink, []rect) {
+		index, _ := f.glyphOf(r, cid)
 		return program.drawn(r, []int{index})
 	}
 }
@@ -376,34 +504,12 @@ func (s *scope) withoutRemoved(use *fontUse) any {
 	if use.meaning == nil {
 		return d
 	}
-	codes := make([]string, 0, len(use.codes))
-	lengths := map[int]bool{}
+	left := map[string]String{}
 	for code := range use.codes {
-		if _, ok := use.meaning[codeNumber(code)]; ok {
-			codes = append(codes, code)
-			lengths[len(code)] = true
+		if text, ok := use.meaning[codeNumber(code)]; ok {
+			left[code] = text
 		}
 	}
-	slices.Sort(codes)
-	var b strings.Builder
-	b.WriteString("/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n" +
-		"/CIDSystemInfo <</Registry (Adobe) /Ordering (UCS) /Supplement 0>> def\n" +
-		"/CMapName /Adobe-Identity-UCS def /CMapType 2 def\n")
-	fmt.Fprintf(&b, "%d begincodespacerange\n", len(lengths))
-	for length := range 5 {
-		if lengths[length] {
-			fmt.Fprintf(&b, "<%s> <%s>\n", strings.Repeat("00", length), strings.Repeat("FF", length))
-		}
-	}
-	b.WriteString("endcodespacerange\n")
-	for part := range slices.Chunk(codes, 100) {
-		fmt.Fprintf(&b, "%d beginbfchar\n", len(part))
-		for _, code := range part {
-			fmt.Fprintf(&b, "<%X> <%X>\n", code, []byte(use.meaning[codeNumber(code)]))
-		}
-		b.WriteString("endbfchar\n")
-	}
-	b.WriteString("endcmap CMapName currentdict /CMap defineresource pop end end\n")
-	d["ToUnicode"] = s.add(packed(Dict{}, []byte(b.String())))
+	d["ToUnicode"] = s.add(packed(Dict{}, meaningTable(left)))
 	return d
 }

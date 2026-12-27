@@ -37,6 +37,8 @@ Item {
     // {page, index, box}: where the current match was before the search started again, page as it was then
     property var place: null
     property var searchedPages: []
+    // pagesKey() at the start of the search
+    property string searchedKey: ""
 
     // only known once the search has wrapped
     readonly property int position: current < ahead ? total - ahead + current : current - ahead
@@ -86,6 +88,7 @@ Item {
             place = null;
         jumps = jump;
         searchedPages = pages;
+        searchedKey = pagesKey();
         fromPage = view?.currentPageId ?? "";
         send();
     }
@@ -121,12 +124,14 @@ Item {
     }
 
     function followPages(): void {
-        if (opened && pagesKey(pages) !== pagesKey(searchedPages))
+        if (opened && pagesKey() !== searchedKey)
             start(false);
     }
 
-    function pagesKey(pages: var): string {
-        return pages.map(page => [page[0], page[1], page[2], page[4]].join()).join(";");
+    // What the matches depend on. A redaction takes text off a page, so once there is one, how a page looks counts too.
+    function pagesKey(): string {
+        const redacted = document?.needsName ?? false;
+        return pages.map(page => [page[0], page[1], page[2], page[4], redacted ? page[3] : ""].join()).join(";");
     }
 
     function forget(): void {
@@ -210,7 +215,7 @@ Item {
         typing.stop();
         start(false);
     }
-    // Matches are places on pages. A change on a page alone doesn't move its text.
+    // Matches are places on pages. An annotation on a page doesn't move its text.
     onPagesChanged: Qt.callLater(followPages)
 
     Connections {

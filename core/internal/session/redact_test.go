@@ -282,6 +282,23 @@ func withLeftover(data []byte) []byte {
 	return slices.Concat(data[:table], []byte(word), head, fmt.Appendf(nil, "startxref\n%d\n%%%%EOF\n", start+len(word)))
 }
 
+// applyWithLeftover has the check refuse a file with something put back. Then it applies the marks as if nothing were
+// wrong, and leaves a document whose next save has to make the file itself, again with something put back.
+func applyWithLeftover(t *testing.T, s *Session, putBack func(data []byte) []byte) {
+	t.Helper()
+	beforeProof = putBack
+	_, err := s.CheckRedaction(t.Context())
+	require.Equal(t, CodeRedact, code(err), "the check")
+	assert.NotContains(t, err.Error(), pdftest.SecretWord)
+	require.Nil(t, s.proven, "no save may take a refused file")
+	beforeProof = func(data []byte) []byte { return data }
+	apply(t, s)
+	require.NotNil(t, s.proven)
+	s.StopRedactionCheck()
+	require.Nil(t, s.proven)
+	beforeProof = putBack
+}
+
 func TestNothingIsWrittenWhenSomethingIsLeft(t *testing.T) {
 	t.Cleanup(func() { beforeProof = func(data []byte) []byte { return data } })
 	for name, data := range map[string][]byte{"keeps its text": pdftest.PlainSecrets(""), "becomes a picture": pdftest.Secrets("")} {
@@ -290,8 +307,7 @@ func TestNothingIsWrittenWhenSomethingIsLeft(t *testing.T) {
 			st := saveStore(t)
 			s := openEditing(t, st, data, "")
 			mark(t, s, 0, pdftest.SecretArea)
-			apply(t, s)
-			beforeProof = withLeftover
+			applyWithLeftover(t, s, withLeftover)
 			own, other := s.Snapshot().Path, filepath.Join(t.TempDir(), "new.pdf")
 			for _, path := range []string{own, other} {
 				_, err := s.Save(t.Context(), SaveOptions{Path: path})
@@ -430,7 +446,7 @@ func TestTheCheckSaysWhatStays(t *testing.T) {
 	found, err := s.CheckRedaction(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, []CheckedPage{{s.Snapshot().State.Pages[0].ID, true}}, found.Pages)
-	assert.Equal(t, Stays{Properties: true, Layers: true, Found: []string{}}, found.Stays)
+	assert.Equal(t, Stays{Properties: true, Found: []string{}, Pages: []string{}}, found.Stays, "the layer was only on the redacted page")
 	assert.Equal(t, 2, s.Snapshot().Rev, "it changes nothing")
 	assert.True(t, slices.ContainsFunc(sent.all(), func(event map[string]any) bool {
 		return event["topic"] == "redact" && event["docId"] == s.ID && event["pages"] == 1
@@ -439,7 +455,7 @@ func TestTheCheckSaysWhatStays(t *testing.T) {
 	edit(t, s, `{"type":"meta.set","title":"About `+strings.ToUpper(pdftest.SecretWord)+`"}`)
 	found, err = s.CheckRedaction(t.Context())
 	require.NoError(t, err)
-	assert.Equal(t, Stays{Properties: true, Layers: true, Found: []string{"properties"}}, found.Stays)
+	assert.Equal(t, Stays{Properties: true, Found: []string{"properties"}, Pages: []string{}}, found.Stays)
 }
 
 func TestACheckCanBeStopped(t *testing.T) {

@@ -71,10 +71,18 @@ type state struct {
 	phase                  float64
 	// The color is a pattern that could show or hide something.
 	fillOdd, strokeOdd bool
+	shapes             []*shape   // the clips
+	uses               []*clipUse // those that meet an area
+	reaches            bool       // an area meets what the clips leave
+	unseen             bool       // nothing can be seen here at all
+	fill, line         string     // the operators that set the colors
+	set                Name       // the last list of settings
 }
 
-func startState(ctm matrix) state {
-	return state{ctm: ctm, clip: all, stretch: 1, thickness: 1, opacity: 1}
+// tight is content that sets only what it needs.
+type tight struct {
+	body []byte
+	used usedNames
 }
 
 type saved struct {
@@ -93,28 +101,35 @@ type walker struct {
 	path    pathState
 	text    textState
 	marked  []*marked
-	out     [][]byte
+	out     []piece
+	began   state
+	waiting []*drawing
+	body    []byte // the new content
+	needs   slots  // what it takes from outside
+	tight   *tight
+	shows   bool
 	changed bool // it can't stay as it was
 	hit     bool // something was in an area
+	at      matrix
+	frame   rect     // of the form, in its own coordinates
+	used    *clipUse // the same as a clip
 }
 
-func (w *walker) emit(raw []byte) { w.out = append(w.out, raw) }
+func (w *walker) emit(raw []byte) { w.step(piece{raw: raw, kind: isOther}) }
 
-func (w *walker) remove(items []int) {
-	for _, item := range items {
-		w.out[item] = nil
-	}
-}
+func (w *walker) step(p piece) { w.out = append(w.out, p) }
 
 // touched notes that something here was in an area.
 func (w *walker) touched() {
 	w.changed, w.hit = true, true
+	w.step(piece{kind: isGone})
 	for _, m := range w.marked {
 		m.touched = true
 	}
 }
 
 func (w *walker) walk(content []byte) {
+	w.began = w.st
 	l := &lexer{src: content, joints: w.joints}
 	var args []any
 	start, comments := 0, 0
@@ -164,30 +179,56 @@ func (w *walker) walk(content []byte) {
 }
 
 func (w *walker) finish() {
-	if len(w.path.items) > 0 {
-		w.remove(w.path.items)
-	}
 	if w.text.on {
-		w.emit([]byte("ET"))
+		w.step(piece{raw: []byte("ET"), kind: isTextEnd})
 	}
 	for len(w.marked) > 0 {
 		w.endMarked()
-		w.emit([]byte("EMC"))
+		w.step(piece{raw: []byte("EMC"), kind: isEnd})
 	}
 	for range w.stack {
-		w.emit([]byte("Q"))
+		w.step(piece{raw: []byte("Q"), kind: isRestore})
+	}
+	if len(w.marks) == 0 {
+		return
+	}
+	w.besideText()
+	if w.hit || w.depth > 0 {
+		t := w.tidied()
+		w.needs, w.shows = t.missing&^setsLeading, t.shows
+		if !w.hit {
+			w.needs = t.missing // the height of lines is only known to content that stays as it was
+		}
+		if w.hit {
+			w.body, w.out = t.new, nil
+			return
+		}
+		w.tight = &tight{t.new, w.scope.takeUsed()}
+	}
+	for i := range w.out {
+		if p := &w.out[i]; p.kind == isSetting || p.kind == isBegin {
+			w.uses(p.raw)
+		} else if p.kind != isGone && len(p.raw) > 0 {
+			w.named(p.raw)
+		}
 	}
 }
 
 func (w *walker) written() []byte {
+	if w.hit && len(w.body) == 0 {
+		return []byte{}
+	}
+	if w.hit {
+		return slices.Concat([]byte("q\n"), w.body, []byte("Q\n"))
+	}
 	size := 4
-	for _, item := range w.out {
-		size += len(item) + 1
+	for i := range w.out {
+		size += len(w.out[i].raw) + 1
 	}
 	out := append(make([]byte, 0, size), "q\n"...)
-	for _, item := range w.out {
-		if item != nil {
-			out = append(append(out, item...), '\n')
+	for i := range w.out {
+		if raw := w.out[i].raw; raw != nil {
+			out = append(append(out, raw...), '\n')
 		}
 	}
 	return append(out, "Q\n"...)
@@ -200,30 +241,40 @@ func (w *walker) operator(op keyword, args []any, raw []byte) {
 			numbers = append(numbers, number)
 		}
 	}
-	if len(w.path.items) > 0 && (op == "cm" || op == "q" || op == "Q" || op == "BT" || op == "ET" || op == "Do" || op == "gs") {
+	kind := isOther
+	needs := slots(0)
+	if len(w.path.raw) > 0 && (op == "cm" || op == "q" || op == "Q" || op == "BT" || op == "ET" || op == "Do" || op == "gs") {
 		unsure("a drawing with something else inside")
 	}
 	switch op {
 	case "m", "l", "c", "v", "y", "h", "re":
 		w.path.build(op, numbers)
-		w.path.items = append(w.path.items, len(w.out))
+		w.path.raw = append(append(w.path.raw, raw...), '\n')
+		return
 	case "W", "W*":
 		w.path.clip = op
-		w.path.items = append(w.path.items, len(w.out))
+		return
 	case "S", "s", "f", "F", "f*", "B", "B*", "b", "b*", "n":
-		w.paint(op, raw)
+		w.interrupts()
+		w.paint(op)
 		return
 	case "q":
 		if len(w.stack) > 10_000 {
 			unsure("too many saved states")
 		}
 		w.stack = append(w.stack, saved{w.st, w.text})
+		w.interrupts()
+		kind = isSave
 	case "Q":
 		if !w.restore() {
 			return
 		}
+		w.interrupts()
+		kind = isRestore
 	case "cm":
 		w.st.ctm = matrix(numbers).then(w.st.ctm)
+		w.interrupts()
+		kind = isTurn
 	case "d":
 		w.st.dash, w.st.phase = args[0].(Array), numbers[0]
 	case "w":
@@ -240,31 +291,81 @@ func (w *walker) operator(op keyword, args []any, raw []byte) {
 	case "SC", "SCN":
 		w.st.strokeOdd = w.oddColor(args)
 	case "sh":
+		w.interrupts()
 		w.shade(args[0].(Name))
+		w.noteShown(all)
+		kind = isShown
 	case "Do":
+		w.interrupts()
 		w.external(args[0].(Name), raw)
 		return
+	case "MP":
+		raw = appendValue(nil, neutralTag(args[0].(Name)))
+		raw = append(raw, " MP"...)
 	case "BDC", "BMC":
-		w.beginMarked(op, args, raw)
+		if op == "BMC" {
+			raw = append(appendValue(nil, neutralTag(args[0].(Name))), " BMC"...)
+		}
+		w.beginMarked(op, args)
+		kind = isBegin
 	case "EMC":
 		if len(w.marked) == 0 {
 			return
 		}
 		w.endMarked()
+		kind = isEnd
 	case "DP":
-		w.emit(w.properties(args, false).operator("DP"))
+		p := w.properties(args, false)
+		w.uses(p.operator("DP"))
+		w.emit(p.operator("DP"))
 		return
 	case "d0", "d1":
 		return
+	case "BT":
+		w.textOperator(op, args, numbers, raw)
+		kind = isText
+	case "ET":
+		w.textOperator(op, args, numbers, raw)
+		kind = isTextEnd
+	case "Td", "TD", "Tm", "T*":
+		w.textOperator(op, args, numbers, raw)
+		kind = isMove
 	default:
 		if w.textOperator(op, args, numbers, raw) {
 			return
 		}
 	}
-	if op == "cs" || op == "CS" {
-		w.scope.use("ColorSpace", args[0].(Name))
+	if sets, ok := settingSlots[op]; ok {
+		kind, needs = isSetting, sets
+		w.colored(op, sets, raw)
 	}
-	w.emit(raw)
+	w.step(piece{raw: raw, kind: kind, needs: needs})
+}
+
+// colored notes how the color was set, only to tell drawings with the same look from others.
+func (w *walker) colored(op keyword, sets slots, raw []byte) {
+	color := &w.st.fill
+	switch sets {
+	case setsFill:
+	case setsStroke:
+		color = &w.st.line
+	default:
+		return
+	}
+	switch op {
+	case "sc", "scn", "SC", "SCN":
+		space, _, _ := strings.Cut(*color, "\n")
+		*color = space + "\n" + string(raw)
+	default:
+		*color = string(raw)
+	}
+}
+
+// interrupts notes something inside of text that text can't have in it.
+func (w *walker) interrupts() {
+	if w.text.on {
+		w.text.split = true
+	}
 }
 
 func (w *walker) restore() bool {
@@ -275,6 +376,7 @@ func (w *walker) restore() bool {
 	w.stack = w.stack[:len(w.stack)-1]
 	w.st = last.state
 	// Some programs keep the place of the text in the saved state and some don't.
+	w.text.split, last.text.split = false, false
 	if w.text.on && last.text != w.text {
 		w.text.lost = true
 	}
@@ -293,17 +395,26 @@ func (w *walker) graphics(name Name, raw []byte) {
 		list, _ := get[Array](w.run, dash[0])
 		w.st.dash, w.st.phase = list, w.number(dash[1], 0)
 	}
+	w.st.set = name
+	sets := slots(0)
+	for key := range d {
+		slot, known := graphicsSlots[key]
+		if !known {
+			slot = setsOther
+		}
+		sets |= slot
+	}
 	if mask, ok := get[Dict](w.run, d["SMask"]); ok {
+		w.interrupts()
+		sets |= setsPlace // the mask is where the matrix says
 		if group := w.softMask(mask["G"]); group != nil {
 			mask, d = maps.Clone(mask), maps.Clone(d)
 			mask["G"] = group
 			d["SMask"] = mask
-			w.emit(append(appendValue(nil, w.scope.new("ExtGState", d)), " gs"...))
-			return
+			raw = append(appendValue(nil, w.scope.new("ExtGState", d)), " gs"...)
 		}
 	}
-	w.scope.use("ExtGState", name)
-	w.emit(raw)
+	w.step(piece{raw: raw, kind: isSetting, needs: sets})
 }
 
 // softMask returns a new group when the one that the mask is made of has something in an area.
@@ -312,7 +423,7 @@ func (w *walker) softMask(group any) *Stream {
 	if !ok {
 		unsure("a soft mask that can't be read")
 	}
-	inner := w.form(group, stream, startState(w.st.ctm))
+	inner := w.form(group, stream, w.start(w.st.ctm))
 	if !inner.changed && !inner.scope.surplus() {
 		w.scope.merge(inner.scope)
 		return nil
@@ -333,7 +444,7 @@ func (w *walker) oddColor(args []any) bool {
 	if !ok {
 		return false
 	}
-	value := w.scope.use("Pattern", name)
+	value := w.scope.find("Pattern", name)
 	if odd, known := w.scope.odd[name]; known {
 		return odd
 	}
@@ -388,7 +499,7 @@ func (r *run) gradient(value any) bool {
 }
 
 func (w *walker) shade(name Name) {
-	if !w.gradient(w.scope.use("Shading", name)) && w.near(w.st.clip) {
+	if !w.gradient(w.scope.find("Shading", name)) && w.near(w.st.clip) {
 		unsure("a shading in an area")
 	}
 }
@@ -400,29 +511,56 @@ func (w *walker) external(name Name, raw []byte) {
 		// Nothing is drawn, and the name leads nowhere.
 		return
 	}
+	kind, needs := isShown, slots(0)
 	switch w.name(stream.Dict["Subtype"]) {
 	case "Image":
+		w.watch(value, w.st.ctm, stream.Dict)
+		w.inside(w.under, value, w.st.ctm, rect{0, 0, 1, 1})
+		if w.goesUnseen(w.st.ctm.box(rect{0, 0, 1, 1})) {
+			w.replace(value)
+			w.dropped()
+			return
+		}
+		w.noteShown(w.st.ctm.box(rect{0, 0, 1, 1}))
+		needs = w.imageNeeds(stream.Dict)
 		if !w.overImage() {
 			break
 		}
-		if made := w.image(stream); made != nil {
+		made, visible := w.image(stream)
+		if !visible {
+			w.inside(w.marks, value, w.st.ctm, rect{0, 0, 1, 1})
 			w.replace(value)
-			w.put(made)
+			w.dropped()
+			return
+		}
+		if made != nil {
+			w.inside(w.marks, value, w.st.ctm, rect{0, 0, 1, 1})
+			w.replace(value)
+			w.put(made, needs)
 			return
 		}
 	case "Form":
 		inner := w.form(value, stream, w.st)
+		w.inside(w.under, value, inner.at, inner.frame)
+		needs = inner.needs
+		if !inner.shows {
+			kind = isEmpty
+		}
 		if !inner.changed && !inner.scope.surplus() {
 			w.scope.merge(inner.scope)
 			break
 		}
 		if inner.hit {
+			w.inside(w.marks, value, inner.at, inner.frame)
 			w.replace(value)
 		}
 		if w.changed = true; inner.hit {
 			w.touched()
+			if !inner.shows {
+				return
+			}
 		}
-		w.put(w.add(inner.asForm(stream.Dict)))
+		w.put(w.add(inner.asForm(stream.Dict)), needs&^setsLeading)
 		return
 	default:
 		unsure("an object that is no image and no form")
@@ -430,12 +568,24 @@ func (w *walker) external(name Name, raw []byte) {
 	if ref, ok := value.(Ref); ok {
 		w.shown[ref] = true
 	}
-	w.scope.use("XObject", name)
-	w.emit(raw)
+	w.step(piece{raw: raw, kind: kind, needs: needs})
 }
 
-func (w *walker) put(stream *Stream) {
-	w.emit(append(appendValue(nil, w.scope.new("XObject", stream)), " Do"...))
+// dropped notes that something was removed which nobody could see.
+func (w *walker) dropped() {
+	w.touched()
+	w.took(nowhere)
+}
+
+func (r *run) imageNeeds(d Dict) slots {
+	if r.get(either(d, "ImageMask", "IM")) == true {
+		return setsFill
+	}
+	return 0
+}
+
+func (w *walker) put(stream *Stream, needs slots) {
+	w.step(piece{raw: append(appendValue(nil, w.scope.new("XObject", stream)), " Do"...), kind: isShown, needs: needs})
 }
 
 // form walks through a form as it is drawn here. A form that is used twice is done twice, each time for its place.
@@ -459,11 +609,24 @@ func (w *walker) form(value any, stream *Stream, st state) *walker {
 		matrixOf = identity[:]
 	}
 	st.ctm = matrix(matrixOf).then(st.ctm)
+	frame := all
 	if box, ok := w.numbers(stream.Dict["BBox"], 4); ok {
-		frame := rect{min(box[0], box[2]), min(box[1], box[3]), max(box[0], box[2]), max(box[1], box[3])}
-		st.clip = st.clip.common(st.ctm.box(frame))
+		frame = rect{min(box[0], box[2]), min(box[1], box[3]), max(box[0], box[2]), max(box[1], box[3])}
 	}
-	inner := &walker{run: w.run, depth: w.depth + 1, st: st}
+	if _, isGroup := get[Dict](w.run, stream.Dict["Group"]); isGroup && st.opacity == 0 || w.off(stream.Dict["OC"]) || w.offAround() {
+		st.unseen = true
+	}
+	inner := &walker{run: w.run, depth: w.depth + 1, st: st, at: st.ctm, frame: frame}
+	if frame != all {
+		corners := frame.corners()
+		var box []subpath
+		if len(corners) == 4 {
+			box = []subpath{{start: corners[0], edges: []edge{line(corners[0], corners[1]), line(corners[1], corners[2]), line(corners[2], corners[3])}, closed: true}}
+		}
+		inner.clipTo(box, false)
+		inner.used = inner.useClip(frame, "")
+	}
+	inner.watch(value, st.ctm, nil)
 	if own, ok := get[Dict](w.run, stream.Dict["Resources"]); ok {
 		inner.scope = newScope(w.run, own)
 	} else {
@@ -476,6 +639,15 @@ func (w *walker) form(value any, stream *Stream, st state) *walker {
 
 func (w *walker) asForm(old Dict) *Stream {
 	d := kept(old, "Type", "Subtype", "FormType", "BBox", "Matrix", "Group", "OC", "StructParent", "StructParents")
+	if w.hit && w.used != nil {
+		left := w.used.left()
+		d["BBox"] = Array{left.x0, left.y0, left.x1, left.y1}
+	}
+	if !w.hit {
+		// Nothing was removed here, but the content is written anew anyway.
+		w.hit, w.body = true, w.tight.body
+		w.scope.putUsed(w.tight.used)
+	}
 	d["Resources"] = w.scope.rebuilt()
 	return packed(d, w.written())
 }
@@ -495,8 +667,21 @@ type marked struct {
 	item    int
 	props   properties
 	begins  bool // it has properties
+	off     bool // a layer that isn't shown
 	glyphs  int
 	touched bool
+}
+
+// knownTags are those of the format. Programs add names of styles, which somebody chose.
+var knownTags = strings.Fields("OC Artifact Span Tx Document DocumentFragment Part Art Sect Div BlockQuote Caption TOC TOCI Index NonStruct Private Aside " +
+	"Title Sub P H H1 H2 H3 H4 H5 H6 L LI Lbl LBody Table TR TH TD THead TBody TFoot Quote Note FENote Reference BibEntry Code Link Annot Ruby RB RT RP " +
+	"Warichu WT WP Em Strong Figure Formula Form ReversedChars Clip")
+
+func neutralTag(tag Name) Name {
+	if slices.Contains(knownTags, string(tag)) {
+		return tag
+	}
+	return "Span"
 }
 
 type properties struct {
@@ -522,14 +707,13 @@ func (p properties) operator(op string) []byte {
 
 // properties leaves out every text, since it can repeat what is in an area.
 func (w *walker) properties(args []any, sequence bool) properties {
-	p := properties{tag: args[0].(Name), values: Dict{}}
+	p := properties{tag: neutralTag(args[0].(Name)), values: Dict{}}
 	list, _ := args[1].(Dict)
 	name, named := args[1].(Name)
 	if named {
 		value := w.scope.find("Properties", name)
 		list = w.dict(value)
 		if kind := w.name(list["Type"]); kind == "OCG" || kind == "OCMD" {
-			w.scope.use("Properties", name)
 			p.named = name
 			return p
 		}
@@ -561,15 +745,41 @@ func allNames(list Array) bool {
 	return !slices.ContainsFunc(list, func(entry any) bool { _, ok := entry.(Name); return !ok })
 }
 
-func (w *walker) beginMarked(op keyword, args []any, raw []byte) {
+func (w *walker) beginMarked(op keyword, args []any) {
 	if len(w.marked) > 1000 {
 		unsure("too much marked content in each other")
 	}
 	m := &marked{item: len(w.out)}
 	if op == "BDC" {
 		m.props, m.begins = w.properties(args, true), true
+		if name, ok := args[1].(Name); ok && args[0] == Name("OC") {
+			m.off = w.off(w.scope.find("Properties", name))
+		}
 	}
 	w.marked = append(w.marked, m)
+}
+
+func (w *walker) offAround() bool {
+	return slices.ContainsFunc(w.marked, func(m *marked) bool { return m.off })
+}
+
+// off tells whether a layer is off when the file is opened, or one of those that it depends on.
+func (r *run) off(layer any) bool {
+	if r.watched == nil || layer == nil {
+		return false
+	}
+	off := func(value any) bool {
+		ref, _ := value.(Ref)
+		return r.watched.Off[Ref{Number: ref.Number}]
+	}
+	if off(layer) {
+		return true
+	}
+	groups := r.dict(layer)["OCGs"]
+	if list, ok := get[Array](r, groups); ok {
+		return slices.ContainsFunc(list, off)
+	}
+	return off(groups)
 }
 
 // endMarked keeps the text that stands for a sequence only where it can't say more than the glyphs that are still there.
@@ -583,7 +793,10 @@ func (w *walker) endMarked() {
 		m.props.text = nil
 		w.changed = true
 	}
-	w.out[m.item] = m.props.operator("BDC")
+	if m.touched {
+		delete(m.props.values, "BBox") // of what was there
+	}
+	w.out[m.item].raw = m.props.operator("BDC")
 }
 
 func textLength(text String) int {

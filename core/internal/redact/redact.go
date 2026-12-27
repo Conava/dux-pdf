@@ -13,9 +13,17 @@
 // ErrUnsure means that the page can't be done this way, and nothing about it can be used. Its text says why and never
 // has anything from the page.
 //
+// The new content sets only what the things need that are still shown. The moves and settings of removed letters would
+// tell how many there were and how wide. What a clip, the edge of the page or an image's own mask hides of something in
+// an area goes too, since nobody can know that it is there. CheckIdle looks for both without knowing how Strip works.
+//
 // These things are left to the caller: annotations, the structure tree and other pages. Result.Replaced has the objects
-// that still have removed content and may stay only for another page. A font keeps the outlines of its glyphs, which
-// tell which letters were used. The width of a gap still tells how much was removed.
+// that still have removed content and may stay only for another page. The width of a gap still tells how much was
+// removed.
+//
+// Renew is for the finished document. It has lists and fonts name only what is really shown, and gives glyphs, codes and
+// characters new numbers by what they mean, because most programs number them in the order in which a text uses them.
+// See checks such a document without knowing how it was made.
 package redact
 
 import (
@@ -56,6 +64,8 @@ type Page struct {
 	Contents, Resources any
 	// Object returns what a reference leads to, as one of the types of this package.
 	Object func(Ref) (any, error)
+	// Frame is what can be seen of the page: left, bottom, right, top. When it is empty, that isn't known.
+	Frame [4]float64
 }
 
 type Result struct {
@@ -67,6 +77,126 @@ type Result struct {
 	Replaced []Ref
 	// Places around removed things, as left, bottom, right, top. Outside of the areas only they can look different.
 	Changed [][4]float64
+	// Unseen has the places of removed letters that a clip or the edge of the page hid.
+	Unseen [][4]float64
+	// Words are the areas that had text. A drawing right above or below may not show where its letters were.
+	Words []Words
+	// Marked has the places in images and forms that were in an area, in the coordinates of the image or form.
+	Marked map[Ref][][4]float64
+}
+
+// Watched are places in images and forms, as Result.Marked has them.
+type Watched struct {
+	Places map[Ref][][4]float64
+	Same   map[Ref]Ref          // images that are another one of these once more
+	Off    map[Ref]bool         // layers that nobody sees when the file is opened, without their generation
+	Seen   map[Ref]map[int]bool // the places that were shown as a whole, by their index
+}
+
+// Under returns the places in images and forms that are in an area, like Result.Marked. It also works for a page that
+// Strip can't do, as long as its content can be read.
+func Under(ctx context.Context, page Page, areas []Area) (places map[Ref][][4]float64, err error) {
+	r := newRun(ctx, page)
+	r.marked = map[Ref][][4]float64{}
+	defer func() {
+		if err = r.ended(recover(), err); err != nil {
+			places = nil
+		}
+	}()
+	for _, area := range areas {
+		if m, ok := newMark(area); ok {
+			r.under = append(r.under, m)
+		}
+	}
+	r.goThrough(page)
+	return r.marked, nil
+}
+
+func newRun(ctx context.Context, page Page) *run {
+	visible := rect{page.Frame[0], page.Frame[1], page.Frame[2], page.Frame[3]}
+	if visible.x0 >= visible.x1 || visible.y0 >= visible.y1 {
+		visible = all
+	}
+	return &run{
+		ctx: ctx, object: page.Object, page: visible, work: maxWork, content: maxContent, pixels: maxPixels,
+		fonts: map[Ref]*font{}, streams: map[Ref][]byte{}, worded: map[int]bool{}, replaced: map[Ref]bool{}, shown: map[Ref]bool{},
+	}
+}
+
+func (r *run) goThrough(page Page) *walker {
+	content, joints := r.contents(page.Contents)
+	w := &walker{run: r, scope: newScope(r, r.dict(page.Resources)), joints: joints, st: r.start(identity)}
+	w.walk(content)
+	return w
+}
+
+func (r *run) start(ctm matrix) state {
+	w := &walker{run: r}
+	return state{ctm: ctm, clip: r.page, stretch: 1, thickness: 1, opacity: 1, reaches: w.reaches(r.page)}
+}
+
+// Watch notes which of the places a page shows. The rest of an image or form that is cut off can't be seen there, but it
+// is in the file.
+func Watch(ctx context.Context, page Page, watched *Watched) (err error) {
+	r := newRun(ctx, page)
+	r.watched = watched
+	defer func() { err = r.ended(recover(), err) }()
+	r.goThrough(page)
+	return nil
+}
+
+// inside notes the areas on something that is drawn with its own coordinates.
+func (w *walker) inside(marks []mark, value any, at matrix, frame rect) {
+	ref, ok := value.(Ref)
+	if !ok || w.run.marked == nil {
+		return
+	}
+	if frame == all {
+		const far = 1e6 // a form without a frame
+		frame = rect{-far, -far, far, far}
+	}
+	for _, m := range marks {
+		if part := bounds(m.in(at).cut(frame.corners())); !part.empty() {
+			w.run.marked[ref] = append(w.run.marked[ref], [4]float64{part.x0, part.y0, part.x1, part.y1})
+		}
+	}
+}
+
+func (w *walker) watch(value any, at matrix, d Dict) {
+	ref, ok := value.(Ref)
+	ref.Generation = 0
+	if !ok || w.watched == nil {
+		return
+	}
+	if first, twin := w.watched.Same[ref]; twin {
+		ref = first
+	}
+	if w.watched.Places[ref] == nil {
+		return
+	}
+	if w.watched.Seen[ref] == nil {
+		w.watched.Seen[ref] = map[int]bool{}
+	}
+	if w.st.opacity == 0 || w.st.unseen || w.offAround() || w.off(d["OC"]) {
+		return
+	}
+	shapes := w.st.shapes
+	if w.page != all {
+		shapes = append(slices.Clip(shapes), &shape{box: w.page, plain: true, edges: sidesOf(w.page)})
+	}
+	for i, p := range w.watched.Places[ref] {
+		corners := rect{p[0], p[1], p[2], p[3]}.corners()
+		for j := range corners {
+			corners[j] = at.apply(corners[j])
+		}
+		w.spend(1 + len(shapes))
+		if box := bounds(corners); box.x1-box.x0 < 1 || box.y1-box.y0 < 1 {
+			continue // too small to be seen
+		}
+		if !slices.ContainsFunc(shapes, func(s *shape) bool { w.spend(len(s.edges)); return !s.shows(corners) }) {
+			w.watched.Seen[ref][i] = true
+		}
+	}
 }
 
 // Strip is safe for concurrent use as long as page.Object is.
@@ -83,10 +213,8 @@ func Strip(ctx context.Context, page Page, areas []Area) (result Result, err err
 		}
 		result = Result{}
 	}()
-	r := &run{
-		ctx: ctx, object: page.Object, work: maxWork, content: maxContent, pixels: maxPixels,
-		fonts: map[Ref]*font{}, streams: map[Ref][]byte{}, replaced: map[Ref]bool{}, shown: map[Ref]bool{},
-	}
+	r := newRun(ctx, page)
+	r.marked = map[Ref][][4]float64{}
 	if len(areas) > maxAreas {
 		return Result{}, fmt.Errorf("%d areas, the limit is %d", len(areas), maxAreas)
 	}
@@ -97,20 +225,51 @@ func Strip(ctx context.Context, page Page, areas []Area) (result Result, err err
 		}
 		r.marks = append(r.marks, m)
 	}
+	r.areas = areas
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
-	content, joints := r.contents(page.Contents)
-	w := &walker{run: r, scope: newScope(r, r.dict(page.Resources)), joints: joints, st: startState(identity)}
-	w.walk(content)
+	w := r.goThrough(page)
+	resources := w.scope.rebuilt()
 	result = Result{
-		Content: w.written(), Resources: w.scope.rebuilt(), New: r.added, Removed: r.removed, Changed: r.changed,
+		Content: w.written(), Resources: resources, New: r.usedStreams(resources), Removed: r.removed, Changed: r.changed, Unseen: r.unseen, Marked: r.marked, Words: r.words(),
 	}
 	r.checkReplaced(result)
 	result.Replaced = slices.SortedFunc(maps.Keys(r.replaced), func(a, b Ref) int {
 		return cmp.Or(cmp.Compare(a.Number, b.Number), cmp.Compare(a.Generation, b.Generation))
 	})
 	return result, nil
+}
+
+// usedStreams returns the new streams that are still used. One of them can have been for something that went later.
+func (r *run) usedStreams(resources Dict) (used []*Stream) {
+	found := map[*Stream]bool{}
+	var look func(value any)
+	look = func(value any) {
+		r.spend(1)
+		switch v := value.(type) {
+		case Array:
+			for _, entry := range v {
+				look(entry)
+			}
+		case Dict:
+			for _, entry := range v {
+				look(entry)
+			}
+		case *Stream:
+			if !found[v] {
+				found[v] = true
+				look(v.Dict)
+			}
+		}
+	}
+	look(resources)
+	for _, stream := range r.added {
+		if found[stream] {
+			used = append(used, stream)
+		}
+	}
+	return used
 }
 
 // checkReplaced fails when the new resources still lead to an object with removed content, for example through a list
@@ -161,6 +320,7 @@ func unsure(format string, args ...any) {
 // run is what the walk through a page and its forms shares.
 type run struct {
 	ctx     context.Context
+	page    rect // what can be seen of it
 	object  func(Ref) (any, error)
 	marks   []mark
 	fonts   map[Ref]*font
@@ -168,11 +328,17 @@ type run struct {
 	work    int
 	content int
 	pixels  int
+	areas   []Area
+	worded  map[int]bool // the areas that text was removed from, and whether it ran up or down
 	added   []*Stream
 	removed bool
 	changed [][4]float64
+	unseen  [][4]float64
 	// Objects of the file that a new one took the place of, and those that are shown as they are. One can be both.
 	replaced, shown map[Ref]bool
+	marked          map[Ref][][4]float64
+	watched         *Watched
+	under           []mark // of areas that nothing is removed from
 }
 
 func (r *run) replace(value any) {
@@ -199,12 +365,16 @@ func (r *run) took(box rect) {
 	if !(box.x0 < box.x1 && box.y0 < box.y1) {
 		return
 	}
-	if last := len(r.changed) - 1; last >= maxChanged {
-		before := r.changed[last]
+	r.changed = withPlace(r.changed, box)
+}
+
+func withPlace(places [][4]float64, box rect) [][4]float64 {
+	if last := len(places) - 1; last >= maxChanged {
+		before := places[last]
 		box = box.union(rect{before[0], before[1], before[2], before[3]})
-		r.changed = r.changed[:last]
+		places = places[:last]
 	}
-	r.changed = append(r.changed, [4]float64{box.x0, box.y0, box.x1, box.y1})
+	return append(places, [4]float64{box.x0, box.y0, box.x1, box.y1})
 }
 
 // get follows references.

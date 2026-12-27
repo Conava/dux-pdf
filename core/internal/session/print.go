@@ -109,7 +109,7 @@ func (s *Session) printed(ctx context.Context, state *doc.State, sheet engine.Sh
 		return nil, noDocument(s.ID)
 	}
 	// A copy without the signature is nothing to ask about: it only goes to the printer.
-	data, _, err := s.build(ctx, state, effectPaper, true)
+	data, _, err := s.build(ctx, state, effectPaper, true, nil)
 	if err != nil {
 		return nil, err
 	}

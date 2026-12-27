@@ -8,6 +8,7 @@ Item {
     property string message: ""
     property string actionLabel: ""
     property bool shown: false
+    property real progress: -1
     property real maximumWidth: parent ? parent.width - Style.spacingL * 2 : implicitWidth
 
     signal actionTriggered
@@ -65,6 +66,20 @@ Item {
         level: Style.elevationLevel3
         targetColor: Style.inverseSurface
         targetRadius: Style.cornerRadiusXS
+    }
+
+    DLinearProgress {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.leftMargin: Style.spacingL
+        anchors.rightMargin: Style.spacingL
+        anchors.bottomMargin: Style.spacingXS
+        visible: root.progress >= 0
+        value: root.progress
+        color: Style.theme?.inversePrimary ?? Style.inverseOnSurface
+        trackColor: Style.withAlpha(Style.inverseOnSurface, 0.2)
+        showStopIndicator: false
     }
 
     Row {

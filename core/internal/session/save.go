@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/duxlabs-dev/dux-go/log"
@@ -44,17 +45,22 @@ type SaveResult struct {
 
 // Save builds the file anew from the opened ones each time and checks it before anything on disk changes. Editing can
 // go on meanwhile.
-func (s *Session) Save(ctx context.Context, o SaveOptions) (SaveResult, error) {
+func (s *Session) Save(ctx context.Context, o SaveOptions) (result SaveResult, err error) {
 	s.saving.Lock()
 	defer s.saving.Unlock()
 	snap, redacted := s.still()
 	defer s.resume()
+	defer func() {
+		if code := codeOf(err); code != CodeNeedsName {
+			s.forgetProven()
+		}
+	}()
 	path, err := s.target(snap, o.Path)
 	if err != nil {
 		return SaveResult{}, err
 	}
 	moved := path != snap.Path
-	result := SaveResult{Path: path, Title: title(path), SavedRev: snap.Rev}
+	result = SaveResult{Path: path, Title: title(path), SavedRev: snap.Rev}
 	effect := EffectCopy
 	if !moved {
 		effect = EffectFile
@@ -72,7 +78,11 @@ func (s *Session) Save(ctx context.Context, o SaveOptions) (SaveResult, error) {
 		}
 	}
 	var reopened *Session
-	data, anew, err := s.build(ctx, snap.State, effect, o.ConfirmSigned)
+	data, err := s.proved(ctx, snap.State, effect, o.ConfirmSigned)
+	anew := true
+	if err == nil && data == nil {
+		data, anew, err = s.build(ctx, snap.State, effect, o.ConfirmSigned, nil)
+	}
 	if err != nil {
 		return SaveResult{}, err
 	}
@@ -177,8 +187,9 @@ func (s *Session) target(snap Snapshot, path string) (string, error) {
 }
 
 // Whatever can be added behind the opened file is, since that keeps signatures. Page changes write it anew, so nothing
-// of a deleted page stays. anew tells which.
-func (s *Session) build(ctx context.Context, state *doc.State, effect Effect, confirmed bool) (data []byte, anew bool, err error) {
+// of a deleted page stays. anew tells which. removed, when it isn't nil, gets what a redaction found out, and
+// the file before it is proven.
+func (s *Session) build(ctx context.Context, state *doc.State, effect Effect, confirmed bool, removed func(*removal, []byte)) (data []byte, anew bool, err error) {
 	if err := s.awaitSignatures(ctx); err != nil {
 		return nil, false, err
 	}
@@ -237,7 +248,7 @@ func (s *Session) build(ctx context.Context, state *doc.State, effect Effect, co
 	if err != nil {
 		return nil, false, err
 	}
-	data, err = s.rewrite(ctx, state, files, changes, edited, info)
+	data, err = s.rewrite(ctx, state, files, changes, edited, info, removed)
 	if redacted {
 		err = refused(ctx, err)
 	}
@@ -269,7 +280,7 @@ func (s *Session) add(ctx context.Context, state *doc.State, files map[string]*e
 	return data, s.compare(ctx, state, files, data, originals, result, true)
 }
 
-func (s *Session) rewrite(ctx context.Context, state *doc.State, files map[string]*engine.Source, changes pdfwrite.Changes, edited bool, info engine.DocInfo) ([]byte, error) {
+func (s *Session) rewrite(ctx context.Context, state *doc.State, files map[string]*engine.Source, changes pdfwrite.Changes, edited bool, info engine.DocInfo, removed func(*removal, []byte)) ([]byte, error) {
 	originals, stop := s.inspectSources(ctx, files)
 	defer stop()
 	password := files[s.base].Password()
@@ -290,6 +301,7 @@ func (s *Session) rewrite(ctx context.Context, state *doc.State, files map[strin
 	}
 	defer redaction.release()
 	if redaction != nil {
+		redaction.tell(stepRemove, 0)
 		if base, err = redaction.prepare(ctx, part{s.base, 0}, base, kept); err != nil {
 			return nil, err
 		}
@@ -327,6 +339,9 @@ func (s *Session) rewrite(ctx context.Context, state *doc.State, files map[strin
 		}
 		plan.Pages[i] = engine.AssemblyPage{Source: file, Index: page.Index, Rotation: page.Rotation}
 	}
+	if redaction != nil {
+		redaction.tell(stepWrite, 0)
+	}
 	var assembled bytes.Buffer
 	if err := s.store.Engine.Assemble(ctx, plan, &assembled); err != nil {
 		return nil, err
@@ -346,8 +361,24 @@ func (s *Session) rewrite(ctx context.Context, state *doc.State, files map[strin
 		data = pages
 	}
 	if redaction != nil {
-		if data, err = redaction.finish(ctx, data, password); err != nil {
+		if data, err = redaction.finish(ctx, data, password, info.Encrypted); err != nil {
 			return nil, err
+		}
+	}
+	proving := func() error { return nil }
+	if redaction != nil {
+		redaction.tell(stepCheck, 0)
+		// Other steps only read the file, so nothing waits for this one.
+		ctx, stop := context.WithCancel(ctx)
+		proof := make(chan error, 1)
+		go func() { proof <- redaction.prove(ctx, data, password) }()
+		proving = sync.OnceValue(func() error { return <-proof })
+		defer func() {
+			stop()
+			_ = proving()
+		}()
+		if removed != nil {
+			removed(redaction, data)
 		}
 	}
 	result := inspect(ctx, data, password)
@@ -358,10 +389,10 @@ func (s *Session) rewrite(ctx context.Context, state *doc.State, files map[strin
 	if err := sameProtection(info, written); err != nil {
 		return nil, err
 	}
-	if err := s.compare(ctx, state, files, data, originals, result, true); err != nil || redaction == nil {
+	if err := s.compare(ctx, state, files, data, originals, result, true); err != nil {
 		return data, err
 	}
-	return data, redaction.prove(ctx, data, password)
+	return data, proving()
 }
 
 // copyFrom returns the file that pages are copied from, and the one that says what belongs to them.
@@ -784,21 +815,27 @@ func (s *Session) comparePictures(ctx context.Context, state *doc.State, files m
 		if page.Redacted != nil {
 			continue // it is compared by itself
 		}
-		width, height := page.Size()
-		h := min(max(int(comparedWidth*height/width), 1), 4*comparedWidth)
-		before, err := s.bare(ctx, files[page.Source], page.Index, page.Rotation, h)
+		same, err := s.looksAlike(ctx, files[page.Source], page.Index, file, at, page, page.Rotation)
 		if err != nil {
 			return err
 		}
-		after, err := s.bare(ctx, file, at, 0, h)
-		if err != nil {
-			return err
-		}
-		if !alike(before, after) {
+		if !same {
 			return newError(CodeIO, "page %d of the new file looks different", at+1)
 		}
 	}
 	return nil
+}
+
+// looksAlike compares a page of two files. The one of the first is turned before.
+func (s *Session) looksAlike(ctx context.Context, a *engine.Source, from int, b *engine.Source, to int, page *doc.Page, turned int) (bool, error) {
+	width, height := page.Size()
+	h := min(max(int(comparedWidth*height/width), 1), 4*comparedWidth)
+	before, err := s.bare(ctx, a, from, turned, h)
+	if err != nil {
+		return false, err
+	}
+	after, err := s.bare(ctx, b, to, 0, h)
+	return err == nil && alike(before, after), err
 }
 
 // PDFium rounds a few edges differently when it turns the picture and when the page itself is turned.

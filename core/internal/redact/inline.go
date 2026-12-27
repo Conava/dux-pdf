@@ -17,18 +17,33 @@ func (w *walker) inlineImage(l *lexer) {
 	if !ok {
 		unsure("a damaged image in the content")
 	}
+	w.interrupts()
+	box, needs := w.st.ctm.box(rect{0, 0, 1, 1}), w.imageNeeds(d)
+	if w.goesUnseen(box) {
+		w.dropped()
+		return
+	}
 	if w.overImage() {
-		if made := w.image(&Stream{Dict: d, Data: data}); made != nil {
-			w.put(made)
+		made, visible := w.image(&Stream{Dict: d, Data: data})
+		if !visible {
+			w.dropped()
+			return
+		}
+		if made != nil {
+			w.noteShown(box)
+			w.put(made, needs)
 			return
 		}
 	}
+	w.noteShown(box)
 	space, _ := d["ColorSpace"].(Name)
 	out := []byte("BI")
 	for _, key := range sortedKeys(d) {
 		value := d[key]
 		if key == "ColorSpace" && space == "" {
-			value = w.scope.new("ColorSpace", value)
+			name := w.scope.new("ColorSpace", value)
+			w.scope.use("ColorSpace", name)
+			value = name
 		}
 		if key != "Type" && key != "Subtype" {
 			out = append(appendValue(append(out, ' '), key), ' ')
@@ -36,7 +51,7 @@ func (w *walker) inlineImage(l *lexer) {
 		}
 	}
 	out = append(append(out, " ID "...), data...)
-	w.emit(append(out, "\nEI"...))
+	w.step(piece{raw: append(out, "\nEI"...), kind: isShown, needs: needs})
 }
 
 // inlineData reads what is between BI and EI, with the names as they are for other images. Where the data ends follows

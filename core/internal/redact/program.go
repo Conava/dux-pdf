@@ -11,10 +11,18 @@ type program struct {
 	broken bool
 	// outline returns the box around a glyph, and an error when it can't be read.
 	outline func(r *run, index int) (rect, error)
+	// shape hands on numbers that are the same only for glyphs that look the same, and none for one that is empty.
+	shape func(r *run, index int, to func(...float64)) error
+	// One of them is what the program was read into.
+	trueType *trueType
+	cff      *cffFont
+	type1    *type1Font
+
 	byName  map[string]int
-	byCID   map[int]int // only for a font whose glyphs have such numbers
-	builtIn map[int]int // the glyphs of the codes, when the font decides
-	maps    []codeMap   // of a TrueType font
+	names   map[int]string // the other way round, once it is asked for
+	byCID   map[int]int    // only for a font whose glyphs have such numbers
+	builtIn map[int]int    // the glyphs of the codes, when the font decides
+	maps    []codeMap      // of a TrueType font
 	boxes   map[int]found
 }
 
@@ -148,7 +156,7 @@ func (damagedFont) Error() string { return "a damaged font" }
 func (r *run) endsIn(err *error) {
 	switch problem := recover().(type) {
 	case nil:
-	case failure:
+	case failure, fatal:
 		panic(problem)
 	default:
 		if err != nil {

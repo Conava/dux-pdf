@@ -23,6 +23,7 @@ import (
 	"github.com/Conava/dux-pdf/core/internal/doc"
 	"github.com/Conava/dux-pdf/core/internal/engine"
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
+	"github.com/Conava/dux-pdf/core/internal/pdftest/enginetest"
 	"github.com/Conava/dux-pdf/core/internal/typeset"
 )
 
@@ -281,8 +282,7 @@ func TestAChangedLookGoesToTheTopAndKeepsWhatRefersToIt(t *testing.T) {
 
 func TestAHighlightKeepsItsColorHoweverOftenItIsSaved(t *testing.T) {
 	colors := []string{"#ffd54a", "#7bd88f", "#e5484d", "#4c8dff", "#ff9f43", "#ff7eb6"}
-	pdfium := engine.New(pdftest.CompileCache(t.TempDir()))
-	t.Cleanup(func() { assert.NoError(t, pdfium.Close()) })
+	pdfium := enginetest.Start(t, compiled)
 	page := Page{Page: &doc.Page{}}
 	for i, color := range colors {
 		y := float64(100 + 40*i)

@@ -32,6 +32,9 @@ type Error struct {
 	Effect Effect
 	// Kept is set when a file was damaged and can't be put back: the path of the copy of the original.
 	Kept string
+	// Reason and Pages are set when other pages of the document stop a redaction.
+	Reason string
+	Pages  []string
 }
 
 func newError(code, format string, args ...any) *Error {
@@ -99,6 +102,7 @@ type Session struct {
 	printing bool  // the print dialog is open, or what it chose is being made
 	// redacting says that the document is being saved without what was redacted, so nothing may change.
 	redacting bool
+	proven    *proven             // of the last check, nil when it doesn't fit any more
 	stopCheck *context.CancelFunc // of the running check of a redaction, nil when there is none
 	sources   map[string]*source
 	// lastSource numbers the sources, since an id must not come back.
@@ -206,6 +210,7 @@ func (s *Session) apply(m Mutation, op doc.Operation) (map[string]any, Result, e
 		return nil, Result{Rev: s.rev()}, nil
 	}
 	s.marked = s.marked || s.mode == Browse
+	s.keepProven()
 	return s.event(change), Result{Rev: s.rev(), Created: change.Created}, nil
 }
 
@@ -345,6 +350,7 @@ func (s *Session) step(baseRev int, action doc.Action, can func() bool, do func(
 		if !ok {
 			return nil, newError(CodeInvalid, "no step to undo or redo")
 		}
+		s.keepProven()
 		return s.event(change), nil
 	}()
 	result := Result{Rev: s.rev()}

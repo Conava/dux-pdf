@@ -47,8 +47,14 @@ func TestRedactingOverTheSocketLeavesNothingInTheFoldersOfTheApp(t *testing.T) {
 			checked := ok(t, b, "redact.check", map[string]any{"docId": id})
 			assert.Equal(t, 3.0, checked["rev"])
 			assert.Equal(t, []any{map[string]any{"page": pageID(opened, 0), "picture": false}}, checked["pages"])
-			assert.Equal(t, map[string]any{"properties": true, "contents": false, "attachments": 0.0, "layers": true, "found": []any{}}, checked["stays"])
-			assert.Equal(t, map[string]any{"docId": id, "done": 0.0, "pages": 1.0}, await.Next(t, progress, "the progress"))
+			assert.Equal(t, map[string]any{"properties": true, "contents": false, "attachments": 0.0, "layers": false, "layerNames": false, "scripts": false, "found": []any{}, "pages": []any{}}, checked["stays"])
+			steps := func() {
+				t.Helper()
+				for _, step := range []string{"remove", "write", "check"} {
+					assert.Equal(t, map[string]any{"docId": id, "step": step, "done": 0.0, "pages": 1.0}, await.Next(t, progress, "the progress"))
+				}
+			}
+			steps()
 			ok(t, b, "redact.stop", map[string]any{"docId": id})
 
 			docs := events(t, b, "doc")
@@ -62,6 +68,7 @@ func TestRedactingOverTheSocketLeavesNothingInTheFoldersOfTheApp(t *testing.T) {
 				to = filepath.Join(t.TempDir(), "report (redacted).pdf")
 			}
 			saved := ok(t, b, "doc.save", map[string]any{"docId": id, "path": to})
+			steps() // the answer to the check was called off, so the save makes the file itself
 			assert.Equal(t, true, saved["redacted"])
 			assert.Equal(t, id, saved["replaces"])
 			assert.Equal(t, to, saved["path"])
@@ -124,4 +131,45 @@ func TestAPreviewDrawnWhileItsFileIsRedactedIsNotKept(t *testing.T) {
 	assert.Nil(t, event["error"])
 	assert.Equal(t, 2, times)
 	assert.Len(t, previewFiles(t, b), 1)
+}
+
+func TestTheAnswersNameThePagesThatStillShowARedactedPicture(t *testing.T) {
+	marked := func(t *testing.T, b *Backend, file []byte) (id any, pages func(...int) []any) {
+		opened := ok(t, b, "doc.open", map[string]any{"path": writeFixture(t, "report.pdf", file)})
+		id = opened["docId"]
+		ok(t, b, "doc.setMode", map[string]any{"docId": id, "mode": "edit"})
+		a := pdftest.PictureArea
+		const height = 350
+		area := map[string]any{"page": pageID(opened, 0), "kind": "redact", "quads": [][]float64{{a[0], height - a[3], a[2], height - a[3], a[0], height - a[1], a[2], height - a[1]}}}
+		ok(t, b, "doc.edit", map[string]any{"docId": id, "baseRev": 1, "op": map[string]any{"type": "annot.add", "annots": []any{area}}})
+		return id, func(list ...int) []any {
+			ids := make([]any, len(list))
+			for i, page := range list {
+				ids[i] = pageID(opened, page)
+			}
+			return ids
+		}
+	}
+	b := startBackend(t)
+	startPrinter(t, &printer{})
+	none := "" // a page without the picture
+
+	id, pages := marked(t, b, pdftest.SamePicture(none, pdftest.ShowPicture, none, pdftest.ShowTwin, pdftest.CutPicture))
+	assert.Equal(t, pages(1, 3), ok(t, b, "redact.check", map[string]any{"docId": id})["alsoOn"])
+	id, pages = marked(t, b, pdftest.SamePicture(none, none))
+	assert.Equal(t, pages(), ok(t, b, "redact.check", map[string]any{"docId": id})["alsoOn"])
+
+	id, pages = marked(t, b, pdftest.SamePicture(none, none, pdftest.CutPicture, pdftest.CutTwin,
+		pdftest.ClearPicture, pdftest.LayerPicture, pdftest.CornerPicture))
+	refused := func(answer map[string]any) {
+		t.Helper()
+		assert.Equal(t, "REDACT", answer["code"])
+		assert.Equal(t, "partlyShown", answer["reason"])
+		assert.Equal(t, pages(2, 3, 4, 5, 6), answer["pages"])
+		assert.Equal(t, pages(2)[0], answer["page"])
+	}
+	refused(call(t, b, "redact.check", map[string]any{"docId": id}))
+	ok(t, b, "doc.edit", map[string]any{"docId": id, "baseRev": 2, "op": map[string]any{"type": "redact.apply", "picture": pages(0)}})
+	refused(call(t, b, "doc.save", map[string]any{"docId": id, "path": filepath.Join(t.TempDir(), "redacted.pdf")}))
+	refused(call(t, b, "doc.print", map[string]any{"docId": id, "page": pages(0)[0]}))
 }

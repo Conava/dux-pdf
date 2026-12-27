@@ -395,7 +395,7 @@ func (st *Store) release(s *Session) {
 	s.mu.Lock()
 	sources := s.sources
 	s.sources = map[string]*source{}
-	s.closed = true
+	s.closed, s.proven = true, nil
 	s.mu.Unlock()
 	for _, src := range sources {
 		st.Engine.Forget(src.file)

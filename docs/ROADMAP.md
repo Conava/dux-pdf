@@ -7,5 +7,4 @@ What the app does today is in the [feature list](FEATURES.md).
 
 - Compressing files
 - Signing documents
-- Redaction
 - Text recognition (OCR) for scanned pages

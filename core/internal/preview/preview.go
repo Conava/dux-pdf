@@ -77,6 +77,8 @@ type Maker struct {
 	opening map[string]*opening
 	// forgotten counts how often a file was forgotten, so that no picture of what it was before is kept.
 	forgotten map[string]int
+	all       int             // how often everything was forgotten
+	made      map[string]bool // the files that may have a picture in the cache
 	closed    bool
 	stopped   chan struct{}
 }
@@ -89,6 +91,7 @@ func New(config Config) *Maker {
 		failed:    map[Key]string{},
 		opening:   map[string]*opening{},
 		forgotten: map[string]int{},
+		made:      map[string]bool{},
 		stopped:   make(chan struct{}),
 	}
 	m.changed = sync.NewCond(&m.mu)
@@ -127,10 +130,21 @@ func (m *Maker) Forget(path string) {
 	m.Cache.Remove(path)
 }
 
+// ForgetAll drops all previews. A file that was written anew can be a recent one under several names.
+func (m *Maker) ForgetAll() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.all++
+	for path := range m.made {
+		m.Cache.Remove(path)
+	}
+	clear(m.made)
+}
+
 func (m *Maker) timesForgotten(path string) int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.forgotten[path]
+	return m.all + m.forgotten[path]
 }
 
 // errForgotten means that the file was written anew while it was drawn.
@@ -402,9 +416,10 @@ func (m *Maker) draw(ctx context.Context, o opened, key Key, forgotten int) (Pic
 	ppm := tiles.EncodePPM(nil, pixels, width, height)
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.forgotten[key.Path] != forgotten {
+	if m.all+m.forgotten[key.Path] != forgotten {
 		return Picture{}, errForgotten
 	}
+	m.made[key.Path] = true
 	return m.Cache.Put(key, ppm, width, height)
 }
 

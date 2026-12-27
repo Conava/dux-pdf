@@ -48,7 +48,7 @@ var Methods = spec.Methods{
 	{Name: "doc.unlock", Group: "doc", Desc: "Remove the file's restrictions, in a copy or in the file itself", Params: []spec.Param{docID, req("as", "copy or same"), opt("path", "absolute path or file:// address for the result"), signed}},
 	{Name: "doc.reload", Group: "doc", Desc: "Open the document's file again after a disk event, as another document; close the one that isn't shown. UNREADY while it isn't complete, SAME without other content", Params: []spec.Param{docID, baseRev, opt("discard", "ignore unsaved changes, else UNSAVED"), opt("repair", "take a damaged file, else REPAIR")}},
 
-	{Name: "redact.check", Group: "doc", Desc: "What applying the marks would do: which pages become pictures, and what stays that may tell something. It makes the redacted file and looks for leftovers in it, but keeps nothing; the redact topic has the progress. Applying them is the operation redact.apply in doc.edit", Params: []spec.Param{docID}},
+	{Name: "redact.check", Group: "doc", Desc: "What applying the marks would do: which pages become pictures, which pages still show a marked picture, and what stays that may tell something. It makes the redacted file and looks for leftovers in it, but keeps nothing; the redact topic has the progress. Applying them is the operation redact.apply in doc.edit", Params: []spec.Param{docID}},
 	{Name: "redact.stop", Group: "doc", Desc: "End that check, which then answers CANCELED", Params: []spec.Param{docID}},
 
 	{Name: "page.info", Group: "page", Desc: "Lines of text, links, annotations and form fields of a page", Params: []spec.Param{docID, req("page", "page id")}},
@@ -80,6 +80,7 @@ var Methods = spec.Methods{
 	{Name: "recent.list", Group: "system", Desc: "Recent PDF files"},
 	{Name: "recent.show", Group: "system", Desc: "Show a recent file in the file manager; NOAPP when none answers", Params: []spec.Param{req("path", "absolute path or file:// address")}},
 	{Name: "preview.set", Group: "system", Desc: "The previews of recent files that are in view; they follow on the previews topic. An empty list stops the work", Params: []spec.Param{req("seq", "number of this list"), req("height", "of the pictures, in pixels"), req("files", "list of {path, read}; read for the page read last instead of the first")}},
+	{Name: "preview.forget", Group: "system", Desc: "Drop all previews, after another window removed something from a file for good"},
 	{Name: "recent.remove", Group: "system", Desc: "Remove a file from the recent files", Params: []spec.Param{req("path", "absolute path or file:// address")}},
 	{Name: "settings.get", Group: "system", Desc: "The settings"},
 	{Name: "settings.set", Group: "system", Desc: "Change settings", Params: []spec.Param{opt("author", "name for new annotations and documents"), opt("openIn", "tab or window, for files from outside"),

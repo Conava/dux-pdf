@@ -25,6 +25,33 @@ func (r *Redacted) Black() [][4]float64 {
 	return r.Areas
 }
 
+// StruckPage is a page of a source.
+type StruckPage struct {
+	Source string
+	Index  int
+	Areas  [][4]float64 // of all copies of the page
+}
+
+func (s *State) strike(pages []*Page) {
+	s.Struck = slices.Clone(s.Struck)
+	for _, page := range pages {
+		if page.Redacted == nil {
+			continue
+		}
+		at := slices.IndexFunc(s.Struck, func(p StruckPage) bool { return p.Source == page.Source && p.Index == page.Index })
+		if at < 0 {
+			s.Struck = append(s.Struck, StruckPage{page.Source, page.Index, page.Redacted.Areas})
+			continue
+		}
+		known := map[[4]float64]bool{}
+		for _, area := range s.Struck[at].Areas {
+			known[area] = true
+		}
+		more := slices.DeleteFunc(slices.Clone(page.Redacted.Areas), func(area [4]float64) bool { return known[area] })
+		s.Struck[at].Areas = slices.Concat(s.Struck[at].Areas, more)
+	}
+}
+
 func (r *Redacted) with(more Redacted) *Redacted {
 	if r == nil {
 		return &more
@@ -68,7 +95,7 @@ func (r *Redacted) coversAnnot(a *FileAnnot) bool {
 	}
 	switch a.Kind {
 	case Highlight, Underline, Strikeout, Redact:
-		return slices.ContainsFunc(a.Quads, func(quad [8]float64) bool { return r.Covers(bounds(quad[:])) })
+		return slices.ContainsFunc(a.marked(), r.Covers)
 	}
 	return r.Covers(a.Rect)
 }
@@ -128,6 +155,7 @@ func (op *RedactApply) Apply(s *State, ids *IDs) (*State, Change, error) {
 	if missing != "" {
 		return nil, Change{}, noAnnot(missing)
 	}
+	next.strike(next.Pages)
 	change := Change{Pages: true, Structure: true, AnnotPages: pages}
 	if err := next.empty(op.Fields); err != nil || len(op.Fields) == 0 {
 		return next, change, err

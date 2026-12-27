@@ -44,7 +44,7 @@ var ErrNoID = errors.New("the encrypted file has no identifier")
 // in the table of contents. PDFium removes the pages themselves. In a file that pages are copied from, missing
 // annotations become empty entries, so that the others keep their places. Append removes those.
 func Prepare(ctx context.Context, data *io.SectionReader, password string, p Preparation) (out *io.SectionReader, taken Metadata, err error) {
-	out, err = alone(ctx, func(ctx context.Context) (*io.SectionReader, error) {
+	out, err = sharing(ctx, shareOf(data.Size()), func(ctx context.Context) (*io.SectionReader, error) {
 		w, err := open(ctx, data, password, p.Encrypted)
 		if err != nil {
 			return nil, err
@@ -180,6 +180,8 @@ type pruner struct {
 	seen    map[int]bool   // fields
 	secrets *secrets       // empty when no page is redacted
 	tagged  map[int]places // what is known of elements of the structure
+	roles   types.Dict     // what their own names stand for
+	hollow  map[int]bool   // elements that have no content any more
 }
 
 func (p *pruner) annotations() error {
@@ -327,12 +329,63 @@ func (p *pruner) structure() error {
 	if ref, ok := catalog["StructTreeRoot"].(types.IndirectRef); ok {
 		holder = ref
 	}
-	p.tagged = map[int]places{}
+	p.tagged, p.hollow = map[int]places{}, map[int]bool{}
+	if p.roles, err = lenient[types.Dict](p.file, root["RoleMap"]); err != nil {
+		return err
+	}
 	if _, err = p.tags(root["K"], nil, holder, 0); err != nil {
 		return err
 	}
-	if p.secrets.all && only(root, keptOfStructure) {
+	// An element can be left there that no other one has any more.
+	if err := p.parentTree(root["ParentTree"], holder, map[int]bool{}, 0); err != nil {
+		return err
+	}
+	if !p.secrets.all {
+		return nil
+	}
+	left, dropped, err := p.withoutContent(root["K"], nil)
+	if err != nil {
+		return err
+	}
+	if dropped {
+		if root["K"] = left; left == nil {
+			delete(root, "K")
+		}
+	}
+	if only(root, keptOfStructure) || dropped {
 		p.rewrite(holder)
+	}
+	return nil
+}
+
+func (p *pruner) parentTree(o types.Object, holder types.IndirectRef, seen map[int]bool, depth int) error {
+	if ref, ok := o.(types.IndirectRef); ok {
+		if seen[ref.ObjectNumber.Value()] {
+			return nil
+		}
+		seen[ref.ObjectNumber.Value()], holder = true, ref
+	}
+	node, err := lenient[types.Dict](p.file, o)
+	if node == nil || err != nil || depth > maxDepth {
+		return err
+	}
+	pairs, err := lenient[types.Array](p.file, node["Nums"])
+	if err != nil {
+		return err
+	}
+	for i := 1; i < len(pairs); i += 2 {
+		if _, err := p.tags(pairs[i], nil, holder, 0); err != nil {
+			return err
+		}
+	}
+	kids, err := lenient[types.Array](p.file, node["Kids"])
+	if err != nil {
+		return err
+	}
+	for _, kid := range kids {
+		if err := p.parentTree(kid, holder, seen, depth+1); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -398,7 +451,7 @@ func (p *pruner) element(d types.Dict, holder types.IndirectRef, depth int) (pla
 	changed := false
 	unknown := all == places{}
 	switch {
-	case all.redacted:
+	case all.redacted, all.gone && p.secrets.all:
 		content, dropped, err := p.withoutContent(d["K"], d["Pg"])
 		if err != nil {
 			return places{}, err
@@ -406,10 +459,13 @@ func (p *pruner) element(d types.Dict, holder types.IndirectRef, depth int) (pla
 		if dropped {
 			if d["K"] = content; content == nil {
 				delete(d, "K")
+				p.hollow[holder.ObjectNumber.Value()] = true
 			}
 		}
-		changed = only(d, keptOfElement) || dropped
-	case all.gone && !all.stays, unknown && p.secrets.all:
+		changed = p.nameless(d) || dropped
+	case unknown && p.secrets.all:
+		changed = p.nameless(d)
+	case all.gone && !all.stays:
 		changed = without(d, textsOfElement)
 	}
 	if changed {
@@ -418,21 +474,49 @@ func (p *pruner) element(d types.Dict, holder types.IndirectRef, depth int) (pla
 	return all, nil
 }
 
-// withoutContent returns what an element has below it without the content of redacted pages, which would keep that in
-// the file. Annotations that stay are no such content.
+// nameless leaves an element only what says nothing about its content. Its kind can have a name that somebody chose.
+func (p *pruner) nameless(d types.Dict) (changed bool) {
+	changed = only(d, keptOfElement)
+	kind, err := p.Dereference(d["S"])
+	if name, ok := kind.(types.Name); err == nil && ok && !slices.Contains(kindsOfElements, name.Value()) {
+		d["S"] = types.Name("Div")
+		for range maxDepth {
+			next, ok := p.roles[name.Value()].(types.Name)
+			if !ok {
+				break
+			}
+			if name = next; slices.Contains(kindsOfElements, name.Value()) {
+				d["S"] = name
+				break
+			}
+		}
+		changed = true
+	}
+	return changed
+}
+
+// withoutContent returns what an element has below it without the content of redacted pages and of those that go, and
+// without elements that only had such content. Annotations that stay are no such content.
 func (p *pruner) withoutContent(o, page types.Object) (left types.Object, dropped bool, err error) {
+	if ref, ok := o.(types.IndirectRef); ok && p.hollow[ref.ObjectNumber.Value()] {
+		return nil, true, nil
+	}
 	found, err := p.Dereference(o)
 	if err != nil {
 		return nil, false, err
 	}
+	leaves := func(page types.Object) bool {
+		gone, _ := p.gone(page)
+		return gone || p.redacted(page)
+	}
 	switch found := found.(type) {
 	case types.Integer:
-		if p.redacted(page) {
+		if leaves(page) {
 			return nil, true, nil
 		}
 	case types.Dict:
 		ref, _ := found["Obj"].(types.IndirectRef)
-		if isContent(found) && p.redacted(cmp.Or(found["Pg"], page)) && !p.shown[ref.ObjectNumber.Value()] {
+		if isContent(found) && leaves(cmp.Or(found["Pg"], page)) && !p.shown[ref.ObjectNumber.Value()] {
 			return nil, true, nil
 		}
 	case types.Array:
@@ -446,6 +530,9 @@ func (p *pruner) withoutContent(o, page types.Object) (left types.Object, droppe
 			if stays != nil {
 				list = append(list, stays)
 			}
+		}
+		if dropped && len(list) == 0 {
+			return nil, true, nil
 		}
 		if dropped {
 			return list, true, p.spend(len(found))

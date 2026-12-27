@@ -244,10 +244,15 @@ func (w *walker) strokedOutside(path []subpath, marks []mark, dashed bool) (left
 
 // boxesOutside does the same for boxes that stand upright, like the background of a table. Programs draw one such box
 // with sharp edges and anything else with soft ones, so it stays a box.
-func boxesOutside(box rect, marks []mark) []rect {
-	left := []rect{box}
+//
+// A mark that has an end of the box takes the thin rest above or below too. Such a box is often the background of a few
+// words and as wide as they are. thin is that height, and rims are those that went.
+func boxesOutside(box rect, marks []mark, thin float64) (left, rims []rect) {
+	left = []rect{box}
 	for _, m := range marks {
 		hole := bounds(m.cut(box.corners()))
+		over := hole.x0 <= box.x0 || hole.x1 >= box.x1
+		beside := hole.y0 <= box.y0 || hole.y1 >= box.y1
 		var next []rect
 		for _, b := range left {
 			hole := b.common(hole)
@@ -258,14 +263,20 @@ func boxesOutside(box rect, marks []mark) []rect {
 			for _, part := range []rect{
 				{b.x0, b.y0, hole.x0, b.y1}, {hole.x1, b.y0, b.x1, b.y1}, {hole.x0, b.y0, hole.x1, hole.y0}, {hole.x0, hole.y1, hole.x1, b.y1},
 			} {
-				if part.x0 < part.x1 && part.y0 < part.y1 {
-					next = append(next, part)
+				if !(part.x0 < part.x1 && part.y0 < part.y1) {
+					continue
 				}
+				if over && part.y1-part.y0 < thin && (part.y1 <= hole.y0 || part.y0 >= hole.y1) ||
+					beside && part.x1-part.x0 < thin && (part.x1 <= hole.x0 || part.x0 >= hole.x1) {
+					rims = append(rims, part)
+					continue
+				}
+				next = append(next, part)
 			}
 		}
 		left = next
 	}
-	return left
+	return left, rims
 }
 
 // redrawn notes a place outside of the areas that can look different: a thick line reaches out of them, and a curve in
@@ -313,7 +324,7 @@ func (e edge) length(from, to float64) float64 {
 
 type pathState struct {
 	parts []subpath
-	items []int // where its operators are in the output
+	raw   []byte
 	clip  keyword
 }
 
@@ -372,17 +383,13 @@ func pathBox(path []subpath) rect {
 	return out
 }
 
-// paint ends the path. A path that has its outline in an area is written again without the part in it.
-func (w *walker) paint(op keyword, raw []byte) {
+const cornerReach = 5 // times the thickness of a line, how far a corner can be from it
+
+// paint ends the path. One that has its outline in an area is written again without the part in it.
+func (w *walker) paint(op keyword) {
 	path := w.path
 	w.path = pathState{}
-	defer func() {
-		if path.clip != "" {
-			w.st.clip = w.st.clip.common(w.st.ctm.box(pathBox(path.parts)))
-		}
-	}()
 	if op == "n" && path.clip == "" {
-		w.remove(path.items)
 		return
 	}
 	fill, stroke := false, false
@@ -409,7 +416,6 @@ func (w *walker) paint(op keyword, raw []byte) {
 		if path.clip != "" {
 			unsure("clipping without a shape")
 		}
-		w.remove(path.items)
 		return
 	}
 	box := pathBox(path.parts)
@@ -435,51 +441,92 @@ func (w *walker) paint(op keyword, raw []byte) {
 		}
 		return false
 	}
-	fillCut, strokeCut := fill && crossed(true), stroke && crossed(false)
-	// One box to clip with is only layout.
-	_, isBox := asBox(path.parts)
-	clipCut := path.clip != "" && !isBox && crossed(true)
-	if !fillCut && !strokeCut && !clipCut {
-		w.emit(raw)
-		return
-	}
-	w.touched()
-	w.took(nowhere)
-	w.remove(path.items)
+	fillCut, strokeCut := fill && (crossed(true) || w.ends(path.parts, marks)), stroke && crossed(false)
+	needs := slots(0)
 	if fill {
-		w.fill(path.parts, marks, fillOp)
+		needs |= setsFill
 	}
 	if stroke {
-		w.stroke(w.strokedOutside(path.parts, marks, len(w.st.dash) > 0))
+		needs |= needsStroke
 	}
-	if path.clip != "" {
-		left := path.parts
-		if clipCut {
-			left = w.filledOutside(path.parts, marks)
+	margin := 0.0
+	if stroke {
+		margin = w.st.thickness * w.st.ctm.scale()
+	}
+	shown := w.st.ctm.box(box).grown(cornerReach * margin)
+	switch {
+	case op == "n":
+	case w.goesUnseen(shown):
+		w.dropped()
+	case !fillCut && !strokeCut:
+		w.keep(path.parts, op, needs, false)
+		w.step(piece{raw: slices.Concat(path.raw, []byte(op)), kind: isShown, needs: needs})
+	default:
+		w.touched()
+		w.took(nowhere)
+		for _, m := range w.beyond(w.st.ctm.box(box), 1+margin) {
+			marks = append(marks, m.in(w.st.ctm))
 		}
+		if fill {
+			w.fill(path.parts, marks, fillOp)
+		}
+		if stroke {
+			w.stroke(w.strokedOutside(path.parts, marks, len(w.st.dash) > 0))
+		}
+	}
+	if path.clip == "" {
+		return
+	}
+	clip := piece{raw: slices.Concat(path.raw, []byte(path.clip+" n")), kind: isClip}
+	if _, isBox := asBox(path.parts); isBox {
+		if used := w.useClip(box, path.clip); used != nil {
+			clip.more = used
+		}
+	} else if crossed(true) {
+		w.touched()
+		left := w.filledOutside(path.parts, marks)
 		if len(left) == 0 {
 			left = []subpath{{start: point{}, edges: []edge{line(point{}, point{})}, closed: true}}
 		}
-		w.emit(w.drawn(left, path.clip+" n"))
+		clip.raw = w.drawn(left, path.clip+" n")
 	}
+	w.step(clip)
+	w.clipTo(path.parts, path.clip == "W*")
+}
+
+func (w *walker) thin() float64 { return 3 / max(w.st.ctm.scale(), 1e-9) }
+
+// ends tells whether an area has an end of a box, except for a thin rest beside it.
+func (w *walker) ends(path []subpath, marks []mark) bool {
+	box, isBox := asBox(path)
+	return isBox && slices.ContainsFunc(marks, func(m mark) bool {
+		hole := bounds(m.cut(box.corners()))
+		over, beside := hole.x0 <= box.x0 || hole.x1 >= box.x1, hole.y0 <= box.y0 || hole.y1 >= box.y1
+		return !hole.empty() && (over && box.y1-hole.y1 < w.thin() && hole.y0-box.y0 < w.thin() ||
+			beside && box.x1-hole.x1 < w.thin() && hole.x0-box.x0 < w.thin())
+	})
 }
 
 func (w *walker) fill(path []subpath, marks []mark, op keyword) {
 	box, isBox := asBox(path)
 	if isBox && w.st.opacity == 1 && w.st.ctm.upright() && !slices.ContainsFunc(marks, func(m mark) bool { return !m.upright() }) {
 		w.spend(len(marks) * len(marks))
-		for _, b := range boxesOutside(box, marks) {
+		left, rims := boxesOutside(box, marks, w.thin())
+		for _, rim := range rims {
+			w.took(w.st.ctm.box(rim).grown(0.5))
+		}
+		for _, b := range left {
 			corners := b.corners()
 			part := subpath{start: corners[0], closed: true}
 			for i := range 3 {
 				part.edges = append(part.edges, line(corners[i], corners[i+1]))
 			}
-			w.emit(w.drawn([]subpath{part}, op))
+			w.draw([]subpath{part}, op, setsFill)
 		}
 		return
 	}
 	if left := w.filledOutside(path, marks); len(left) > 0 {
-		w.emit(w.drawn(left, op))
+		w.draw(left, op, setsFill)
 	}
 }
 
@@ -488,7 +535,7 @@ func (w *walker) stroke(left []subpath) {
 		return
 	}
 	if len(w.st.dash) == 0 {
-		w.emit(w.drawn(left, "S"))
+		w.draw(left, "S", needsStroke)
 		return
 	}
 	set := func(phase float64) []byte {
@@ -496,17 +543,34 @@ func (w *walker) stroke(left []subpath) {
 	}
 	// Dashes start anew with each piece.
 	for _, s := range left {
-		w.emit(set(w.st.phase + s.offset))
-		w.emit(w.drawn([]subpath{s}, "S"))
+		w.step(piece{raw: set(w.st.phase + s.offset), kind: isSetting, needs: setsDash})
+		w.draw([]subpath{s}, "S", needsStroke)
 	}
-	w.emit(set(w.st.phase))
+	w.step(piece{raw: set(w.st.phase), kind: isSetting, needs: setsDash})
+}
+
+func (w *walker) draw(path []subpath, op keyword, needs slots) {
+	w.spend(len(path))
+	w.keep(path, op, needs, true)
+	w.step(pieceOf(path, op, needs, w.st.ctm))
+}
+
+// decimalsFor is how exact coordinates have to be.
+func decimalsFor(ctm matrix) int {
+	if scale := ctm.scale(); scale > 0 {
+		return min(max(4+int(math.Ceil(math.Log10(scale))), 2), 12)
+	}
+	return 4
 }
 
 func (w *walker) drawn(path []subpath, op keyword) []byte {
-	decimals := 4
-	if scale := w.st.ctm.scale(); scale > 0 {
-		decimals = min(max(4+int(math.Ceil(math.Log10(scale))), 2), 12)
+	for _, s := range path {
+		w.spend(len(s.edges))
 	}
+	return drawnWith(path, op, decimalsFor(w.st.ctm))
+}
+
+func drawnWith(path []subpath, op keyword, decimals int) []byte {
 	var out []byte
 	put := func(op string, points ...point) {
 		for _, p := range points {
@@ -516,7 +580,6 @@ func (w *walker) drawn(path []subpath, op keyword) []byte {
 		out = append(append(out, op...), '\n')
 	}
 	for _, s := range path {
-		w.spend(len(s.edges))
 		put("m", s.start)
 		for _, e := range s.edges {
 			if e.curve {

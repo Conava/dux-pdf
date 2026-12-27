@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"unicode"
 
 	"github.com/duxlabs-dev/dux-go/log"
@@ -22,13 +23,16 @@ import (
 const (
 	CodeRedact    = doc.CodeRedact
 	CodeNeedsName = "NEEDSNAME" // a redacted document is never written over the opened one unasked
+
+	// ReasonPartlyShown is the reason of a CodeRedact: another page shows the same picture without the marked part.
+	ReasonPartlyShown = "partlyShown"
 )
 
 // beforeProof sees the finished file before it is checked. Tests put something back.
 var beforeProof = func(data []byte) []byte { return data }
 
 func redacts(state *doc.State) bool {
-	return len(state.Emptied) > 0 || slices.ContainsFunc(state.Pages, func(p *doc.Page) bool { return p.Redacted != nil })
+	return len(state.Struck) > 0
 }
 
 // part names a file that pages are taken from while the new one is made. One source needs several when copies of a page
@@ -49,6 +53,12 @@ type removal struct {
 	originals map[part]*engine.Source
 	pages     map[part]map[int]pdfwrite.Redaction
 	fields    map[string][]doc.Settled // by source
+
+	also    map[string]bool    // pages that still show a picture that was in an area
+	same    map[[2]string]bool // sources with the same bytes
+	before  *engine.Source     // the file with all of its pages, before it was cleaned
+	guessed []int              // see pdfwrite.Cleaned
+	wrote   pdfwrite.Wrote
 }
 
 func (s *Session) removal(ctx context.Context, state *doc.State) (*removal, error) {
@@ -57,6 +67,7 @@ func (s *Session) removal(ctx context.Context, state *doc.State) (*removal, erro
 	}
 	r := &removal{
 		Session: s, state: state, parts: make([]part, len(state.Pages)),
+		same: map[[2]string]bool{}, also: map[string]bool{},
 		originals: map[part]*engine.Source{}, pages: map[part]map[int]pdfwrite.Redaction{}, fields: map[string][]doc.Settled{},
 	}
 	for _, field := range state.Emptied {
@@ -130,6 +141,24 @@ func (s *Session) wholeForm(ctx context.Context, id string) (*doc.Form, error) {
 	return &found, nil
 }
 
+// The steps of a redaction, which are part of the socket API.
+const (
+	stepRemove = "remove" // what was marked goes from the content
+	stepWrite  = "write"  // the file is put together
+	stepCheck  = "check"  // the proof, which counts the redacted pages in the end
+)
+
+// tell says what takes the time. A long document needs seconds for each step.
+func (r *removal) tell(step string, done int) {
+	pages := 0
+	for _, page := range r.state.Pages {
+		if page.Redacted != nil {
+			pages++
+		}
+	}
+	r.store.Publish("redact", map[string]any{"docId": r.ID, "step": step, "done": done, "pages": pages})
+}
+
 func (r *removal) release() {
 	if r == nil {
 		return
@@ -149,6 +178,22 @@ func (r *removal) ids(p part, index int) (ids []string) {
 	return ids
 }
 
+// showing returns the ids of the pages that show these pages of a part, or of a file with the same bytes. The redacted
+// ones only count when they are of this part.
+func (r *removal) showing(ctx context.Context, p part, indexes []int, redacted bool) (ids []string, err error) {
+	for i, page := range r.state.Pages {
+		if !slices.Contains(indexes, page.Index) || page.Redacted != nil && (!redacted || r.parts[i] != p) {
+			continue
+		}
+		if same, err := r.sameSource(ctx, p.source, page.Source); err != nil {
+			return nil, err
+		} else if same {
+			ids = append(ids, page.ID)
+		}
+	}
+	return ids, nil
+}
+
 // unkeepable says that pages can only become pictures.
 type unkeepable struct {
 	pages  []string
@@ -164,7 +209,7 @@ func (e *unkeepable) Code() string { return CodeRedact }
 func refused(ctx context.Context, err error) error {
 	var known *unkeepable
 	switch {
-	case err == nil || ctx.Err() != nil || errors.As(err, &known) || engine.CodeOf(err) == engine.CodeTooLarge:
+	case err == nil || ctx.Err() != nil || errors.As(err, &known) || codeOf(err) == engine.CodeTooLarge:
 		return err
 	case errors.Is(err, pdfwrite.ErrTooLarge):
 		return newError(engine.CodeTooLarge, "the file is too large to remove something from it for certain")
@@ -173,7 +218,7 @@ func refused(ctx context.Context, err error) error {
 	}
 	var coded *Error
 	if errors.As(err, &coded) {
-		return newError(CodeRedact, "%s", coded.message)
+		return &Error{code: CodeRedact, message: coded.message, Reason: coded.Reason, Pages: coded.Pages}
 	}
 	return newError(CodeRedact, "what was redacted can't be removed for certain")
 }
@@ -186,7 +231,9 @@ func (r *removal) prepare(ctx context.Context, p part, file *engine.Source, kept
 	}
 	prepared, err := r.without(ctx, p, file, info.Encrypted, kept)
 	var known *unkeepable
-	if err == nil || ctx.Err() != nil || errors.As(err, &known) || errors.Is(err, pdfwrite.ErrTooLarge) || engine.CodeOf(err) == engine.CodeTooLarge {
+	var coded *Error
+	if err == nil || ctx.Err() != nil || errors.As(err, &known) || errors.Is(err, pdfwrite.ErrTooLarge) ||
+		errors.As(err, &coded) && coded.Reason != "" || codeOf(err) == engine.CodeTooLarge {
 		return prepared, err
 	}
 	// A damaged file has to be put together first.
@@ -227,7 +274,7 @@ func (r *removal) without(ctx context.Context, p part, file *engine.Source, encr
 
 // redactions has what each redacted page of a part shows instead.
 func (r *removal) redactions(ctx context.Context, p part, file *engine.Source) (map[int]pdfwrite.Redaction, error) {
-	redactions, areas := map[int]pdfwrite.Redaction{}, map[int][][4]float64{}
+	redactions, areas, struck := map[int]pdfwrite.Redaction{}, map[int][][4]float64{}, map[int][][4]float64{}
 	for i, page := range r.state.Pages {
 		if r.parts[i] != p || page.Redacted == nil {
 			continue
@@ -250,12 +297,46 @@ func (r *removal) redactions(ctx context.Context, p part, file *engine.Source) (
 		}
 		redactions[page.Index] = pdfwrite.Redaction{Annots: page.Deleted, Picture: &picture}
 	}
-	if len(areas) == 0 {
+	for _, page := range r.state.Struck {
+		if same, err := r.sameSource(ctx, p.source, page.Source); err != nil {
+			return nil, err
+		} else if same {
+			struck[page.Index] = append(slices.Clone(struck[page.Index]), page.Areas...)
+		}
+	}
+	if len(struck) == 0 {
 		return redactions, nil
 	}
-	contents, not, err := pdfwrite.Strip(ctx, file.Reader(), file.Password(), areas)
+	var others []int
+	for _, page := range r.state.Pages {
+		if page.Redacted != nil {
+			continue
+		}
+		if same, err := r.sameSource(ctx, p.source, page.Source); err != nil {
+			return nil, err
+		} else if same {
+			others = append(others, page.Index)
+		}
+	}
+	slices.Sort(others)
+	contents, not, also, err := pdfwrite.Strip(ctx, file.Reader(), file.Password(), pdfwrite.Stripping{Areas: areas, Struck: struck, Others: slices.Compact(others)})
+	var partly *pdfwrite.PartlyShown
+	if errors.As(err, &partly) {
+		pages, err := r.showing(ctx, p, partly.Pages, false)
+		if err != nil {
+			return nil, err
+		}
+		return nil, &Error{code: CodeRedact, message: partly.Error(), Reason: ReasonPartlyShown, Pages: pages}
+	}
 	if err != nil {
 		return nil, err
+	}
+	pages, err := r.showing(ctx, p, also, true)
+	if err != nil {
+		return nil, err
+	}
+	for _, page := range pages {
+		r.also[page] = true
 	}
 	if len(not) > 0 {
 		failed := &unkeepable{}
@@ -271,8 +352,18 @@ func (r *removal) redactions(ctx context.Context, p part, file *engine.Source) (
 }
 
 // finish leaves nothing in the file that no page shows any more.
-func (r *removal) finish(ctx context.Context, data []byte, password string) ([]byte, error) {
-	file, err := engine.NewSource(bytes.NewReader(data), int64(len(data)), password)
+func (r *removal) finish(ctx context.Context, data []byte, password string, encrypted bool) ([]byte, error) {
+	var err error
+	if r.before, err = engine.NewSource(bytes.NewReader(data), int64(len(data)), password); err != nil {
+		return nil, err
+	}
+	r.made = append(r.made, r.before)
+	cleaned, err := pdfwrite.Clean(ctx, r.before.Reader(), password, encrypted)
+	if err != nil {
+		return nil, err
+	}
+	r.guessed, r.wrote = cleaned.Guessed, cleaned.Wrote
+	file, err := engine.NewSource(cleaned.File, cleaned.File.Size(), password)
 	if err != nil {
 		return nil, err
 	}
@@ -285,6 +376,32 @@ func (r *removal) finish(ctx context.Context, data []byte, password string) ([]b
 	return beforeProof(data), err
 }
 
+// sameSource says whether two sources have the same bytes.
+func (r *removal) sameSource(ctx context.Context, a, b string) (bool, error) {
+	pair := [2]string{min(a, b), max(a, b)}
+	if same, known := r.same[pair]; known || a == b {
+		return same || a == b, nil
+	}
+	one, other := r.Source(a), r.Source(b)
+	if one == nil || other == nil {
+		return false, noDocument(r.ID)
+	}
+	r.same[pair] = one.Size() == other.Size() && sameBytes(one.Reader(), other.Reader())
+	return r.same[pair], ctx.Err()
+}
+
+// struck returns the pages of a source, or of one with the same bytes, that something was redacted on.
+func (r *removal) struck(ctx context.Context, source string) (pages []int, err error) {
+	for _, page := range r.state.Struck {
+		if same, err := r.sameSource(ctx, source, page.Source); err != nil {
+			return nil, err
+		} else if same && !slices.Contains(pages, page.Index) {
+			pages = append(pages, page.Index)
+		}
+	}
+	return pages, nil
+}
+
 // prove looks for what was redacted in the finished file.
 func (r *removal) prove(ctx context.Context, data []byte, password string) error {
 	result, err := engine.NewSource(bytes.NewReader(data), int64(len(data)), password)
@@ -294,7 +411,11 @@ func (r *removal) prove(ctx context.Context, data []byte, password string) error
 	defer r.store.Engine.Forget(result)
 	// The document itself comes first.
 	places := map[part]int{{r.base, 0}: 0}
-	originals := []pdfwrite.Original{{File: r.originals[part{r.base, 0}].Reader(), Password: password, Fields: r.fields[r.base]}}
+	struck, err := r.struck(ctx, r.base)
+	if err != nil {
+		return err
+	}
+	originals := []pdfwrite.Original{{File: r.originals[part{r.base, 0}].Reader(), Password: password, Fields: r.fields[r.base], Struck: struck}}
 	pages := make([]pdfwrite.Traced, len(r.state.Pages))
 	var redacted []int
 	for i, page := range r.state.Pages {
@@ -303,7 +424,12 @@ func (r *removal) prove(ctx context.Context, data []byte, password string) error
 			at = len(originals)
 			places[r.parts[i]] = at
 			original := r.originals[r.parts[i]]
-			originals = append(originals, pdfwrite.Original{File: original.Reader(), Password: original.Password(), Fields: r.fields[r.parts[i].source]})
+			if struck, err = r.struck(ctx, r.parts[i].source); err != nil {
+				return err
+			}
+			originals = append(originals, pdfwrite.Original{
+				File: original.Reader(), Password: original.Password(), Fields: r.fields[r.parts[i].source], Struck: struck,
+			})
 		}
 		pages[i] = pdfwrite.Traced{File: at, Index: page.Index}
 		if page.Redacted != nil {
@@ -313,7 +439,7 @@ func (r *removal) prove(ctx context.Context, data []byte, password string) error
 		}
 	}
 	failed := &unkeepable{}
-	if err := pdfwrite.Leftovers(ctx, originals, result.Reader(), password, pages); err != nil {
+	if err := pdfwrite.Leftovers(ctx, originals, r.before.Reader(), result.Reader(), r.wrote, password, pages); err != nil {
 		if ctx.Err() != nil || !errors.Is(err, pdfwrite.ErrLeftover) {
 			return err
 		}
@@ -329,12 +455,14 @@ func (r *removal) prove(ctx context.Context, data []byte, password string) error
 		return failed
 	}
 	for done, i := range redacted {
-		r.store.Publish("redact", map[string]any{"docId": r.ID, "done": done, "pages": len(redacted)})
+		if done > 0 {
+			r.tell(stepCheck, done)
+		}
 		page, original, content := r.state.Pages[i], r.originals[r.parts[i]], pages[i].Redaction.Content
 		if content == nil {
 			err = engine.CheckRedaction(ctx, r.store.Engine, original, page.Index, result, i, page.Redacted.Areas)
 		} else {
-			err = engine.CheckRemoval(ctx, r.store.Engine, original, page.Index, result, i, page.Redacted.Areas, content.Changed)
+			err = engine.CheckRemoval(ctx, r.store.Engine, original, page.Index, r.before, result, i, page.Redacted.Areas, content.Changed, content.Unseen)
 		}
 		switch {
 		case ctx.Err() != nil:
@@ -347,6 +475,16 @@ func (r *removal) prove(ctx context.Context, data []byte, password string) error
 	}
 	if len(failed.pages) > 0 {
 		return failed
+	}
+	for _, i := range r.guessed {
+		if r.state.Pages[i].Redacted != nil {
+			continue // it was looked at
+		}
+		if same, err := r.looksAlike(ctx, r.before, i, result, i, r.state.Pages[i], 0); err != nil {
+			return err
+		} else if !same {
+			return newError(CodeRedact, "page %d would look different", i+1)
+		}
 	}
 	return nil
 }
@@ -389,6 +527,8 @@ type RedactionCheck struct {
 	// stay although they were worked out from these.
 	Fields, Results int
 	Stays           Stays
+	// AlsoOn are the pages, in their order, that still show a picture or form with the part of it that is in an area.
+	AlsoOn []string
 }
 
 type CheckedPage struct {
@@ -402,12 +542,16 @@ type Stays struct {
 	Contents    bool `json:"contents"`
 	Attachments int  `json:"attachments"`
 	Layers      bool `json:"layers"` // hidden ones
-	// Found are those of properties and contents that have a removed word.
+	LayerNames  bool `json:"layerNames"`
+	Scripts     bool `json:"scripts"`
+	// Found are the places outside of the pages that have a removed word, as pdfwrite.Extras has them.
 	Found []string `json:"found"`
+	// Pages are those that still have all of what was marked together, also where nobody can see it.
+	Pages []string `json:"pages"`
 }
 
 // CheckRedaction makes the file that saving would write after the marks were applied, and proves that nothing is left in
-// it. It keeps nothing of it. A new check of a document ends the one before.
+// it. A save right after that takes this file. A new check of a document ends the one before.
 func (s *Session) CheckRedaction(ctx context.Context) (RedactionCheck, error) {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
@@ -418,7 +562,7 @@ func (s *Session) CheckRedaction(ctx context.Context) (RedactionCheck, error) {
 		if s.stopCheck != nil {
 			(*s.stopCheck)()
 		}
-		s.stopCheck = &stop
+		s.stopCheck, s.proven = &stop, nil
 	}
 	s.mu.Unlock()
 	if err != nil {
@@ -450,7 +594,22 @@ func (s *Session) CheckRedaction(ctx context.Context) (RedactionCheck, error) {
 		if err != nil {
 			return RedactionCheck{}, err
 		}
-		data, _, err := s.build(ctx, next, EffectCopy, true)
+		var (
+			also     map[string]bool
+			stays    Stays
+			unread   error
+			searched sync.WaitGroup
+		)
+		searching, stopSearch := context.WithCancel(ctx)
+		data, _, err := s.build(ctx, next, EffectCopy, true, func(r *removal, data []byte) {
+			also = maps.Clone(r.also)
+			searched.Go(func() { stays, unread = s.stays(searching, next, op, data) })
+		})
+		if err != nil {
+			stopSearch()
+		}
+		searched.Wait()
+		stopSearch()
 		var failed *unkeepable
 		if errors.As(err, &failed) && ctx.Err() == nil {
 			before := len(pictures)
@@ -472,34 +631,58 @@ func (s *Session) CheckRedaction(ctx context.Context) (RedactionCheck, error) {
 		for _, page := range op.Pages {
 			found.Pages = append(found.Pages, CheckedPage{page.Page, next.Page(page.Page).Redacted.Picture})
 		}
-		found.Stays, err = s.stays(ctx, next, op, data)
-		return found, err
+		found.AlsoOn = []string{}
+		for _, page := range next.Pages {
+			if also[page.ID] {
+				found.AlsoOn = append(found.AlsoOn, page.ID)
+			}
+		}
+		if found.Stays = stays; unread != nil {
+			return RedactionCheck{}, unread
+		}
+		s.remember(snap.Rev, next, data)
+		return found, nil
 	}
 }
 
-// StopRedactionCheck ends the running check, which answers that it was canceled.
+// StopRedactionCheck ends the running check, which answers that it was canceled. Of one that is over it forgets the file.
 func (s *Session) StopRedactionCheck() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.proven = nil
 	if s.stopCheck != nil {
 		(*s.stopCheck)()
 	}
 }
 
 func (s *Session) stays(ctx context.Context, state *doc.State, op *doc.RedactApply, data []byte) (Stays, error) {
-	stays := Stays{Found: []string{}}
+	stays := Stays{Found: []string{}, Pages: []string{}}
 	contents, err := s.Outline(ctx)
 	if err != nil {
 		return stays, err
 	}
-	extras, err := pdfwrite.FindExtras(ctx, bytes.NewReader(data), s.Source(s.base).Password())
+	opened := s.Source(s.base)
+	if opened == nil {
+		return stays, noDocument(s.ID)
+	}
+	words, err := s.redactedWords(ctx, state, op)
+	if err != nil {
+		return stays, err
+	}
+	var (
+		extras pdfwrite.Extras
+		failed error
+		read   sync.WaitGroup
+	)
+	read.Go(func() { extras, failed = pdfwrite.FindExtras(ctx, bytes.NewReader(data), opened.Password()) })
+	has, err := s.pagesWith(ctx, len(state.Pages), data, opened.Password(), words)
+	read.Wait()
 	if ctx.Err() != nil {
 		return stays, ctx.Err()
 	}
-	if err != nil {
-		log.Warnf("%s: attachments and layers can't be read", s.ID)
+	if failed != nil {
+		return stays, newError(CodeRedact, "what stays in the file can't be read")
 	}
-	words, err := s.redactedWords(ctx, state, op)
 	if err != nil {
 		return stays, err
 	}
@@ -508,27 +691,146 @@ func (s *Session) stays(ctx context.Context, state *doc.State, op *doc.RedactApp
 	for i, item := range contents {
 		titles[i] = item.Title
 	}
-	stays.Properties = strings.Join(meta, "") != ""
+	stays.Properties = strings.Join(slices.Concat(meta, extras.Texts[pdfwrite.InProperties]), "") != ""
 	stays.Contents = len(contents) > 0
 	stays.Attachments, stays.Layers = extras.Attachments, extras.HiddenLayers
-	for _, place := range []struct {
-		name  string
-		texts []string
-	}{{"properties", meta}, {"contents", titles}} {
-		if slices.ContainsFunc(place.texts, func(text string) bool {
-			return slices.ContainsFunc(wordsOf([]rune(text)), func(word string) bool { return words[word] })
-		}) {
-			stays.Found = append(stays.Found, place.name)
+	stays.LayerNames, stays.Scripts = extras.LayerNames, extras.Scripts
+	extras.Texts[pdfwrite.InProperties] = append(extras.Texts[pdfwrite.InProperties], meta...)
+	extras.Texts[pdfwrite.InContents] = append(extras.Texts[pdfwrite.InContents], titles...)
+	first := []string{pdfwrite.InProperties, pdfwrite.InContents}
+	for _, name := range slices.Concat(first, slices.Sorted(maps.Keys(extras.Texts))) {
+		if !slices.Contains(stays.Found, name) && slices.ContainsFunc(extras.Texts[name], words.in) {
+			stays.Found = append(stays.Found, name)
+		}
+	}
+	for i, page := range state.Pages {
+		if has[i] || slices.ContainsFunc(extras.Tags[i], words.onPage) {
+			stays.Pages = append(stays.Pages, page.ID)
 		}
 	}
 	return stays, nil
 }
 
-const shortestTold = 5 // letters of a word that is looked for elsewhere
+// pagesWith says which pages of the finished file still have a marked text in their content.
+func (s *Session) pagesWith(ctx context.Context, count int, data []byte, password string, words removedWords) ([]bool, error) {
+	has := make([]bool, count)
+	if !words.anyThere() {
+		return has, nil
+	}
+	file, err := engine.NewSource(bytes.NewReader(data), int64(len(data)), password)
+	if err != nil {
+		return nil, err
+	}
+	defer s.store.Engine.Forget(file)
+	// Both go through the whole file, so they do it side by side.
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	var (
+		hidden [][]string
+		failed error
+		read   sync.WaitGroup
+	)
+	read.Go(func() {
+		if hidden, failed = pdfwrite.Descriptions(ctx, file.Reader(), password); failed != nil {
+			stop()
+		}
+	})
+	for i := range has {
+		if err = s.store.Engine.With(ctx, file, engine.Background, func(d engine.Doc) error {
+			text, err := d.Text(i)
+			has[i] = words.onPage(string(text.Runes))
+			return err
+		}); err != nil {
+			stop()
+			break
+		}
+	}
+	read.Wait()
+	if failed != nil && !errors.Is(failed, context.Canceled) || err == nil {
+		err = failed
+	}
+	if err != nil {
+		return nil, err
+	}
+	for i := range has {
+		has[i] = has[i] || slices.ContainsFunc(hidden[i], words.onPage)
+	}
+	return has, nil
+}
 
-// redactedWords are those with a letter in an area, and those of fields that lose their value.
-func (s *Session) redactedWords(ctx context.Context, state *doc.State, op *doc.RedactApply) (map[string]bool, error) {
-	words := map[string]bool{}
+const (
+	shortestWord = 5 // letters of a word that is looked for elsewhere
+	// What was marked as a whole is told when it is shorter. On other pages it has to be long enough to mean something.
+	shortestWhole = 3
+	shortestThere = 5
+
+	mostApart = 500 // areas of a page that are looked at one by one
+)
+
+// removedWords are what the check looks for elsewhere.
+type removedWords struct {
+	words map[string]bool // those with a letter in an area, and those of fields that lose their value
+	whole map[string]bool // what was marked together, without spaces and signs
+}
+
+func (r removedWords) add(text string, whole bool) {
+	parts := partsOf(text)
+	for _, word := range parts {
+		if len([]rune(word)) >= shortestWord {
+			r.words[word] = true
+		}
+	}
+	if all := strings.Join(parts, ""); whole && len([]rune(all)) >= shortestWhole {
+		r.whole[all] = true
+	}
+}
+
+func (r removedWords) in(text string) bool {
+	parts := partsOf(text)
+	return slices.ContainsFunc(parts, func(word string) bool { return r.words[word] }) || r.together(parts, shortestWhole)
+}
+
+// anyThere tells whether something is long enough to look for on other pages.
+func (r removedWords) anyThere() bool {
+	for whole := range r.whole {
+		if len([]rune(whole)) >= shortestThere {
+			return true
+		}
+	}
+	return false
+}
+
+func (r removedWords) onPage(text string) bool { return r.together(partsOf(text), shortestThere) }
+
+// together tells whether some parts that follow each other are something that was marked.
+func (r removedWords) together(parts []string, shortest int) bool {
+	longest := 0
+	starts := map[rune]bool{}
+	for whole := range r.whole {
+		if len([]rune(whole)) >= shortest {
+			longest = max(longest, len(whole))
+			starts[[]rune(whole)[0]] = true
+		}
+	}
+	for i, part := range parts {
+		if !starts[[]rune(part)[0]] {
+			continue
+		}
+		all := ""
+		for _, next := range parts[i:] {
+			if all += next; len(all) > longest {
+				break
+			}
+			if r.whole[all] && len([]rune(all)) >= shortest {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *Session) redactedWords(ctx context.Context, state *doc.State, op *doc.RedactApply) (removedWords, error) {
+	words := removedWords{map[string]bool{}, map[string]bool{}}
 	for _, redacted := range op.Pages {
 		page := state.Page(redacted.Page)
 		var text engine.PageText
@@ -536,14 +838,10 @@ func (s *Session) redactedWords(ctx context.Context, state *doc.State, op *doc.R
 			text, err = d.Text(page.Index)
 			return err
 		}); err != nil {
-			return nil, err
+			return words, err
 		}
 		in := func(i int) bool {
-			b := text.Boxes[i]
-			return slices.ContainsFunc(redacted.Areas, func(a [4]float64) bool {
-				x, y := (b[0]+b[2])/2, (b[1]+b[3])/2
-				return x >= a[0] && x <= a[2] && y >= a[1] && y <= a[3]
-			})
+			return slices.ContainsFunc(redacted.Areas, func(a [4]float64) bool { return within(text.Boxes[i], a) })
 		}
 		for start := 0; start < len(text.Runes); start++ {
 			end, touched := start, false
@@ -551,31 +849,54 @@ func (s *Session) redactedWords(ctx context.Context, state *doc.State, op *doc.R
 				touched = touched || in(end)
 			}
 			if touched {
-				for _, word := range wordsOf(text.Runes[start:end]) {
-					words[word] = true
-				}
+				words.add(string(text.Runes[start:end]), false)
 			}
 			start = end
+		}
+		if len(redacted.Areas) <= mostApart {
+			for _, a := range redacted.Areas {
+				var inside []rune
+				for i, r := range text.Runes {
+					if within(text.Boxes[i], a) {
+						inside = append(inside, r)
+					}
+				}
+				words.add(string(inside), true)
+			}
+		}
+		marked := []rune{}
+		for i := range len(text.Runes) + 1 {
+			switch {
+			case i < len(text.Runes) && in(i):
+				marked = append(marked, text.Runes[i])
+			case i < len(text.Runes) && text.Runes[i] <= ' ':
+				marked = append(marked, ' ')
+			default:
+				words.add(string(marked), true)
+				marked = marked[:0]
+			}
 		}
 	}
 	_, values, _ := op.Lost()
 	for _, value := range values {
-		for _, word := range wordsOf([]rune(value)) {
-			words[word] = true
-		}
+		words.add(value, true)
 	}
 	return words, nil
 }
 
+func within(box, area [4]float64) bool {
+	x, y := (box[0]+box[2])/2, (box[1]+box[3])/2
+	return x >= area[0] && x <= area[2] && y >= area[1] && y <= area[3]
+}
+
 func isLetter(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r) }
 
-func wordsOf(text []rune) (words []string) {
-	for _, word := range strings.FieldsFunc(string(text), func(r rune) bool { return !isLetter(r) }) {
-		if len([]rune(word)) >= shortestTold {
-			words = append(words, strings.ToLower(word))
-		}
+// partsOf returns the words and numbers of a text.
+func partsOf(text string) (parts []string) {
+	for _, part := range strings.FieldsFunc(text, func(r rune) bool { return !isLetter(r) }) {
+		parts = append(parts, strings.ToLower(part))
 	}
-	return words
+	return parts
 }
 
 // readMarks gives the marks of a page their areas. Without them the rectangle around all of a mark counts, which is

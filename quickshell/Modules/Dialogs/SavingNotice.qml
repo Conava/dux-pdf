@@ -23,6 +23,9 @@ Timer {
         shown = false;
     }
     onTriggered: {
+        // how far the work is says more
+        if (ToastService.active && ToastService.progress >= 0)
+            return;
         shown = true;
         ToastService.show(text, {
             "duration": longest

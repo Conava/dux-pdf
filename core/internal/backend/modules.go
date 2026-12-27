@@ -85,7 +85,7 @@ func (b *Backend) newModules() []module {
 		&documentsModule{store: store, lines: texts.text.Lines},
 		texts,
 		&editModule{store: store, text: texts.text},
-		&saveModule{store: store, forget: previews.maker.Forget},
+		&saveModule{store: store, forget: func() { previews.forgetEverywhere(b.SocketPath()) }},
 		&redactModule{store: store},
 		&settingsModule{settings: config},
 		&viewModule{tiles: b.tiles, pages: store},

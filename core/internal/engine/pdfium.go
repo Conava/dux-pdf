@@ -66,6 +66,12 @@ func compilationCache(dir string) (wazero.CompilationCache, error) {
 	return wazero.NewCompilationCacheWithDir(dir)
 }
 
+var fontFolders = []string{"usr/share/fonts", "usr/local/share/fonts"}
+
+// WithoutSystemFonts hides the fonts of the system from PDFium. It is for tests, whose results must not depend on what is
+// installed, and has to be called before an engine is made. Each worker reads all these fonts when it starts.
+func WithoutSystemFonts() { fontFolders = nil }
+
 func startPDFium(cacheDir string, shared uint64) (runtime, error) {
 	module, err := addCheckpoints(pdfiumModule)
 	if err != nil {
@@ -82,7 +88,7 @@ func startPDFium(cacheDir string, shared uint64) (runtime, error) {
 		WASM:     module,
 		MaxTotal: -1,
 		// The default would let PDFium see the whole disk.
-		FSConfig:      wazero.NewFSConfig().WithFSMount(typeset.FontFS("usr/share/fonts", "usr/local/share/fonts"), "/"),
+		FSConfig:      wazero.NewFSConfig().WithFSMount(typeset.FontFS(fontFolders...), "/"),
 		RuntimeConfig: config,
 		Stdout:        io.Discard,
 		Stderr:        io.Discard,

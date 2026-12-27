@@ -7,6 +7,7 @@ import (
 	"image/jpeg"
 	"io"
 	"math"
+	"slices"
 
 	"golang.org/x/image/ccitt"
 )
@@ -47,8 +48,8 @@ func (w *walker) onImage(width, height int) (marks []mark) {
 
 // image returns a copy in which the pixels in the areas are black. What says where the image is transparent is changed
 // at the same places.
-// It returns nil when the image has nothing in the areas.
-func (w *walker) image(stream *Stream) *Stream {
+// What the clips and the edge of the page hide gets the colors beside it. The result is nil when nothing had to change.
+func (w *walker) image(stream *Stream) (made *Stream, visible bool) {
 	w.touched()
 	if w.st.fillOdd && w.get(stream.Dict["ImageMask"]) == true {
 		unsure("a pattern in an area")
@@ -57,6 +58,7 @@ func (w *walker) image(stream *Stream) *Stream {
 		"Interpolate", "Intent", "OC", "StructParent")
 	p := w.picture(stream, false)
 	masked := false
+	var masks []*picture
 	for name, inverse := range map[Name]bool{"SMask": false, "Mask": true} {
 		value := w.get(stream.Dict[name])
 		mask, ok := value.(*Stream)
@@ -75,6 +77,8 @@ func (w *walker) image(stream *Stream) *Stream {
 			at.black = []uint32{1<<at.depth - 1}
 		}
 		w.blacken(at)
+		w.hide(at, nil)
+		masks = append(masks, at)
 		md := kept(mask.Dict, "Type", "Subtype", "Width", "Height", "ColorSpace", "BitsPerComponent", "ImageMask", "Decode",
 			"Interpolate", "Matte")
 		if _, isRef := stream.Dict[name].(Ref); isRef && !at.changed && complete(md, mask.Dict) {
@@ -86,10 +90,166 @@ func (w *walker) image(stream *Stream) *Stream {
 		d[name] = w.add(at.packed(md))
 	}
 	w.blacken(p)
-	if !p.changed && !masked && complete(d, stream.Dict) {
-		return nil
+	if !w.hide(p, masks) {
+		return nil, false
 	}
-	return w.add(p.packed(d))
+	if !p.changed && !masked && complete(d, stream.Dict) {
+		return nil, true
+	}
+	return w.add(p.packed(d)), true
+}
+
+// hide replaces what nobody can see of an image, for example what was cropped, by the nearest pixels. These stay as they
+// are, so the edge looks the same. masks say where the image itself is transparent.
+func (w *walker) hide(p *picture, masks []*picture) (visible bool) {
+	onPage := matrix{1 / float64(p.width), 0, 0, -1 / float64(p.height), 0, 1}.then(w.st.ctm)
+	rows, whole := w.visible(p.width, p.height, onPage)
+	for _, mask := range masks {
+		whole = w.unmasked(rows, mask, p) && whole
+	}
+	if whole {
+		return true
+	}
+	first := slices.IndexFunc(rows, func(row []stretch) bool { return len(row) > 0 })
+	if first < 0 {
+		return false
+	}
+	w.spend(p.height * (1 + p.width/16))
+	last := first
+	for y, row := range rows {
+		if len(row) == 0 {
+			continue
+		}
+		last = y
+		at := 0
+		for i, seen := range row {
+			middle := at
+			if i > 0 {
+				middle = (at + seen.from) / 2
+				p.repeat(y, at, middle, y, at-1)
+			}
+			p.repeat(y, middle, seen.from, y, seen.from)
+			at = seen.to
+		}
+		p.repeat(y, at, p.width, y, at-1)
+	}
+	for y, row := range rows {
+		if len(row) == 0 {
+			from := min(max(y, first), last)
+			for len(rows[from]) == 0 {
+				from--
+			}
+			p.copyRow(y, from)
+		}
+	}
+	return true
+}
+
+// unmasked takes from the rows of an image what its mask leaves nothing of. whole says that this is nothing.
+func (w *walker) unmasked(rows [][]stretch, mask, p *picture) (whole bool) {
+	const faint = 12.0 / 255 // a viewer draws that so weakly that nobody notices it
+	nothing, most := float64(mask.black[0]), float64(uint32(1)<<mask.depth-1)
+	w.spend(mask.width * mask.height / 8)
+	shown := make([][]stretch, mask.height)
+	for y := range shown {
+		row := mask.data[y*mask.row:][:mask.row]
+		for x := range mask.width {
+			if math.Abs(float64(mask.value(row, x))-nothing) <= faint*most {
+				continue
+			}
+			// The next pixels are blended with it.
+			from, to := (x-1)*p.width/mask.width-1, ((x+2)*p.width+mask.width-1)/mask.width+1
+			from, to = max(from, 0), min(to, p.width)
+			if last := len(shown[y]) - 1; last >= 0 && shown[y][last].to >= from {
+				shown[y][last].to = to
+			} else {
+				shown[y] = append(shown[y], stretch{from, to})
+			}
+		}
+	}
+	whole = true
+	for y := range rows {
+		var seen []stretch
+		for from, to := (y-1)*mask.height/p.height-1, ((y+2)*mask.height+p.height-1)/p.height+1; from < to; from++ {
+			if from >= 0 && from < mask.height {
+				seen = append(seen, shown[from]...)
+			}
+		}
+		w.spend(1 + len(seen))
+		if seen = joined(seen); len(seen) != 1 || seen[0] != (stretch{0, p.width}) {
+			whole, rows[y] = false, common(rows[y], seen)
+		}
+	}
+	return whole
+}
+
+func (p *picture) repeat(y, from, to, sourceY, sourceX int) {
+	if p.lines != nil {
+		for x := from; x < to; x++ {
+			p.copyPixel(x, y, sourceX, sourceY)
+		}
+		return
+	}
+	if from >= to {
+		return
+	}
+	row := p.data[y*p.row:][:p.row]
+	before := bytes.Clone(row)
+	pixel := make([]uint32, p.colors)
+	for i := range pixel {
+		pixel[i] = p.value(row, sourceX*p.colors+i)
+	}
+	for x := from; x < to; x++ {
+		for i, value := range pixel {
+			p.set(row, x*p.colors+i, value)
+		}
+	}
+	p.changed = p.changed || !bytes.Equal(row, before)
+}
+
+func (p *picture) copyRow(y, from int) {
+	if p.lines != nil {
+		for x := range p.width {
+			p.copyPixel(x, y, x, from)
+		}
+		return
+	}
+	row, source := p.data[y*p.row:][:p.row], p.data[from*p.row:][:p.row]
+	p.changed = p.changed || !bytes.Equal(row, source)
+	copy(row, source)
+}
+
+func (p *picture) copyPixel(x, y, fromX, fromY int) {
+	l := p.lines
+	at, from := l.YOffset(x, y), l.YOffset(fromX, fromY)
+	c, fromC := l.COffset(x, y), l.COffset(fromX, fromY)
+	p.changed = p.changed || l.Y[at] != l.Y[from] || l.Cb[c] != l.Cb[fromC] || l.Cr[c] != l.Cr[fromC]
+	l.Y[at], l.Cb[c], l.Cr[c] = l.Y[from], l.Cb[fromC], l.Cr[fromC]
+}
+
+// value is the number at an index of a row, and set changes it.
+func (p *picture) value(row []byte, index int) uint32 {
+	at := index * p.depth
+	switch p.depth {
+	case 8:
+		return uint32(row[at/8])
+	case 16:
+		return uint32(row[at/8])<<8 | uint32(row[at/8+1])
+	}
+	return uint32(row[at/8]>>(8-p.depth-at%8)) & (1<<p.depth - 1)
+}
+
+func (p *picture) set(row []byte, index int, value uint32) {
+	at := index * p.depth
+	switch p.depth {
+	case 8:
+		row[at/8] = byte(value)
+	case 16:
+		row[at/8], row[at/8+1] = byte(value>>8), byte(value)
+	default:
+		shift := 8 - p.depth - at%8
+		row[at/8] = row[at/8]&^byte((1<<p.depth-1)<<shift) | byte(value<<shift)
+	}
 }
 
 // complete says that a dictionary has nothing else that could show what is in an area, such as other sizes of the image.
@@ -147,16 +307,7 @@ func (p *picture) fill(y, from, to int) {
 	defer func() { p.changed = p.changed || !bytes.Equal(row, before) }()
 	for x := from; x < to; x++ {
 		for i, value := range p.black {
-			at := (x*p.colors + i) * p.depth
-			switch p.depth {
-			case 8:
-				row[at/8] = byte(value)
-			case 16:
-				row[at/8], row[at/8+1] = byte(value>>8), byte(value)
-			default:
-				shift := 8 - p.depth - at%8
-				row[at/8] = row[at/8]&^byte((1<<p.depth-1)<<shift) | byte(value<<shift)
-			}
+			p.set(row, x*p.colors+i, value)
 		}
 	}
 }

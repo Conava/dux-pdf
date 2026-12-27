@@ -217,7 +217,6 @@ func TestAFileOpenedWithTheOwnersPasswordNeedsItAgain(t *testing.T) {
 }
 
 func TestChangesThatDoNotFitAreDamagedAndQuoteNothing(t *testing.T) {
-	data := pdftest.Password()
 	page := []doc.InsertedPage{{ID: "p7", SourcePage: doc.SourcePage{Index: 5, Box: doc.A4}}}
 	for name, test := range map[string]struct {
 		pages  []string
@@ -231,6 +230,11 @@ func TestChangesThatDoNotFitAreDamagedAndQuoteNothing(t *testing.T) {
 		"a file that isn't a PDF":       {op: &doc.PagesInsert{Source: "s2", Pages: page}, source: []byte("text")},
 	} {
 		t.Run(name, func(t *testing.T) {
+			// The key for a password is slow to make on purpose, so one of them has to do.
+			data, password := pdftest.Text(3), ""
+			if name == "a page nobody has" {
+				data, password = pdftest.Password(), pdftest.UserPassword
+			}
 			root := t.TempDir()
 			st := keepingStore(t, root)
 			start := recovery.Start{Path: "/nowhere/a.pdf", Identity: "1:2:3:4", Pages: []string{"p1", "p2", "p3"}}
@@ -239,7 +243,7 @@ func TestChangesThatDoNotFitAreDamagedAndQuoteNothing(t *testing.T) {
 			}
 			// With this clock Close waits as long as it takes, also on a slow machine.
 			synctest.Test(t, func(*testing.T) {
-				journal := recovery.Open(root).Begin(start, recovery.Source{Reader: bytes.NewReader(data), Size: int64(len(data))}, pdftest.UserPassword, st.Unkept)
+				journal := recovery.Open(root).Begin(start, recovery.Source{Reader: bytes.NewReader(data), Size: int64(len(data))}, password, st.Unkept)
 				journal.Clean(false)
 				if test.op != nil {
 					var source *recovery.Source
@@ -250,7 +254,7 @@ func TestChangesThatDoNotFitAreDamagedAndQuoteNothing(t *testing.T) {
 				}
 				journal.Close()
 			})
-			_, _, err := st.Recover(t.Context(), st.Recovery.Claim(1)[0], []string{pdftest.UserPassword}, true)
+			_, _, err := st.Recover(t.Context(), st.Recovery.Claim(1)[0], []string{password}, true)
 			require.Error(t, err)
 			if name != "a file that isn't a PDF" {
 				assert.ErrorIs(t, err, recovery.ErrDamaged)

@@ -56,6 +56,10 @@ func (m matrix) box(r rect) rect {
 	return out
 }
 
+func (r rect) sorted() rect {
+	return rect{min(r.x0, r.x1), min(r.y0, r.y1), max(r.x0, r.x1), max(r.y0, r.y1)}
+}
+
 func (r rect) corners() []point {
 	return []point{{r.x0, r.y0}, {r.x1, r.y0}, {r.x1, r.y1}, {r.x0, r.y1}}
 }

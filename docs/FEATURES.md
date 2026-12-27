@@ -24,6 +24,11 @@ The [README](../README.md) has the short version and how to install it, and the 
 
 A document opens in browse mode, for reading and quick highlights. Edit mode has all the tools.
 
+## Redaction
+
+- Mark text or areas in edit mode and apply: what is marked is removed for good, and the rest of the page can still be selected and searched.
+- The first save afterwards asks for a name. Titles, the table of contents, attachments, layers and scripts stay, and the app says so before.
+
 ## Pages
 
 - Reorder, rotate and delete pages in an overview, with previews from small to large. It opens at the page you were reading.

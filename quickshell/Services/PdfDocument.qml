@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import qs.Common
 
 // Everything about the document comes from the backend's answers and "doc" events and is never changed here.
 QtObject {
@@ -23,6 +24,8 @@ QtObject {
     property int rev: 0
     property int savedRev: 0
     property bool dirty: false
+    // something was redacted, so saving asks for a name
+    property bool needsName: false
     // for the current mode, so browse mode allows only what it may take back
     property bool canUndo: false
     property bool canRedo: false
@@ -167,6 +170,7 @@ QtObject {
         dirty = data.dirty;
         form = data.form ?? "";
         calculates = data.calculates ?? false;
+        needsName = data.needsName === true;
         canUndo = data.canUndo;
         canRedo = data.canRedo;
     }
@@ -262,7 +266,16 @@ QtObject {
             "method": "doc.save",
             "params": options ?? {},
             "detached": true,
-            "callback": callback
+            "callback": answer => {
+                // a redacted document goes on as the new file, at the same place
+                if (answer.ok && answer.replaces === docId) {
+                    Previews.forget();
+                    Documents.reloading(root, answer);
+                    take(answer);
+                    Documents.reloaded(root);
+                }
+                callback?.(answer);
+            }
         });
     }
 
@@ -390,6 +403,9 @@ QtObject {
             reloading = false;
         else if (!entry.aside)
             busy = false;
+        // an edit says so itself
+        if (answer.code === "BUSY" && ["doc.undo", "doc.redo", "doc.setMode"].includes(entry.method))
+            ToastService.show(I18n.tr("Wait until the file is saved", "toast"));
         try {
             entry.callback?.(answer);
         } catch (error) {

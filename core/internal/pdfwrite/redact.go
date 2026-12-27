@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/pdfcpu/pdfcpu/pkg/filter"
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/types"
@@ -34,6 +35,10 @@ var (
 	}
 	// The same for an element of a tagged file with content on such a page.
 	keptOfElement = []string{"Type", "S", "P", "K", "Pg", "Lang", "NS"}
+
+	kindsOfElements = strings.Fields("Document DocumentFragment Part Art Sect Div BlockQuote Caption TOC TOCI Index NonStruct Private Aside Title Sub " +
+		"P H H1 H2 H3 H4 H5 H6 L LI Lbl LBody Table TR TH TD THead TBody TFoot Span Quote Note Reference BibEntry Code Link Annot Em Strong " +
+		"FENote Ruby RB RT RP Warichu WT WP Figure Formula Form Artifact")
 
 	textsOfElement = []string{"ActualText", "Alt", "E", "T"}
 
@@ -65,20 +70,17 @@ type secrets struct {
 }
 
 func (f *file) secrets(redactions map[int]Redaction, kept func(page int) bool) (*secrets, error) {
-	s := &secrets{all: true, pages: map[int]bool{}, leaves: map[int]map[int]bool{}, annots: map[int]bool{}, shown: map[int]bool{}, nodes: map[int]bool{}}
+	s := &secrets{all: true, pages: map[int]bool{}, leaves: map[int]map[int]bool{}, annots: map[int]bool{}, shown: map[int]bool{}}
 	for page, ref := range f.pages {
-		s.nodes[ref.ObjectNumber.Value()] = true
 		if _, ok := redactions[page]; ok {
 			s.pages[ref.ObjectNumber.Value()] = true
 		}
 	}
-	if err := f.eachNode(func(ref types.IndirectRef, _ types.Dict) error {
-		s.nodes[ref.ObjectNumber.Value()] = true
-		return nil
-	}); err != nil {
+	var err error
+	if s.nodes, err = f.pageTree(); err != nil {
 		return nil, err
 	}
-	content, looks := f.tracer(s.nodes, nil), f.tracer(s.nodes, nil)
+	content, looks := f.tracer(s.nodes, false), f.tracer(s.nodes, false)
 	for page := range f.pages {
 		d, list, err := f.annots(page)
 		if err != nil {
@@ -120,6 +122,19 @@ func (f *file) secrets(redactions map[int]Redaction, kept func(page int) bool) (
 	}
 	s.content, s.looks = content.seen, looks.seen
 	return s, nil
+}
+
+// pageTree returns the numbers of all pages and of what they hang on. Its lists of resources are for all of them, so they
+// don't say what a page shows.
+func (f *file) pageTree() (map[int]bool, error) {
+	nodes := map[int]bool{}
+	for _, ref := range f.pages {
+		nodes[ref.ObjectNumber.Value()] = true
+	}
+	return nodes, f.eachNode(func(ref types.IndirectRef, _ types.Dict) error {
+		nodes[ref.ObjectNumber.Value()] = true
+		return nil
+	})
 }
 
 // together returns the entries that go with the given ones. The numbers of popups that aren't in the list are added to
@@ -287,12 +302,6 @@ func (p *pruner) replaceContent(redactions map[int]Redaction, kept func(page int
 	if err := p.ownResources(kept); err != nil {
 		return err
 	}
-	stop := maps.Clone(p.secrets.nodes)
-	maps.Copy(stop, p.removed)
-	secret := maps.Clone(p.secrets.content)
-	maps.Copy(secret, p.secrets.looks)
-	staying := p.tracer(stop, secret)
-	staying.writer = p.writer
 	var program types.IndirectRef // the file of the font for all invisible text
 	for _, page := range slices.Sorted(maps.Keys(redactions)) {
 		if program == (types.IndirectRef{}) && redactions[page].Picture != nil {
@@ -302,23 +311,7 @@ func (p *pruner) replaceContent(redactions map[int]Redaction, kept func(page int
 				return err
 			}
 		}
-		left, err := p.replacePage(page, redactions[page], program)
-		if err != nil {
-			return fmt.Errorf("page %d: %w", page+1, err)
-		}
-		if err := staying.from(left); err != nil {
-			return err
-		}
-	}
-	for page, ref := range p.writer.pages {
-		if p.secrets.pages[ref.ObjectNumber.Value()] || !kept(page) {
-			continue
-		}
-		_, list, err := p.annots(page)
-		if err != nil {
-			return err
-		}
-		if err := staying.page(ref, list); err != nil {
+		if err := p.replacePage(page, redactions[page], program); err != nil {
 			return fmt.Errorf("page %d: %w", page+1, err)
 		}
 	}
@@ -463,7 +456,6 @@ func (p *pruner) ownResources(kept func(page int) bool) error {
 			if err != nil {
 				return err
 			}
-			p.secrets.content[added.ObjectNumber.Value()] = true
 			inherited = added
 			if err := p.replaceInherited(d, added); err != nil {
 				return err
@@ -497,11 +489,10 @@ func (p *pruner) replaceInherited(page types.Dict, resources types.IndirectRef) 
 	return nil
 }
 
-// replacePage returns the annotations that stay.
-func (p *pruner) replacePage(page int, r Redaction, program types.IndirectRef) (left types.Array, err error) {
+func (p *pruner) replacePage(page int, r Redaction, program types.IndirectRef) error {
 	d, list, err := p.annots(page)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	only(d, keptOfPage)
 	var content types.IndirectRef
@@ -512,21 +503,19 @@ func (p *pruner) replacePage(page int, r Redaction, program types.IndirectRef) (
 		content, resources, err = p.pictured(r.Picture, program)
 	}
 	if err != nil {
-		return nil, err
+		return err
 	}
 	d["Contents"], d["Resources"] = content, resources
 	for i := range list {
 		if p.secrets.leaves[page][i] {
 			list[i] = types.Dict{}
-		} else {
-			left = append(left, list[i])
 		}
 	}
 	if list != nil {
-		return left, p.relist(page, d, list)
+		return p.relist(page, d, list)
 	}
 	p.rewrite(p.writer.pages[page])
-	return nil, nil
+	return nil
 }
 
 // pictured writes the picture of a page with its text, and returns what the page gets.

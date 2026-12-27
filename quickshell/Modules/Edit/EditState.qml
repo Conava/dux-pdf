@@ -24,6 +24,9 @@ Singleton {
     property string picked: "select"
     readonly property string tool: active && Documents.pointerTool === "select" ? picked : ""
     readonly property bool marking: markupTools.includes(tool)
+    // text that is selected is taken at once
+    readonly property bool selects: marking || tool === "redact"
+    readonly property int marks: Object.values(counts ?? {}).reduce((sum, page) => sum + (page.redact ?? 0), 0)
     property string lastMarkup: "highlight"
 
     // ahead of the document while a change is on its way
@@ -143,7 +146,7 @@ Singleton {
         const selection = view?.selection;
         if (!selection?.settled)
             return;
-        if (marking)
+        if (selects)
             useSelection(name);
         else if (name !== "select")
             selection.clear();
@@ -281,6 +284,8 @@ Singleton {
                 refresh();
                 if (answer.code === "UNENCODABLE")
                     ToastService.show(I18n.tr("No font has one of the characters", "toast after a text box couldn't be saved"));
+                else if (answer.code === "BUSY")
+                    ToastService.show(I18n.tr("Wait until the file is saved", "toast"));
                 else if (answer.code !== "CANCELED")
                     ToastService.show(I18n.tr("Couldn't make the change", "toast"));
             }
@@ -720,6 +725,26 @@ Singleton {
                 // a second click must not cover the offer of the first
                 ToastService.show(I18n.tr("Nothing to remove", "toast"));
         });
+    }
+
+    // A rectangle that is marked for redaction, from one corner to the other.
+    function addArea(page: string, from: var, to: var): void {
+        const [width, height] = sizeOf(page);
+        const at = (value, most) => Math.round(Math.max(0, Math.min(most, value)) * 100) / 100;
+        const [left, right] = [at(Math.min(from[0], to[0]), width), at(Math.max(from[0], to[0]), width)];
+        const [top, bottom] = [at(Math.min(from[1], to[1]), height), at(Math.max(from[1], to[1]), height)];
+        if (right - left < 1 || bottom - top < 1)
+            return;
+        send(document, {
+            "type": "annot.add",
+            "annots": [
+                {
+                    "page": page,
+                    "kind": "redact",
+                    "quads": [[left, top, right, top, left, bottom, right, bottom]]
+                }
+            ]
+        }, [], null);
     }
 
     function addNote(page: string, x: real, y: real): void {

@@ -12,14 +12,16 @@ type type1Font struct {
 	names  map[string]int
 	subrs  [][]byte
 	scale  float64
+	// The two parts of the program, both readable.
+	clear, private []byte
 }
 
 var (
 	type1Matrix  = regexp.MustCompile(`/FontMatrix\s*\[\s*([-+.\deE]+)`)
 	type1Code    = regexp.MustCompile(`dup\s+(\d+)\s*/([^\s/]+)\s+put`)
 	type1Skipped = regexp.MustCompile(`/lenIV\s+(\d+)`)
-	type1Subr    = regexp.MustCompile(`^dup\s+(\d+)\s+(\d+)\s+\S+ `)
-	type1Glyph   = regexp.MustCompile(`^/(\S+)\s+(\d+)\s+\S+ `)
+	type1Subr    = regexp.MustCompile(`^dup\s+(\d+)\s+(\d+)\s+(\S+) `)
+	type1Glyph   = regexp.MustCompile(`^/(\S+)\s+(\d+)\s+(\S+) `)
 )
 
 func parseType1(r *run, data []byte) *program {
@@ -46,26 +48,27 @@ func parseType1(r *run, data []byte) *program {
 	if found := type1Skipped.FindSubmatch(private); found != nil {
 		skipped, _ = strconv.Atoi(string(found[1]))
 	}
-	subrs, glyphs, ok := bytes.Cut(private, []byte("/CharStrings"))
-	if !ok {
+	f.clear, f.private = clear, private
+	listAt := bytes.Index(private, []byte("/CharStrings"))
+	if listAt < 0 {
 		return nil
 	}
-	if _, list, ok := bytes.Cut(subrs, []byte("/Subrs")); ok {
-		type1Entries(r, list, "dup", type1Subr, func(name string, data []byte) {
-			index, err := strconv.Atoi(name)
+	if at := bytes.Index(private[:listAt], []byte("/Subrs")); at >= 0 {
+		for _, s := range spans(r, private[:listAt], at, "dup", type1Subr) {
+			index, err := strconv.Atoi(s.name)
 			if err != nil || index > 65535 {
-				return
+				continue
 			}
 			for len(f.subrs) <= index {
 				f.subrs = append(f.subrs, nil)
 			}
-			f.subrs[index] = decrypted(data, 4330, skipped)
-		})
+			f.subrs[index] = decrypted(private[s.data:s.to], 4330, skipped)
+		}
 	}
-	type1Entries(r, glyphs, "/", type1Glyph, func(name string, data []byte) {
-		f.names[name] = len(f.glyphs)
-		f.glyphs = append(f.glyphs, decrypted(data, 4330, skipped))
-	})
+	for _, s := range spans(r, private, listAt+len("/CharStrings"), "/", type1Glyph) {
+		f.names[s.name] = len(f.glyphs)
+		f.glyphs = append(f.glyphs, decrypted(private[s.data:s.to], 4330, skipped))
+	}
 	if len(f.glyphs) == 0 {
 		return nil
 	}
@@ -81,7 +84,7 @@ func parseType1(r *run, data []byte) *program {
 			}
 		}
 	}
-	p := &program{outline: f.box, byName: f.names, builtIn: map[int]int{}}
+	p := &program{outline: f.box, shape: f.shape, type1: f, byName: f.names, builtIn: map[int]int{}}
 	codes := standard().std
 	if found := type1Code.FindAllSubmatch(clear, 1000); found != nil {
 		codes = [256]string{}
@@ -136,43 +139,35 @@ func decrypted(data []byte, key uint16, skipped int) []byte {
 	return out[min(skipped, len(out)):]
 }
 
-// type1Entries calls each for entries like "/A 120 RD " with that many bytes behind them.
-func type1Entries(r *run, data []byte, start string, entry *regexp.Regexp, each func(name string, data []byte)) {
-	for {
-		at := bytes.Index(data, []byte(start))
-		if at < 0 {
-			return
-		}
-		r.spend(20)
-		data = data[at:]
-		found := entry.FindSubmatch(data[:min(len(data), 200)])
-		if found == nil {
-			data = data[len(start):]
-			continue
-		}
-		length, err := strconv.Atoi(string(found[2]))
-		from := len(found[0])
-		if err != nil || length > len(data)-from {
-			return
-		}
-		each(string(found[1]), data[from:from+length])
-		data = data[from+length:]
-	}
-}
-
 func (f *type1Font) box(r *run, index int) (rect, error) {
 	if index < 0 || index >= len(f.glyphs) {
 		return nowhere, nil
 	}
-	box, err := outlined(r, f.glyphs[index], f.subrs, nil, true, func(code int) ([]byte, bool) {
-		if code < 0 || code > 255 {
-			return nil, false
-		}
-		index, ok := f.names[standard().std[code]]
-		if !ok {
-			return nil, false
-		}
-		return f.glyphs[index], true
-	})
+	box, err := outlined(r, f.glyphs[index], f.subrs, nil, true, f.accent, nil)
 	return box.times(f.scale), err
+}
+
+func (f *type1Font) shape(r *run, index int, to func(...float64)) error {
+	if index < 0 || index >= len(f.glyphs) {
+		return nil
+	}
+	_, err := outlined(r, f.glyphs[index], f.subrs, nil, true, f.accent, scaled(to, f.scale))
+	return err
+}
+
+func (f *type1Font) accent(code int) ([]byte, bool) {
+	index, ok := accentOf(f.names, code)
+	if !ok {
+		return nil, false
+	}
+	return f.glyphs[index], true
+}
+
+// accentOf finds a part of a glyph that is made of two others.
+func accentOf(names map[string]int, code int) (index int, ok bool) {
+	if code < 0 || code > 255 || standard().std[code] == "" {
+		return 0, false
+	}
+	index, ok = names[standard().std[code]]
+	return index, ok
 }

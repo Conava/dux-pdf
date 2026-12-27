@@ -13,19 +13,26 @@ EditDock {
     id: root
 
     property bool compact: false
-    readonly property bool folded: compact || width < 13 * Style.minimumTouchTargetSize + 15 * Style.spacingXS + 7 * Style.spacingS
+    readonly property bool folded: compact || width < 14 * Style.minimumTouchTargetSize + 16 * Style.spacingXS + 7 * Style.spacingS
     // by the window alone, so that no tool moves when another one is chosen
     readonly property real roomy: 8 * Style.minimumTouchTargetSize + 3 * Style.spacingXS + 4 * Style.spacingS
     readonly property real buttonSize: Style.minimumTouchTargetSize - (width < roomy ? Style.spacingS : 0)
     // counted, because the width itself follows a frame later and the bar would shake
-    readonly property real usual: 2 * Style.spacingS + (folded ? 8 * buttonSize + 3 * Style.spacingXS : 10 * buttonSize + 3 * Style.spacingS + 12 * Style.spacingXS)
+    readonly property real usual: 2 * Style.spacingS + (folded ? 8 * buttonSize + 3 * Style.spacingXS : 11 * buttonSize + 3 * Style.spacingS + 13 * Style.spacingXS)
+    // the button that applies the redaction marks goes above the bar where the bar has no room for it
+    readonly property bool applyShown: EditState.marks > 0
+    readonly property real applyWidth: applyProbe.implicitWidth + Style.spacingS + 2 * Style.spacingXS
+    readonly property bool applyAbove: applyShown && (folded || width < usual + boxSlot.most + applyWidth + 2 * Style.spacingS)
+
+    signal applyRequested
 
     // grows to the right for a text box, so that no tool moves away from under the pointer
-    barX: Math.round(Math.min((width - usual) / 2, width - usual - boxSlot.most - Style.spacingS))
+    barX: Math.round(Math.min((width - usual) / 2, width - usual - Math.max(boxSlot.most, applyShown && !applyAbove ? applyWidth : 0) - Style.spacingS))
+    above: applyAbove ? stacked : null
     bar.objectName: "editTools"
     bar.accessibleName: I18n.tr("Annotation tools", "accessible name of the tool bar")
     bar.compact: folded
-    bar.currentItem: folded && EditState.marking ? markupButton : [selectButton, highlightButton, underlineButton, strikeoutButton, noteButton, drawButton, textButton].find(button => button.selected) ?? null
+    bar.currentItem: folded && EditState.selects ? markupButton : [selectButton, highlightButton, underlineButton, strikeoutButton, noteButton, drawButton, textButton, redactButton].find(button => button.selected) ?? null
 
     onShownChanged: EditState.active = shown
     Component.onCompleted: EditState.active = shown
@@ -50,7 +57,7 @@ EditDock {
         target: root.view?.selection ?? null
         enabled: root.shown
         function onFinished() {
-            if (EditState.marking)
+            if (EditState.selects)
                 EditState.useSelection(EditState.tool);
         }
     }
@@ -118,10 +125,17 @@ EditDock {
 
         objectName: "tool-markup"
         visible: root.folded
-        selected: EditState.marking
-        iconName: AnnotationKinds.icon(EditState.lastMarkup)
+        selected: EditState.selects
+        iconName: AnnotationKinds.icon(EditState.tool === "redact" ? "redact" : EditState.lastMarkup)
         tooltipText: I18n.tr("Mark text", "button with a menu of highlight, underline and strikeout")
         onClicked: markupMenu.openAt((width - markupMenu.width) / 2, -markupMenu.height - Style.spacingM)
+
+        RedactIcon {
+            anchors.centerIn: parent
+            visible: EditState.tool === "redact"
+            size: markupButton.iconSize
+            color: markupButton.iconColor
+        }
 
         DMenu {
             id: markupMenu
@@ -130,19 +144,29 @@ EditDock {
             onOpened: y = -height - Style.spacingM
 
             Repeater {
-                model: EditState.markupTools
+                model: [...EditState.markupTools, "redact"]
 
                 DMenuItem {
+                    id: entry
+
                     required property string modelData
 
                     objectName: "menu-" + modelData
                     iconName: AnnotationKinds.icon(modelData)
-                    text: AnnotationKinds.name(modelData)
+                    text: modelData === "redact" ? I18n.tr("Redact", "tool") : AnnotationKinds.name(modelData)
                     checkable: true
                     checked: EditState.tool === modelData
                     onClicked: {
                         markupMenu.close();
                         EditState.pick(modelData);
+                    }
+
+                    RedactIcon {
+                        x: Style.spacingM
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: entry.modelData === "redact"
+                        size: Style.menuItemIconSize
+                        color: entry.iconColor
                     }
                 }
             }
@@ -173,12 +197,27 @@ EditDock {
         tooltipText: AnnotationKinds.name(tool)
     }
 
+    Tool {
+        id: redactButton
+
+        tool: "redact"
+        visible: !root.folded
+        iconName: AnnotationKinds.icon(tool)
+        tooltipText: I18n.tr("Redact", "tool")
+
+        RedactIcon {
+            anchors.centerIn: parent
+            size: redactButton.iconSize
+            color: redactButton.iconColor
+        }
+    }
+
     Gap {}
 
     FloatingToolbarButton {
         id: colorButton
 
-        readonly property string tool: EditState.tool === "select" ? "" : EditState.tool
+        readonly property string tool: ["select", "redact"].includes(EditState.tool) ? "" : EditState.tool
         readonly property string value: SessionData.toolColor(tool || "highlight")
 
         anchors.verticalCenter: parent?.verticalCenter
@@ -344,6 +383,51 @@ EditDock {
             }
 
             Entry {}
+        }
+    }
+
+    Gap {
+        visible: applyButton.visible
+    }
+
+    ApplyButton {
+        id: applyButton
+
+        objectName: "applyRedaction"
+        anchors.verticalCenter: parent?.verticalCenter
+        visible: root.applyShown && !root.applyAbove
+    }
+
+    // measured, as the other two aren't always shown
+    ApplyButton {
+        id: applyProbe
+
+        parent: root
+        visible: false
+    }
+
+    Component {
+        id: stacked
+
+        FloatingToolbar {
+            compact: true
+            accessibleName: I18n.tr("Redaction", "accessible name of the button above the tool bar")
+
+            ApplyButton {
+                objectName: "applyRedaction"
+                anchors.verticalCenter: parent?.verticalCenter
+            }
+        }
+    }
+
+    component ApplyButton: DButton {
+        buttonHeight: root.buttonSize
+        variant: "tonal"
+        focusPolicy: Qt.TabFocus
+        text: I18n.tr("Apply", "button that removes what is marked for redaction")
+        onClicked: {
+            EditState.finish();
+            root.applyRequested();
         }
     }
 

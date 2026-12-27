@@ -5,6 +5,7 @@ import (
 	"compress/zlib"
 	"fmt"
 	"maps"
+	"sync"
 )
 
 // scope is a dictionary of resources, and what of it the new content uses.
@@ -16,11 +17,12 @@ type scope struct {
 	fonts   map[Name]*fontUse
 	odd     map[Name]bool // patterns
 	counter int
-	lent    bool // the resources of what the form is in
+	lent    bool                  // the resources of what the form is in
+	fresh   map[Name]map[Name]any // new entries, which are used when the new content names them
 }
 
 func newScope(r *run, all Dict) *scope {
-	return &scope{run: r, all: all, lists: map[Name]Dict{}, used: map[Name]map[Name]any{}, fonts: map[Name]*fontUse{}, odd: map[Name]bool{}}
+	return &scope{run: r, all: all, lists: map[Name]Dict{}, used: map[Name]map[Name]any{}, fonts: map[Name]*fontUse{}, odd: map[Name]bool{}, fresh: map[Name]map[Name]any{}}
 }
 
 func (s *scope) list(kind Name) Dict {
@@ -32,11 +34,19 @@ func (s *scope) list(kind Name) Dict {
 	return list
 }
 
-func (s *scope) find(kind, name Name) any { return s.list(kind)[name] }
+func (s *scope) find(kind, name Name) any {
+	if value, ok := s.fresh[kind][name]; ok {
+		return value
+	}
+	return s.list(kind)[name]
+}
 
 // use returns the entry and keeps it in the resources.
 func (s *scope) use(kind, name Name) any {
-	value, ok := s.list(kind)[name]
+	value, ok := s.fresh[kind][name]
+	if !ok {
+		value, ok = s.list(kind)[name]
+	}
 	if ok {
 		s.put(kind, name, value)
 	}
@@ -55,9 +65,34 @@ func (s *scope) new(kind Name, value any) Name {
 		s.counter++
 		name := Name(fmt.Sprintf("New%d", s.counter))
 		if _, taken := s.list(kind)[name]; !taken {
-			s.put(kind, name, value)
+			if s.fresh[kind] == nil {
+				s.fresh[kind] = map[Name]any{}
+			}
+			s.fresh[kind][name] = value
 			return name
 		}
+	}
+}
+
+type usedNames struct {
+	entries map[Name]map[Name]any
+	fonts   map[Name]bool
+}
+
+// takeUsed returns what was used so far and starts again.
+func (s *scope) takeUsed() usedNames {
+	names := usedNames{s.used, map[Name]bool{}}
+	s.used = map[Name]map[Name]any{}
+	for name, use := range s.fonts {
+		names.fonts[name], use.set = use.set, false
+	}
+	return names
+}
+
+func (s *scope) putUsed(names usedNames) {
+	s.used = names.entries
+	for name, use := range s.fonts {
+		use.set = names.fonts[name]
 	}
 }
 
@@ -74,6 +109,7 @@ func (s *scope) merge(o *scope) {
 	for name, use := range o.fonts {
 		own := s.font(name)
 		maps.Copy(own.codes, use.codes)
+		own.set = own.set || use.set
 	}
 }
 
@@ -97,6 +133,7 @@ type fontUse struct {
 	codes   map[string]bool
 	cut     bool // some codes were removed
 	unnamed bool
+	set     bool // the new content names it
 }
 
 func (s *scope) font(name Name) *fontUse {
@@ -125,7 +162,7 @@ func (s *scope) rebuilt() Dict {
 		use := s.fonts[name]
 		value, ok := s.list("Font")[name]
 		switch {
-		case !ok:
+		case !ok || !use.set && len(use.codes) == 0:
 		case len(use.codes) == 0:
 			// The content still sets its size.
 			fonts[name] = Dict{"Type": Name("Font"), "Subtype": Name("Type1"), "BaseFont": Name("Helvetica")}
@@ -150,9 +187,14 @@ func (s *scope) rebuilt() Dict {
 	return d
 }
 
+// Making one takes far longer than most streams.
+var packers = sync.Pool{New: func() any { return zlib.NewWriter(nil) }}
+
 func packed(d Dict, data []byte) *Stream {
 	var b bytes.Buffer
-	z := zlib.NewWriter(&b)
+	z := packers.Get().(*zlib.Writer)
+	defer packers.Put(z)
+	z.Reset(&b)
 	_, _ = z.Write(data) // a Buffer has no errors
 	_ = z.Close()
 	d["Filter"] = Name("FlateDecode")

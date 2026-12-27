@@ -11,6 +11,8 @@ Singleton {
     property string actionLabel: ""
     property var action: null
     property bool active: false
+    // how far what the message is about got, from 0 to 1, or -1
+    property real progress: -1
     property var seen: null
 
     function show(msg, opts) {
@@ -18,6 +20,7 @@ Singleton {
         actionLabel = opts?.actionLabel || "";
         action = typeof opts?.action === "function" ? opts.action : null;
         seen = typeof opts?.seen === "function" ? opts.seen : null;
+        progress = opts?.progress ?? -1;
         active = true;
         timer.interval = opts?.duration || (actionLabel !== "" ? 10000 : 4000);
         timer.restart();

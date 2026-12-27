@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -48,7 +49,9 @@ type redacted struct {
 	areas    [][4]float64
 	traced   []Traced // of the result
 	prepared *io.SectionReader
+	made     []byte // before it was cleaned
 	result   []byte
+	wrote    Wrote // when it was cleaned last
 }
 
 func opening(t *testing.T, data []byte, password string) *engine.Source {
@@ -72,7 +75,8 @@ func redact(t *testing.T, data []byte, password string, areas [][4]float64, anno
 	require.NotNil(t, r.prepared)
 	src, err := engine.NewSource(r.prepared, r.prepared.Size(), password)
 	require.NoError(t, err)
-	r.result = r.writtenAnew(src)
+	r.made = r.writtenAnew(src)
+	r.result = r.cleaned(r.made)
 	pages := 0
 	require.NoError(t, r.engine.With(t.Context(), src, engine.Interactive, func(d engine.Doc) error {
 		boxes, err := d.Pages()
@@ -84,6 +88,16 @@ func redact(t *testing.T, data []byte, password string, areas [][4]float64, anno
 	}
 	r.traced[0].Redaction = &redaction
 	return r
+}
+
+func (r *redacted) cleaned(made []byte) []byte {
+	r.t.Helper()
+	cleaned, err := Clean(r.t.Context(), section(made), r.password, r.password != "")
+	require.NoError(r.t, err)
+	r.wrote = cleaned.Wrote
+	src, err := engine.NewSource(cleaned.File, cleaned.File.Size(), r.password)
+	require.NoError(r.t, err)
+	return r.writtenAnew(src)
 }
 
 func (r *redacted) writtenAnew(src *engine.Source) []byte {
@@ -102,7 +116,7 @@ func (r *redacted) writtenAnew(src *engine.Source) []byte {
 }
 
 func (r *redacted) leftovers(result []byte) error {
-	return Leftovers(r.t.Context(), []Original{{File: r.original.Reader(), Password: r.password}}, section(result), r.password, r.traced)
+	return Leftovers(r.t.Context(), []Original{{File: r.original.Reader(), Password: r.password}}, section(r.made), section(result), r.wrote, r.password, r.traced)
 }
 
 func (r *redacted) text(data []byte, page int) string {
@@ -422,10 +436,16 @@ func TestEachLeftoverIsFound(t *testing.T) {
 				require.NoError(r.t, err)
 				return kids[0].(types.IndirectRef), r.dict(f, kids[0])
 			}
-			ref, span := first(r.now.file, now)
 			_, told := first(r.before, before)
+			above := r.dict(r.now.file, r.dict(r.now.file, now["StructTreeRoot"])["K"])
+			kids, err := r.now.DereferenceArray(above["K"])
+			require.NoError(r.t, err)
+			span := types.Dict{"S": types.Name("Span"), "Pg": r.now.pages[0]}
 			change(r, span, told)
-			r.now.rewrite(ref)
+			ref, err := r.now.add(span)
+			require.NoError(r.t, err)
+			above["K"] = append(slices.Clone(kids), ref)
+			r.now.rewrite(r.dict(r.now.file, now["StructTreeRoot"])["K"].(types.IndirectRef))
 		}
 	}
 	ofElement := func(key string) func(*restorer) {
@@ -464,6 +484,21 @@ func TestEachLeftoverIsFound(t *testing.T) {
 		"its name":           ofElement("ID"),
 		"its attributes":     ofElement("A"),
 		"its content":        ofElement("K"),
+		"an entry that no page needs": func(r *restorer) {
+			catalog, _ := r.catalogs()
+			catalog["MarkInfo"] = types.Dict{"Marked": types.Boolean(true), "Note": types.Name("Word")}
+		},
+		"its text at an element of another page": element(func(r *restorer, now, before types.Dict) {
+			now["Pg"], now["ActualText"] = r.now.pages[1], r.copied(before["ActualText"])
+		}),
+		"a font that no page uses": func(r *restorer) {
+			resources := r.dict(r.now.file, r.page(1)["Resources"])
+			fonts := r.dict(r.now.file, resources["Font"]).Clone().(types.Dict)
+			fonts["Spare"] = types.Dict{"Type": types.Name("Font"), "Subtype": types.Name("Type1"), "BaseFont": types.Name("Courier")}
+			resources = resources.Clone().(types.Dict)
+			resources["Font"] = fonts
+			r.page(1)["Resources"] = resources
+		},
 		"popup": func(r *restorer) {
 			list, err := r.before.DereferenceArray(r.original()["Annots"])
 			require.NoError(r.t, err)
@@ -493,6 +528,18 @@ func TestEachLeftoverIsFound(t *testing.T) {
 	}
 	require.NoError(t, r.leftovers(with("")))
 	assert.ErrorIs(t, r.leftovers(with("999 0 obj\n("+pdftest.SecretWord+")\nendobj\n")), ErrLeftover, "an object that no table lists")
+
+	// The same with one that the table lists.
+	size := regexp.MustCompile(`/Size (\d+)`).FindSubmatch(r.result[at:start])
+	require.NotNil(t, size)
+	number, err := strconv.Atoi(string(size[1]))
+	require.NoError(t, err)
+	table := bytes.Replace(r.result[at:start], size[0], fmt.Appendf(nil, "/Size %d", number+1), 1)
+	table = bytes.Replace(table, []byte("trailer"), fmt.Appendf(nil, "%d 1\r\n%010d 00000 n\r\ntrailer", number, at), 1)
+	object := fmt.Appendf(nil, "%d 0 obj\n<</Kind/Note>>\nendobj\n", number)
+	unused := slices.Concat(r.result[:at], object, table, fmt.Appendf(nil, "startxref\n%d\n%%%%EOF\n", at+len(object)))
+	assert.ErrorIs(t, r.leftovers(unused), ErrLeftover, "an object that nothing leads to")
+
 	hybrid := bytes.Replace(r.result, []byte("/AdditionalStreams null"), []byte("/AdditionalStreams[/text 1 0 R]"), 1)
 	require.NotEqual(t, r.result, hybrid)
 	assert.ErrorIs(t, r.leftovers(hybrid), ErrLeftover, "the document in the format of an office program")
@@ -537,8 +584,8 @@ func TestWhatOtherPagesHaveIsNoLeftover(t *testing.T) {
 	// A new note at the same place looks the same as the one that is gone.
 	again := note
 	again.NM = "another"
-	r.result = appended(t, r.result, "", Changes{Pages: pagesOf(2, Page{Page: &doc.Page{Added: []doc.Annot{again}}})})
-	r.result = r.writtenAnew(opening(t, r.result, ""))
+	r.made = appended(t, r.made, "", Changes{Pages: pagesOf(2, Page{Page: &doc.Page{Added: []doc.Annot{again}}})})
+	r.result = r.cleaned(r.made)
 	assert.NoError(t, r.leftovers(r.result))
 }
 
@@ -553,9 +600,11 @@ func TestRedactingPagesOfAFileThatLosesOthers(t *testing.T) {
 	require.NoError(t, err)
 	var out bytes.Buffer
 	require.NoError(t, r.engine.Assemble(t.Context(), engine.Assembly{Base: src, Pages: []engine.AssemblyPage{{Source: src}}}, &out))
-	assert.Empty(t, mentions(t, out.Bytes(), "", pdftest.SecretWord))
+	r.made = out.Bytes()
+	r.result = r.cleaned(r.made)
+	assert.Empty(t, mentions(t, r.result, "", pdftest.SecretWord))
 	r.traced = []Traced{{Redaction: &redaction}}
-	assert.NoError(t, r.leftovers(out.Bytes()))
+	assert.NoError(t, r.leftovers(r.result))
 }
 
 func TestARedactionThatCanNotBeDoneIsRefused(t *testing.T) {

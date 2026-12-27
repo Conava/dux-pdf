@@ -20,7 +20,7 @@ func (m *redactModule) check(ctx context.Context, s *session.Session, _ map[stri
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"rev": found.Rev, "pages": found.Pages, "fields": found.Fields, "results": found.Results, "stays": found.Stays}, nil
+	return map[string]any{"rev": found.Rev, "pages": found.Pages, "fields": found.Fields, "results": found.Results, "stays": found.Stays, "alsoOn": found.AlsoOn}, nil
 }
 
 func (m *redactModule) stop(_ context.Context, s *session.Session, _ map[string]any) (map[string]any, error) {

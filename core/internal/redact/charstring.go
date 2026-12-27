@@ -14,6 +14,28 @@ type outliner struct {
 	flex    bool
 	pushed  []float64
 	accents []float64 // a glyph made of two others: how the second is moved, and the codes of both
+	to      func(...float64)
+}
+
+// passOn hands on what was drawn, of which nothing else needs more than the bounds.
+func (o *outliner) passOn() {
+	if o.to != nil {
+		for _, s := range o.cs.Segments {
+			o.to(float64(s.Op))
+			for _, p := range s.ArgsSlice() {
+				o.to(float64(p.X), float64(p.Y))
+			}
+		}
+	}
+	o.cs.Segments = o.cs.Segments[:0]
+}
+
+func scaled(to func(...float64), scale float64) func(...float64) {
+	return func(numbers ...float64) {
+		for _, n := range numbers {
+			to(n * scale)
+		}
+	}
 }
 
 func (o *outliner) Context() ps.Context {
@@ -25,7 +47,7 @@ func (o *outliner) Context() ps.Context {
 
 func (o *outliner) Apply(m *ps.Machine, op ps.Operator) error {
 	o.run.spend(2 + int(m.ArgStack.Top)/4)
-	o.cs.Segments = o.cs.Segments[:0] // only the bounds matter
+	o.passOn()
 	if o.type1 {
 		return o.applyType1(m, op)
 	}
@@ -217,11 +239,17 @@ func (o *outliner) box() rect {
 	return rect{b.Min.X, b.Min.Y, b.Max.X, b.Max.Y}
 }
 
+func (o *outliner) draw(data []byte, local, global [][]byte) error {
+	err := new(ps.Machine).Run(data, local, global, o)
+	o.passOn()
+	return err
+}
+
 // outlined runs a program. byCode is for glyphs that are made of two others.
-func outlined(r *run, data []byte, local, global [][]byte, type1 bool, byCode func(code int) ([]byte, bool)) (rect, error) {
+func outlined(r *run, data []byte, local, global [][]byte, type1 bool, byCode func(code int) ([]byte, bool), to func(...float64)) (rect, error) {
 	draw := func(data []byte) (*outliner, error) {
-		o := &outliner{run: r, type1: type1}
-		return o, new(ps.Machine).Run(data, local, global, o)
+		o := &outliner{run: r, type1: type1, to: to}
+		return o, o.draw(data, local, global)
 	}
 	o, err := draw(data)
 	if err != nil {
@@ -235,6 +263,9 @@ func outlined(r *run, data []byte, local, global [][]byte, type1 bool, byCode fu
 		part, ok := byCode(int(o.accents[2+i]))
 		if !ok {
 			return nowhere, damagedFont{}
+		}
+		if to != nil {
+			to(move.x, move.y)
 		}
 		inner, err := draw(part)
 		if err != nil || inner.accents != nil {
@@ -259,12 +290,20 @@ func (f *cffFont) box(r *run, index int) (rect, error) {
 		return nowhere, nil
 	}
 	part := f.choice(index)
-	box, err := outlined(r, f.glyphs[index], f.local[part], f.global, false, func(code int) ([]byte, bool) {
-		if code < 0 || code > 255 {
-			return nil, false
-		}
-		index, ok := f.names[standard().std[code]]
-		return f.glyphs[index], ok
-	})
+	box, err := outlined(r, f.glyphs[index], f.local[part], f.global, false, f.accent, nil)
 	return box.times(f.scale[part]), err
+}
+
+func (f *cffFont) shape(r *run, index int, to func(...float64)) error {
+	if index < 0 || index >= len(f.glyphs) {
+		return nil
+	}
+	part := f.choice(index)
+	_, err := outlined(r, f.glyphs[index], f.local[part], f.global, false, f.accent, scaled(to, f.scale[part]))
+	return err
+}
+
+func (f *cffFont) accent(code int) ([]byte, bool) {
+	index, ok := accentOf(f.names, code)
+	return f.glyphs[index], ok
 }

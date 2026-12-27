@@ -10,7 +10,9 @@ Item {
 
     property PageView view: null
     property bool shown: false
-    readonly property real reserve: shown ? pill.height + margin + Style.spacingM : 0
+    // something that lies above the right end of the bar and comes and goes with it
+    property Component above: null
+    readonly property real reserve: shown ? pill.height + margin + Style.spacingM + (extra.item ? extra.height + Style.spacingS : 0) : 0
     readonly property real margin: Style.spacingL
     property real barX: Math.round((width - pill.width) / 2)
     readonly property alias bar: pill
@@ -59,6 +61,19 @@ Item {
         function onTypedMissingChanged() {
             Qt.callLater(root.clearTyped);
         }
+    }
+
+    Loader {
+        id: extra
+
+        x: pill.x + pill.width - width
+        y: pill.y - height - Style.spacingS
+        width: (item as Item)?.implicitWidth ?? 0
+        height: (item as Item)?.implicitHeight ?? 0
+        opacity: pill.opacity
+        visible: pill.visible
+        enabled: pill.enabled
+        sourceComponent: root.above
     }
 
     FloatingToolbar {

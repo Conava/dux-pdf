@@ -12,6 +12,8 @@ type textState struct {
 	gap        float64 // how far the next glyph has to be moved, for removed ones before it
 	slack      float64 // how much further the next glyph may be, since a width isn't known
 	lost       bool    // programs disagree about the place
+	split      bool    // something else was in between, so the next glyph needs a place of its own
+	clips      bool    // some letters are for a clip
 }
 
 const (
@@ -42,6 +44,9 @@ func (w *walker) textOperator(op keyword, args []any, n []float64, raw []byte) (
 	case "ET":
 		if !t.on {
 			unsure("an end of text without a start")
+		}
+		if t.clips {
+			w.st.shapes = append(slices.Clip(w.st.shapes), &shape{unknown: true, box: all})
 		}
 		*t = textState{}
 	case "Tf":
@@ -74,25 +79,34 @@ func (w *walker) textOperator(op keyword, args []any, n []float64, raw []byte) (
 			t.line, t.here, t.gap, t.slack, t.lost = matrix(n), matrix(n), 0, 0, false
 		}
 	case "Tj":
-		return w.show(Array{args[0]}, nil, raw)
+		w.show(Array{args[0]}, raw)
+		return true
 	case "TJ":
-		return w.show(args[0].(Array), nil, raw)
+		w.show(args[0].(Array), raw)
+		return true
 	case "'":
 		move(0, -w.st.leading)
-		return w.show(Array{args[0]}, []byte("T*"), raw)
+		w.nextLine(args[0])
+		return true
 	case `"`:
 		w.st.wordSpacing, w.st.spacing = n[0], n[1]
 		move(0, -w.st.leading)
-		first := append(appendNumber(nil, n[0], 6), " Tw "...)
-		first = append(appendNumber(first, n[1], 6), " Tc T*"...)
-		return w.show(Array{args[2]}, first, raw)
+		w.step(piece{raw: append(appendNumber(nil, n[0], 6), " Tw"...), kind: isSetting, needs: setsWords})
+		w.step(piece{raw: append(appendNumber(nil, n[1], 6), " Tc"...), kind: isSetting, needs: setsSpacing})
+		w.nextLine(args[2])
+		return true
 	}
 	return false
 }
 
+func (w *walker) nextLine(text any) {
+	w.step(piece{raw: []byte("T*"), kind: isMove})
+	w.show(Array{text}, append(appendValue(nil, text), " Tj"...))
+}
+
 // show goes through the glyphs of one operator. Those in an area are left out, and the next one is moved to where it
-// was. first is what the operator does besides showing text.
-func (w *walker) show(parts Array, first, raw []byte) (emitted bool) {
+// was.
+func (w *walker) show(parts Array, raw []byte) {
 	t, use := &w.text, w.st.font
 	if !t.on || use == nil {
 		unsure("text without a place or a font")
@@ -108,12 +122,18 @@ func (w *walker) show(parts Array, first, raw []byte) (emitted bool) {
 	var (
 		out     Array
 		gap     = t.gap
+		first   float64
 		x       float64
 		removed = false
 		gone    = nowhere
+		start   float64 // of the first glyph that stays
+		before  bool    // something in front of it is removed
+		shown   = nowhere
 	)
 	put := func(code []byte) {
-		if gap != 0 {
+		if len(out) == 0 {
+			start, first, before, gap = x, gap, removed, 0
+		} else if gap != 0 {
 			if across == 0 {
 				unsure("removed text in front of text without a size")
 			}
@@ -147,7 +167,15 @@ func (w *walker) show(parts Array, first, raw []byte) (emitted bool) {
 				}
 				code := part[:g.length]
 				part = part[g.length:]
-				if in {
+				box := all
+				if !in && (w.st.reaches || len(w.st.uses) > 0) {
+					box = w.onPage(t.here, x, g)
+				}
+				if !in && w.st.reaches && w.st.mode < 4 && !use.unnamed && w.goesUnseen(box) {
+					w.unseen = withPlace(w.unseen, box)
+					removed, use.cut = true, true
+					gap += advance
+				} else if in {
 					if g.stretches() || use.letters(w.run, g) > 3 && g.box.x1-g.box.x0 > 1.5 {
 						unsure("one glyph for a whole word in an area")
 					}
@@ -169,6 +197,7 @@ func (w *walker) show(parts Array, first, raw []byte) (emitted bool) {
 					gone = gone.union(w.onPage(t.here, x, g))
 				} else {
 					put(code)
+					shown = shown.union(w.around(use, box, g))
 					use.codes[string(code)] = true
 				}
 				x += advance
@@ -178,28 +207,58 @@ func (w *walker) show(parts Array, first, raw []byte) (emitted bool) {
 			unsure("text with the wrong operands")
 		}
 	}
-	moved := t.gap != 0
+	here := matrix{1, 0, 0, 1, start, 0}.then(t.here)
+	moved := first != 0 || gap != 0 || t.split
 	t.here = matrix{1, 0, 0, 1, x, 0}.then(t.here)
+	t.gap = gap
+	if removed {
+		w.took(gone)
+		w.tookText(gone, t.here)
+	}
+	if before || removed && len(out) == 0 {
+		w.touched()
+	}
+	if len(out) == 0 {
+		w.step(piece{raw: raw, kind: isEmpty})
+		return
+	}
+	needs := needsText
+	switch math.Mod(w.st.mode, 4) {
+	case 0:
+		needs |= setsFill
+	case 1:
+		needs |= needsStroke
+	case 2:
+		needs |= setsFill | needsStroke
+	}
+	if use.type3 != nil {
+		needs |= setsFill | needsStroke
+	}
+	if w.st.mode >= 4 {
+		t.clips = true
+	}
+	w.noteShown(shown)
+	p := piece{raw: raw, kind: isWritten, needs: needs}
+	if removed || moved {
+		p.more = &shownText{parts: out, gap: first, across: across, here: here}
+	}
+	w.step(p)
 	if removed {
 		w.touched()
-		w.took(gone)
 	}
-	if !removed && (!moved || len(out) == 0) {
-		// A gap that is still open stays for the next glyph.
-		if first == nil && moved {
-			t.gap = gap
-			return true
-		}
-		return false
+}
+
+// around returns where a glyph can have something of its outline.
+func (w *walker) around(use *fontUse, box rect, g glyph) rect {
+	switch {
+	case box == all:
+		return all
+	case g.ink == inkUnknown || use.type3 != nil && g.ink != inkKnown || g.slack > 0 || w.text.slack > 0:
+		return all
+	case g.ink == inkKnown:
+		return box
 	}
-	if first != nil {
-		w.emit(first)
-	}
-	t.gap = gap
-	if len(out) > 0 {
-		w.emit(append(appendValue(nil, out), " TJ"...))
-	}
-	return true
+	return box.grown(0.6 * max(box.x1-box.x0, box.y1-box.y0))
 }
 
 // placed returns the areas as they are for the text, where the next glyph starts at the origin.

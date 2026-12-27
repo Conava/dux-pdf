@@ -16,21 +16,20 @@ const (
 	unpackedInAll  = 1 << 30
 )
 
-// tracer follows references from pages to what they show. Pages often share a list of resources, so with secret set it
-// tells those a page uses from those that it only lists.
+// tracer follows references from pages to what they show.
 type tracer struct {
 	*file
-	stop   map[int]bool // objects not to go into, like other pages
-	seen   map[int]bool
-	secret map[int]bool // what redacted pages can show, nil to follow everything
-	// writer removes the secrets that aren't used from the lists. Without it they are only not followed.
-	writer *writer
-	todo   []types.IndirectRef
-	left   int64 // bytes to unpack
+	stop map[int]bool // objects not to go into, like other pages
+	seen map[int]bool
+	// used says to leave out what a page only lists, since pages often share a list of resources. What can't be read counts
+	// as not used.
+	used bool
+	todo []types.IndirectRef
+	left int64 // bytes to unpack
 }
 
-func (f *file) tracer(stop, secret map[int]bool) *tracer {
-	return &tracer{file: f, stop: stop, secret: secret, seen: map[int]bool{}, left: unpackedInAll}
+func (f *file) tracer(stop map[int]bool, used bool) *tracer {
+	return &tracer{file: f, stop: stop, used: used, seen: map[int]bool{}, left: unpackedInAll}
 }
 
 // from follows o, all that it refers to, and so on.
@@ -101,7 +100,7 @@ func (t *tracer) values(d types.Dict, except ...string) error {
 }
 
 func (t *tracer) object(ref types.IndirectRef, d types.Dict, o types.Object) error {
-	if t.secret == nil || d["Resources"] == nil {
+	if !t.used || d["Resources"] == nil {
 		return t.note(d)
 	}
 	content := func() ([]byte, error) { return t.unpacked(o) }
@@ -111,8 +110,7 @@ func (t *tracer) object(ref types.IndirectRef, d types.Dict, o types.Object) err
 		}
 		content = func() ([]byte, error) { return t.shapes(d) }
 	}
-	_, err := t.resources(d, ref, content)
-	return errors.Join(err, t.values(d, "Resources"))
+	return errors.Join(t.resources(d["Resources"], content), t.values(d, "Resources"))
 }
 
 // page follows what stays of a page. annots are the entries that do.
@@ -121,152 +119,71 @@ func (t *tracer) page(ref types.IndirectRef, annots types.Array) error {
 	if err != nil {
 		return err
 	}
-	owner := page
-	if page["Resources"] == nil {
-		inherited, err := t.inherited(page, "Resources")
-		if err != nil {
-			return err
-		}
-		owner = types.Dict{"Resources": inherited}
+	resources, err := t.inherited(page, "Resources")
+	if err != nil {
+		return err
 	}
 	content := func() ([]byte, error) {
 		// The look of an annotation without resources uses those of its page.
 		return t.joined(append(types.Array{page["Contents"]}, t.looks(annots)...))
 	}
-	pruned, err := t.resources(owner, ref, content)
-	if err != nil {
-		return err
-	}
-	if pruned {
-		page["Resources"] = owner["Resources"]
-	}
-	if err := t.values(page, "Resources", "Annots"); err != nil {
+	if err := errors.Join(t.resources(resources, content), t.values(page, "Resources", "Annots")); err != nil {
 		return err
 	}
 	return t.from(annots)
 }
 
-// showing are the kinds of resources that can have something to see or to read in them.
-var showing = []string{"XObject", "Pattern", "Shading", "ExtGState", "Font", "Properties"}
-
-type listed struct{ kind, name string }
-
-// resources follows those of owner, which is the object ref. pruned says that owner has a new list.
-func (t *tracer) resources(owner types.Dict, ref types.IndirectRef, content func() ([]byte, error)) (pruned bool, err error) {
-	all, err := t.DereferenceDict(owner["Resources"])
+// resources follows those that the content names.
+func (t *tracer) resources(list types.Object, content func() ([]byte, error)) error {
+	all, err := t.DereferenceDict(list)
 	if err != nil {
-		return false, err
+		return err
 	}
-	kinds := map[string]types.Dict{}
-	unused := map[listed]types.Object{}
-	var open []types.Object // forms that use the resources of whoever shows them
-	for kind, value := range all {
-		o, err := t.Dereference(value)
+	unused := map[string][]types.Object{}
+	for _, value := range all {
+		names, err := lenient[types.Dict](t.file, value)
 		if err != nil {
-			return false, err
+			return err
 		}
-		names, ok := o.(types.Dict)
-		if !ok || !slices.Contains(showing, kind) {
-			if err := t.note(value); err != nil {
-				return false, err
-			}
-			continue
-		}
-		kinds[kind] = names
-		shared := t.isSecret(owner["Resources"]) || t.isSecret(value)
 		for name, entry := range names {
-			suspect, err := t.suspect(kind, entry, shared)
-			switch {
-			case err != nil:
-				return false, err
-			case suspect:
-				unused[listed{kind, name}] = entry
-				continue
-			case kind == "XObject":
-				open = append(open, entry)
-			}
-			if err := t.note(entry); err != nil {
-				return false, err
-			}
+			unused[name] = append(unused[name], entry)
 		}
 	}
 	if len(unused) == 0 {
-		return false, nil
+		return nil
 	}
 	text, err := content()
 	if err != nil {
-		return false, fmt.Errorf("a page shares resources with a redacted one, but can't be read: %w", err)
+		return t.ctx.Err()
 	}
-	used := map[string]bool{}
+	used := map[string]bool{"DefaultGray": true, "DefaultRGB": true, "DefaultCMYK": true}
 	addNames(used, text)
 	for {
-		for _, entry := range open {
+		var forms []types.Object // which can use the resources of whoever shows them
+		for name, entries := range unused {
+			if used[name] {
+				delete(unused, name)
+				forms = append(forms, entries...)
+			}
+		}
+		if len(forms) == 0 {
+			return nil
+		}
+		for _, entry := range forms {
+			if err := t.note(entry); err != nil {
+				return err
+			}
 			o, err := t.Dereference(entry)
 			if err != nil {
-				return false, err
+				return err
 			}
 			if form, ok := o.(types.StreamDict); ok && form.Dict["Resources"] == nil && form.Dict["Subtype"] == types.Name("Form") {
-				inner, err := t.unpacked(form)
-				if err != nil {
-					return false, err
-				}
-				addNames(used, inner)
-			}
-		}
-		open = nil
-		for at, entry := range unused {
-			if used[at.name] {
-				delete(unused, at)
-				open = append(open, entry)
-				if err := t.note(entry); err != nil {
-					return false, err
+				if inner, err := t.unpacked(form); err == nil {
+					addNames(used, inner)
 				}
 			}
 		}
-		if len(open) == 0 {
-			break
-		}
 	}
-	if len(unused) == 0 || t.writer == nil {
-		return false, nil
-	}
-	left := maps.Clone(all)
-	for kind, names := range kinds {
-		names = maps.Clone(names)
-		maps.DeleteFunc(names, func(name string, _ types.Object) bool { return unused[listed{kind, name}] != nil })
-		left[kind] = names
-	}
-	owner["Resources"] = left
-	t.writer.rewrite(ref)
-	return true, t.spend(elements(left, 0))
-}
-
-func (t *tracer) isSecret(o types.Object) bool {
-	ref, ok := o.(types.IndirectRef)
-	return ok && t.secret[ref.ObjectNumber.Value()]
-}
-
-// suspect says whether an entry has to be known to be used before it may stay.
-func (t *tracer) suspect(kind string, entry types.Object, shared bool) (bool, error) {
-	_, isRef := entry.(types.IndirectRef)
-	if isRef && !t.isSecret(entry) || !isRef && !shared {
-		return false, nil
-	}
-	o, err := t.Dereference(entry)
-	if err != nil {
-		return false, err
-	}
-	d := entries(o)
-	switch kind {
-	case "Font":
-		return d["Subtype"] == types.Name("Type3"), nil // others have only letters
-	case "ExtGState":
-		mask, err := t.Dereference(d["SMask"])
-		return entries(mask) != nil, err
-	case "Properties":
-		return d["Type"] != types.Name("OCG") && d["Type"] != types.Name("OCMD"), nil
-	}
-	return d != nil, nil
 }
 
 func (t *tracer) unpacked(o types.Object) ([]byte, error) {

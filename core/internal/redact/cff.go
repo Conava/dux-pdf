@@ -17,6 +17,9 @@ type cffFont struct {
 	scale  []float64
 	choice func(index int) int
 	names  map[string]int
+	top    []entry
+	kinds  [][]byte       // see kindOf, for each of these fonts
+	flat   map[int][]byte // see plain
 }
 
 const (
@@ -42,11 +45,12 @@ func parseCFF(data []byte) *program {
 		return nil
 	}
 	top := cffDict(tops[0])
+	f.top = rawDict(tops[0])
 	f.glyphs, _ = cffIndex(data, cffOffset(top, cffGlyphs))
 	if len(f.glyphs) == 0 {
 		return nil
 	}
-	p := &program{outline: f.box}
+	p := &program{outline: f.box, shape: f.shape, cff: f}
 	if _, ok := top[cffNumbered]; ok {
 		f.parts(top)
 		p.byCID = map[int]int{0: 0}
@@ -54,6 +58,7 @@ func parseCFF(data []byte) *program {
 		return p
 	}
 	f.local = [][][]byte{f.private(top)}
+	f.kinds = [][]byte{f.kindOf(tops[0])}
 	f.scale = []float64{cffScale(top, cffTypicalDot)}
 	f.choice = func(int) int { return 0 }
 	parsed, err := cff.Parse(data)
@@ -74,6 +79,7 @@ func (f *cffFont) parts(top map[int][]float64) {
 	for _, data := range fonts {
 		d := cffDict(data)
 		f.local = append(f.local, f.private(d))
+		f.kinds = append(f.kinds, f.kindOf(data, cffMatrix))
 		scale := cffScale(d, 0)
 		switch {
 		case scale == 0:

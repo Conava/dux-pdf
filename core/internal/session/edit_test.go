@@ -209,8 +209,12 @@ func TestTheSameFileIsInMemoryOnce(t *testing.T) {
 func TestAPictureIsNotCopiedWhileItIsConverted(t *testing.T) {
 	const side = 3000
 	picture := image.NewNRGBA(image.Rect(0, 0, side, side))
-	for i := range picture.Pix {
+	const repeats = 256 << 9
+	for i := range repeats {
 		picture.Pix[i] = byte(i>>9) | 1
+	}
+	for at := repeats; at < len(picture.Pix); at *= 2 {
+		copy(picture.Pix[at:], picture.Pix[:at])
 	}
 	var file bytes.Buffer
 	require.NoError(t, (&png.Encoder{CompressionLevel: png.BestSpeed}).Encode(&file, picture))

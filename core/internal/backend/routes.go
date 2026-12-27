@@ -53,6 +53,12 @@ func respondError(w *ipc.ConnWriter, req ipc.Request, err error) {
 	if errors.As(err, &failed) && failed.Kept != "" {
 		fields["kept"] = pathname.Text(failed.Kept)
 	}
+	if failed != nil && failed.Reason != "" {
+		fields["reason"], fields["pages"] = failed.Reason, failed.Pages
+		if len(failed.Pages) > 0 {
+			fields["page"] = failed.Pages[0]
+		}
+	}
 	var invalid *settings.InvalidError
 	if errors.As(err, &invalid) {
 		fields["setting"] = invalid.Setting

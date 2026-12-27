@@ -5,6 +5,7 @@ import qs.DCommon.Widgets
 import qs.Modules.Comments
 import qs.Modules.Edit
 import qs.Services
+import "RedactText.js" as RedactText
 
 Item {
     id: root
@@ -219,7 +220,7 @@ Item {
     }
 
     function store(document: PdfDocument, options: var, done: var): void {
-        if (!options.path && document.path === "") {
+        if (!options.path && (document.path === "" || document.needsName)) {
             storeElsewhere(document, "", done);
             return;
         }
@@ -237,6 +238,7 @@ Item {
                 "kind": answer.code === "CHANGED" ? "changed" : "failed",
                 "document": document,
                 "code": answer.code,
+                "refused": answer,
                 "kept": answer.kept ?? "",
                 "options": options,
                 "done": done
@@ -247,7 +249,8 @@ Item {
     function storeElsewhere(document: PdfDocument, folder: string, done: var): void {
         const path = document.path;
         const start = folder || (path === "" ? picker.documentsFolder : AppPaths.folderOf(path));
-        picker.pick(document, path === "" ? nameOf(document) + ".pdf" : document.title, start, (chosen, exists) => {
+        const name = document.needsName ? RedactText.suggestedName(document.title, nameOf(document), I18n.tr) : path === "" ? nameOf(document) + ".pdf" : document.title;
+        picker.pick(document, name, start, (chosen, exists) => {
             const options = {
                 "path": chosen
             };
@@ -280,7 +283,12 @@ Item {
         case "INVALID":
             return I18n.tr("This file is already open.", "why a document couldn't be saved");
         case "TOOLARGE":
-            return I18n.tr("Saving this document needs too much memory. The original file stays as it was.", "why a document couldn't be saved");
+            return failure.document.needsName ? I18n.tr("The file is too large to remove something from it for certain. Nothing was saved.", "why a document couldn't be saved") : I18n.tr("Saving this document needs too much memory. The original file stays as it was.", "why a document couldn't be saved");
+        case "REDACT":
+            const why = RedactText.partlyShown(failure.refused, failure.document.pages, I18n.tr);
+            if (why !== "")
+                return why + " " + I18n.tr("Nothing was saved.", "after why redacting failed");
+            return I18n.tr("What was redacted can't be removed for certain, so nothing was saved.", "why a document couldn't be saved");
         case "REOPEN":
             return I18n.tr("Another program changed the file while it was open. Open the file again.", "why a document couldn't be saved");
         case "UNENCODABLE":
@@ -478,7 +486,8 @@ Item {
         readonly property string kind: root.shown?.kind ?? ""
         readonly property string name: kind === "exists" ? AppPaths.baseName(root.shown.options.path) : kind === "interrupted" ? AppPaths.baseName(root.shown.path) : root.nameOf(root.shown?.document ?? null)
         // no other place helps against these
-        readonly property bool savable: kind !== "interrupted" && !["UNENCODABLE", "TOOLARGE", "REOPEN"].includes(root.shown?.code)
+        readonly property bool savable: kind !== "interrupted" && !["UNENCODABLE", "TOOLARGE", "REOPEN", "REDACT"].includes(root.shown?.code)
+        readonly property bool redacted: kind === "close" && (root.shown?.document?.needsName ?? false)
         // changes that aren't back yet can only be given up
         readonly property bool pending: kind === "close" && (root.shown?.document?.recovery ?? "") !== ""
         readonly property bool restoring: kind === "interrupted" && Documents.restoring.includes(root.shown.id)
@@ -509,7 +518,7 @@ Item {
             case "interrupted":
                 return root.interruption(root.shown);
             }
-            return I18n.tr("Unsaved changes will be lost.", "question before closing a document");
+            return redacted ? I18n.tr("The redaction isn't saved yet. Unsaved changes will be lost.", "question before closing a document") : I18n.tr("Unsaved changes will be lost.", "question before closing a document");
         }
         acceptEnabled: answerable && (kind === "interrupted" ? restorable : savable && !pending)
         // a click next to it would dismiss a message for good that nobody has read
@@ -595,7 +604,7 @@ Item {
                 objectName: "save-accept"
                 visible: dialog.savable && !dialog.pending
                 enabled: !dialog.settling
-                text: dialog.kind === "close" ? I18n.tr("Save", "action") : I18n.tr("Save as…", "action that asks for a file")
+                text: dialog.kind === "close" && !dialog.redacted ? I18n.tr("Save", "action") : I18n.tr("Save as…", "action that asks for a file")
                 onClicked: root.accept()
             }
         ]

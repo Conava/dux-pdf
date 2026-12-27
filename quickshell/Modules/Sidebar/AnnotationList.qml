@@ -6,6 +6,7 @@ import qs.Common
 import qs.DCommon.Common
 import qs.DCommon.Widgets
 import qs.Services
+import qs.Widgets
 import "SidebarLogic.js" as Logic
 
 Item {
@@ -21,6 +22,8 @@ Item {
     // above this many changed pages one scan is cheaper than asking for each
     readonly property int rescanAbove: 20
     readonly property real badgeTint: 0.45
+    // in points, more than a line of usual text
+    readonly property real lineHeight: 24
 
     property var byPage: ({})
     // what was found since byPage was set, which rebuilds every row
@@ -173,7 +176,9 @@ Item {
 
     function fetchQuote(annot: var): void {
         const key = quoteKey(annot);
-        const span = ["highlight", "underline", "strikeout"].includes(annot.kind) ? Logic.textSpan(annot.page, annot.quads) : null;
+        // a drawn rectangle of several lines has no one text
+        const lines = ["highlight", "underline", "strikeout"].includes(annot.kind) || annot.kind === "redact" && annot.quads.every(quad => quad[5] - quad[1] <= lineHeight);
+        const span = lines ? Logic.textSpan(annot.page, annot.quads) : null;
         if (!active || !span || quotes[key] !== undefined)
             return;
         quotes[key] = "";
@@ -329,7 +334,8 @@ Item {
                     readonly property string key: root.quoteKey(annot)
                     readonly property string quote: root.quotes[key] ?? ""
                     readonly property string comment: annot.text.trim()
-                    readonly property string main: quote || comment || AnnotationKinds.title(annot)
+                    readonly property bool redaction: annot.kind === "redact"
+                    readonly property string main: quote || comment || (redaction ? I18n.tr("Area", "a rectangle marked for redaction") : AnnotationKinds.title(annot))
                     readonly property string signed: annot.author ? I18n.tr("%1, %2", "annotation kind and author").arg(AnnotationKinds.title(annot)).arg(annot.author) : AnnotationKinds.title(annot)
                     // two replies are seen below, from three on they are counted
                     readonly property string footer: replies > 2 ? I18n.tr("%1, %2 replies", "annotation kind and author, number of replies").arg(signed).arg(replies) : signed
@@ -379,6 +385,12 @@ Item {
                             name: AnnotationKinds.icon(item.annot.kind)
                             size: Style.iconSizeSmall
                             color: Style.surfaceText
+
+                            RedactIcon {
+                                visible: item.annot.kind === "redact"
+                                size: Style.iconSizeSmall
+                                color: Style.surfaceText
+                            }
                         }
                     }
 

@@ -69,18 +69,61 @@ type source interface {
 // Only tests change it.
 var parseLimit = time.Minute
 
-// pdfcpu needs many times the size of a file, so this package runs one operation at a time.
-var parsing = make(chan struct{}, 1)
+// pdfcpu needs many times the size of a file, so what runs at the same time shares room for this many bytes of files. A
+// larger file is worked on alone.
+const (
+	allRoom   = 16
+	roomBytes = 8 << 20
+)
 
-func alone[T any](ctx context.Context, do func(ctx context.Context) (T, error)) (result T, err error) {
+var (
+	parsing = make(chan struct{}, 1) // held while room is taken, so that a large file gets its turn
+	room    = make(chan struct{}, allRoom)
+)
+
+func shareOf(size int64) int { return int(min(1+size/roomBytes, allRoom)) }
+
+// alone has all the room.
+func alone[T any](ctx context.Context, do func(ctx context.Context) (T, error)) (T, error) {
+	return sharing(ctx, allRoom, do)
+}
+
+func sharing[T any](ctx context.Context, share int, do func(ctx context.Context) (T, error)) (result T, err error) {
 	select {
 	case parsing <- struct{}{}:
-		defer func() { <-parsing }()
 	case <-ctx.Done():
 		return result, ctx.Err()
 	}
+	taken := 0
+	defer func() {
+		for range taken {
+			<-room
+		}
+	}()
+	for ; taken < share && ctx.Err() == nil; taken++ {
+		select {
+		case room <- struct{}{}:
+		case <-ctx.Done():
+			taken--
+		}
+	}
+	<-parsing
+	if err := ctx.Err(); err != nil {
+		return result, err
+	}
 	limited, cancel := context.WithTimeout(ctx, parseLimit)
 	defer cancel()
+	err = guarded(func() (err error) {
+		result, err = do(limited)
+		return err
+	})
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		err = fmt.Errorf("%w: not parsed after %v", ErrTooLarge, parseLimit)
+	}
+	return result, err
+}
+
+func guarded(do func() error) (err error) {
 	defer func() {
 		// pdfcpu panics on some damaged files.
 		if r := recover(); r != nil {
@@ -89,11 +132,28 @@ func alone[T any](ctx context.Context, do func(ctx context.Context) (T, error)) 
 		if errors.Is(err, filter.ErrDecodeLimitExceeded) {
 			err = fmt.Errorf("%w: %w", ErrTooLarge, err)
 		}
-		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-			err = fmt.Errorf("%w: not parsed after %v", ErrTooLarge, parseLimit)
-		}
 	}()
-	return do(limited)
+	return do()
+}
+
+// step runs beside others until somebody waits for it.
+type step struct {
+	done chan struct{}
+	err  error
+}
+
+func begin(do func() error) *step {
+	s := &step{done: make(chan struct{})}
+	go func() {
+		defer close(s.done)
+		s.err = guarded(do)
+	}()
+	return s
+}
+
+func (s *step) wait() error {
+	<-s.done
+	return s.err
 }
 
 // parse is the only way into pdfcpu. Its own limits don't depend on the size of the file, and it answers some of them

@@ -250,7 +250,7 @@ func (p *printer) ofValues(r *formReader, settled map[int]settledField, fields, 
 		if n.number > 0 {
 			gone[n.number] = true
 		}
-		looks := p.tracer(before, nil)
+		looks := p.tracer(before, false)
 		if s.kind != doc.Checkbox && s.kind != doc.Radio { // these have a look for each state
 			if err := looks.from(n.dict["AP"]); err != nil {
 				return err

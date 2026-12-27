@@ -7,6 +7,14 @@ type trueType struct {
 	long                      bool
 	count, measured           int
 	unit                      float64
+	tables                    map[string][]byte
+	sums                      map[int][]byte
+}
+
+// corner is a point of an outline.
+type corner struct {
+	point
+	on, last bool // on the curve, and the last one of its line
 }
 
 func parseTrueType(data []byte) *program {
@@ -28,7 +36,7 @@ func parseTrueType(data []byte) *program {
 		head := tables["head"]
 		t := &trueType{
 			outlines: tables["glyf"], places: tables["loca"], metrics: tables["hmtx"],
-			long: i16(head, 50) != 0, unit: float64(u16(head, 18)),
+			long: i16(head, 50) != 0, unit: float64(u16(head, 18)), tables: tables,
 		}
 		if t.unit == 0 {
 			return nil
@@ -40,7 +48,7 @@ func parseTrueType(data []byte) *program {
 		if hhea := tables["hhea"]; len(hhea) >= 36 {
 			t.measured = u16(hhea, 34)
 		}
-		p = &program{outline: t.box}
+		p = &program{outline: t.box, shape: t.shape, trueType: t}
 		p.byName = postNames(tables["post"])
 	}
 	p.maps = codeMaps(tables["cmap"])
@@ -65,27 +73,56 @@ func (t *trueType) glyph(index int) []byte {
 
 func (t *trueType) box(r *run, index int) (rect, error) {
 	points := nowhere
-	t.points(r, index, identity, 0, func(p point) { points = points.with(p) })
+	t.points(r, index, identity, 0, func(p corner) { points = points.with(p.point) })
 	if points.empty() {
 		return nowhere, nil
 	}
 	// Programs move a glyph to where the table of metrics says that it starts, if that isn't where its header says.
-	bearing := 0
-	switch {
-	case index < t.measured:
-		bearing = i16(t.metrics, 4*index+2)
-	case 4*t.measured+2*(index-t.measured)+2 <= len(t.metrics):
-		bearing = i16(t.metrics, 4*t.measured+2*(index-t.measured))
-	default:
-		bearing = i16(t.glyph(index), 2)
-	}
+	_, bearing := t.measures(index)
 	moved := float64(bearing - i16(t.glyph(index), 2))
 	points.x0, points.x1 = min(points.x0, points.x0+moved), max(points.x1, points.x1+moved)
 	return rect{points.x0 / t.unit, points.y0 / t.unit, points.x1 / t.unit, points.y1 / t.unit}, nil
 }
 
+// measures returns the width of a glyph and where it starts. For one that the table lacks, it starts where its header
+// says.
+func (t *trueType) measures(index int) (width, bearing int) {
+	if t.measured > 0 {
+		width = u16(t.metrics, 4*min(index, t.measured-1))
+	}
+	switch {
+	case index < t.measured:
+		return width, i16(t.metrics, 4*index+2)
+	case 4*t.measured+2*(index-t.measured)+2 <= len(t.metrics):
+		return width, i16(t.metrics, 4*t.measured+2*(index-t.measured))
+	case len(t.glyph(index)) == 0:
+		return width, 0
+	}
+	return width, i16(t.glyph(index), 2)
+}
+
+func (t *trueType) shape(r *run, index int, to func(...float64)) error {
+	some := false
+	t.points(r, index, identity, 0, func(p corner) {
+		some = true
+		to(p.x/t.unit, p.y/t.unit, one(p.on), one(p.last))
+	})
+	if some {
+		_, bearing := t.measures(index)
+		to(float64(bearing-i16(t.glyph(index), 2)) / t.unit)
+	}
+	return nil
+}
+
+func one(yes bool) float64 {
+	if yes {
+		return 1
+	}
+	return 0
+}
+
 // points calls each for all points of the outline. The header has a box too, but that can be wrong.
-func (t *trueType) points(r *run, index int, at matrix, depth int, each func(point)) {
+func (t *trueType) points(r *run, index int, at matrix, depth int, each func(corner)) {
 	data := t.glyph(index)
 	if len(data) == 0 {
 		return
@@ -100,6 +137,10 @@ func (t *trueType) points(r *run, index int, at matrix, depth int, each func(poi
 		return
 	}
 	last := u16(data, 10+2*(contours-1))
+	ends := map[int]bool{}
+	for i := range contours {
+		ends[u16(data, 10+2*i)] = true
+	}
 	next := 10 + 2*contours
 	next += 2 + u16(data, next)
 	r.spend(last)
@@ -138,11 +179,11 @@ func (t *trueType) points(r *run, index int, at matrix, depth int, each func(poi
 	x := coordinates(2, 16)
 	y := coordinates(4, 32)
 	for i := range x {
-		each(at.apply(point{x[i], y[i]}))
+		each(corner{at.apply(point{x[i], y[i]}), flags[i]&1 != 0, ends[i]})
 	}
 }
 
-func (t *trueType) parts(r *run, data []byte, at matrix, depth int, each func(point)) {
+func (t *trueType) parts(r *run, data []byte, at matrix, depth int, each func(corner)) {
 	if depth > 6 {
 		damaged()
 	}

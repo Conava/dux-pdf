@@ -13,6 +13,7 @@ It takes the shell's colors, fonts, corners and motion, and works without the sh
 - **Fill in forms:** by click or with Tab, in browse mode too
 - **Annotate:** highlight, underline, strikeout, notes, freehand drawing, text boxes and replies to comments, with undo and redo
 - **Pages:** reorder, rotate, copy, delete and insert pages, also from images and other PDFs, or start a new document
+- **Redact:** remove marked text and areas for good
 - **Print:** the document as you see it, unsaved changes included
 - **Properties:** title, author, subject and keywords
 

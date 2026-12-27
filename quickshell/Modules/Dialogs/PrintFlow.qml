@@ -3,6 +3,7 @@ import qs.Common
 import qs.DCommon.Common
 import qs.Modules.Edit
 import qs.Services
+import "RedactText.js" as RedactText
 
 // Prints a document through the desktop's dialog, and says what went wrong.
 Item {
@@ -38,7 +39,8 @@ Item {
             restricted.openFor(document, true);
             return;
         }
-        ToastService.show(message(answer.code));
+        const why = RedactText.partlyShown(answer, document.pages, I18n.tr);
+        ToastService.show(why === "" ? message(answer.code) : I18n.tr("Couldn't print.", "toast, then why") + " " + why);
     }
 
     function message(code: string): string {
@@ -57,6 +59,8 @@ Item {
             return I18n.tr("Too many pages to print at once", "toast");
         case "TOOLARGE":
             return I18n.tr("Printing this document needs too much memory", "toast");
+        case "REDACT":
+            return I18n.tr("Couldn't print. What was redacted can't be removed for certain.", "toast");
         case "REOPEN":
             return I18n.tr("Another program changed the file. Open it again to print.", "toast");
         }

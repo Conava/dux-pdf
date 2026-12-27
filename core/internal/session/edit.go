@@ -110,7 +110,11 @@ func (s *Session) remembered() map[string]int {
 	defer s.mu.Unlock()
 	used := map[string]int{}
 	source, last := s.base, 0
+	struck := map[string]int{} // which a save still looks for
 	add := func(state *doc.State) {
+		for _, page := range state.Struck {
+			struck[page.Source] = max(struck[page.Source], page.Index)
+		}
 		for _, page := range state.Pages {
 			// Neighbors mostly share a source, and there can be millions of pages to look at.
 			if page.Source != source {
@@ -130,6 +134,9 @@ func (s *Session) remembered() map[string]int {
 		add(forth.State())
 	}
 	used[source] = last
+	for source, page := range struck {
+		used[source] = max(used[source], page)
+	}
 	return used
 }
 

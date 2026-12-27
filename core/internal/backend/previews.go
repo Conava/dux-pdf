@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 
 	"github.com/duxlabs-dev/dux-go/ipc"
 	"github.com/duxlabs-dev/dux-go/ipc/params"
@@ -13,6 +14,7 @@ import (
 	"github.com/Conava/dux-pdf/core/internal/desktop"
 	"github.com/Conava/dux-pdf/core/internal/pathname"
 	"github.com/Conava/dux-pdf/core/internal/preview"
+	"github.com/Conava/dux-pdf/core/internal/windows"
 )
 
 const (
@@ -24,10 +26,11 @@ const (
 type previewModule struct {
 	desk  *desktop.Module
 	maker *preview.Maker
+	bus   *ipc.EventBus
 }
 
 func newPreviewModule(b *Backend, desk *desktop.Module) *previewModule {
-	return &previewModule{desk: desk, maker: preview.New(preview.Config{
+	return &previewModule{desk: desk, bus: b.bus, maker: preview.New(preview.Config{
 		Engine: b.engine,
 		Cache:  preview.NewFolderCache(b.tileFolder, maxPreviewBytes),
 		ReadPage: func(path string) int {
@@ -54,11 +57,35 @@ func newPreviewModule(b *Backend, desk *desktop.Module) *previewModule {
 
 func (m *previewModule) Routes(mux *ipc.Mux) {
 	mux.Handle("preview.set", m.set)
+	mux.Handle("preview.forget", m.forgetAsked)
 	mux.Handle("recent.remove", m.remove)
 	mux.Handle("recent.show", m.show)
 }
 
 func (m *previewModule) Close() { m.maker.Close() }
+
+// forget drops all previews and tells the window to drop what it shows of them.
+func (m *previewModule) forget() {
+	m.maker.ForgetAll()
+	m.bus.Publish(previewTopic, map[string]any{"forgotten": true})
+}
+
+// forgetEverywhere also tells the other windows, and waits for them, so none still has the old content when it returns.
+func (m *previewModule) forgetEverywhere(own string) {
+	m.forget()
+	var asked sync.WaitGroup
+	for _, socket := range windows.Sockets() {
+		if socket != own {
+			asked.Go(func() { _, _ = windows.Ask(socket, "preview.forget", nil) })
+		}
+	}
+	asked.Wait()
+}
+
+func (m *previewModule) forgetAsked(_ context.Context, w *ipc.ConnWriter, req ipc.Request, _ *ipc.Subscriber) {
+	m.forget()
+	respond(w, req, nil)
+}
 
 func (m *previewModule) set(_ context.Context, w *ipc.ConnWriter, req ipc.Request, _ *ipc.Subscriber) {
 	var view struct {
