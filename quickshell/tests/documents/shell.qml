@@ -111,6 +111,31 @@ ShellRoot {
                 document.undo();
                 eq("nothing to undo", Backend.calls.length, 3);
             },
+            "cut pages that are gone for good are said to be": () => {
+                const document = opened();
+                const gone = {
+                    "ok": false,
+                    "code": "NOTFOUND"
+                };
+                PageEdits.clip = {
+                    "docId": document.docId,
+                    "pages": [
+                        {
+                            "id": "p9",
+                            "rev": 1
+                        }
+                    ]
+                };
+                ToastService.dismiss();
+                PageEdits.paste(document, "p1", null);
+                Backend.answer(0, gone);
+                eq("forgotten", PageEdits.clip, null);
+                eq("said", [ToastService.active, ToastService.message], [true, "These pages can't be pasted any more"]);
+                PageEdits.duplicate(document, ["p1"], null);
+                Backend.answer(1, gone);
+                eq("a duplicate is no paste", ToastService.message, "Couldn't change the pages");
+                ToastService.dismiss();
+            },
             "a stale edit goes again once": () => {
                 const document = opened();
                 const got = [];

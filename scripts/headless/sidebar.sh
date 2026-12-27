@@ -202,17 +202,15 @@ three links-dark
 theme true
 sleep 0.4
 
+entries() { [ "$(side counts | cut -d' ' -f2)" "$1" "$2" ]; }
 side view toc
-sleep 0.6
+expect "contents lists the entries" wait_until "the entries" 10 entries -ge 4
 counts
-expect "contents lists the entries" [ "$total" -ge 4 ]
 all=$total
 click_at "$(side toggle 0)" "the chevron"
-counts
-expect "a chevron closes an entry" [ "$total" -lt "$all" ]
+expect "a chevron closes an entry" wait_until "fewer entries" 5 entries -lt "$all"
 shot contents-closed
 click_at "$(side toggle 0)" "the chevron"
-entries() { [ "$(side counts | cut -d' ' -f2)" "$1" "$2" ]; }
 side focusList
 key Home
 key Left
@@ -255,9 +253,8 @@ expect "a document without annotations says so" [ "$(side counts | cut -d' ' -f2
 
 open_pdf "$W/pdfs/annotations.pdf"
 side view annots
-sleep 1
-counts
-expect "annotations lists a heading and the annotations" [ "$total" -ge 4 ]
+annotations_listed() { [ "$(side counts | cut -d' ' -f2)" -ge 4 ]; }
+expect "annotations lists a heading and the annotations" wait_until "the list" 10 annotations_listed
 expect "rows are named" [ -n "$(side rowName 1)" ]
 fact "     first annotation row: $(side rowName 1)"
 three annots-light
@@ -346,7 +343,8 @@ sleep 5
 check "CPU ticks of the window in 5 s at rest with 500 pages" "$(($(cpu_ticks "$UI") - before))" 5
 
 click_at "$(side row 1)" "the second thumbnail"
-expect "a click on a thumbnail goes to its page" [ "$(page)" = 1 ]
+on_page() { [ "$(page)" = "$1" ]; }
+expect "a click on a thumbnail goes to its page" wait_until "page 2" 5 on_page 1
 shot thumb-clicked
 
 ask scrollTo 250
@@ -358,13 +356,14 @@ shot follows-page
 side focusList
 key Down
 key Down
-expect "arrows move the cursor, not the pages" [ "$(side cursor)" = 251 ]
+cursor_is() { [ "$(side cursor)" = "$1" ]; }
+expect "arrows move the cursor, not the pages" wait_until "row 252" 5 cursor_is 251
 expect "the list keeps the keys" [ "$(side focused)" = Pages ]
 shot keyboard
 key Return
 wait_until "Enter to open the page" 5 eval '[ "$(page)" = 251 ]'
 key End
-expect "End goes to the last page" [ "$(side cursor)" = 499 ]
+expect "End goes to the last page" wait_until "the last row" 5 cursor_is 499
 key Home
 
 side view toc
@@ -379,11 +378,11 @@ wait_until "Enter on a contents entry" 5 eval '[ "$(page)" -gt 0 ]'
 fact "     contents by keys: page index $(page), cursor $(side cursor)"
 side view annots
 open_pdf "$W/pdfs/annotations.pdf"
-sleep 0.8
+wait_until "the annotations" 10 annotations_listed
 side focusList
-expect "the cursor starts below the heading" [ "$(side cursor)" = 1 ]
+expect "the cursor starts below the heading" wait_until "row 2" 5 cursor_is 1
 key Down
-expect "arrows move through annotations" [ "$(side cursor)" = 2 ]
+expect "arrows move through annotations" wait_until "row 3" 5 cursor_is 2
 shot keyboard-annotations
 
 open_pdf "$W/pdfs/text.pdf"
@@ -415,7 +414,7 @@ side view thumbs
 sleep 0.5
 wait_until "thumbnails in the overlay" 10 thumbs_sharp
 click_at "$(side row "$(page)")" "a thumbnail in the overlay"
-expect "choosing a page closes the overlay" [ "$(side counts | cut -d' ' -f3)" = 0 ]
+expect "choosing a page closes the overlay" wait_until "no panel" 5 eval '[ "$(side counts | cut -d" " -f3)" = 0 ]'
 key Down
 sleep 0.3
 shot narrow-closed

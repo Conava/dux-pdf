@@ -962,6 +962,8 @@ expect "a recent file that is gone is still listed" in_list dropped.pdf:false
 click_rect "$(frame recentRow "$gone")" "the gone file"
 sleep 0.4
 expect "a click doesn't open it" is current null
+press Escape
+sleep 0.4
 click_rect "$(frame recentRow "$gone")" "the gone file" r
 sleep 0.5
 shot start-menu

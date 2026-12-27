@@ -5,36 +5,135 @@ import QtQuick.Controls
 import qs.Common
 import qs.DCommon.Common
 import qs.DCommon.Widgets
+import qs.Modules.Start
 import qs.Services
+import "Start/StartLogic.js" as Logic
 
 Item {
     id: root
 
-    readonly property real columnWidth: Style.fieldDefaultWidth * 3
-    readonly property real tileWidth: Style.buttonHeightS
-    readonly property real rowHeight: Style.minimumTouchTargetSize + Style.spacingXL
+    // the file opened last has the card, the others the grid
+    readonly property var recent: Documents.recent
+    readonly property var earlier: recent.slice(1)
+    readonly property bool narrow: width <= 640
+    readonly property real side: narrow ? Style.spacingL : Style.spacingXL
+    // the space around a preview in the grid, which its hover surface takes beyond the edges of the page
+    readonly property real tilePad: Style.spacingS
+    readonly property int previewPixels: Math.min(640, Math.round(Style.spacingL * 17 * (Window.window?.devicePixelRatio ?? Screen.devicePixelRatio)))
+    readonly property var rows: Logic.justify(earlier.map(item => Logic.shapeOf(item.shape)), grid.width, grid.width < 560 ? 190 : 224, {
+        "gap": Style.spacingS,
+        "pad": tilePad,
+        "beside": 160,
+        "narrow": 560
+    })
+    // the one entry that Tab reaches
+    property int current: 0
 
     signal newRequested
     signal openRequested
     signal settingsRequested
 
-    function when(used: string): string {
+    function dateText(used: string, inSentence: bool): string {
         const date = new Date(used);
         if (isNaN(date.getTime()))
             return "";
-        const today = new Date();
-        const days = Math.round((new Date(today.getFullYear(), today.getMonth(), today.getDate()) - new Date(date.getFullYear(), date.getMonth(), date.getDate())) / 86400000);
-        if (days <= 0)
-            return I18n.tr("Today", "when a file was opened");
+        const now = new Date();
+        const days = Logic.daysAgo(date, now);
+        if (days === 0)
+            return inSentence ? I18n.tr("today", "when a file was opened, within a sentence") : I18n.tr("Today", "when a file was opened");
         if (days === 1)
-            return I18n.tr("Yesterday", "when a file was opened");
-        return date.toLocaleDateString(Qt.locale(), Locale.ShortFormat);
+            return inSentence ? I18n.tr("yesterday", "when a file was opened, within a sentence") : I18n.tr("Yesterday", "when a file was opened");
+        return date.toLocaleDateString(Qt.locale(), date.getFullYear() === now.getFullYear() ? "d MMM" : "d MMM yyyy");
+    }
+
+    function lockedOf(item: var, read: bool): bool {
+        return (item?.locked ?? false) || Previews.pictures[Previews.key(item?.path ?? "", read)]?.error === "PASSWORD";
+    }
+
+    // The page the file is at, or why it can't be shown; empty when nothing is known.
+    function whereText(item: var, locked: bool): string {
+        if (!(item?.exists ?? true))
+            return I18n.tr("Not found", "a recent file that is gone");
+        if (locked)
+            return I18n.tr("Protected", "a recent file with a password");
+        return item?.page && item.pages ? I18n.tr("Page %1 of %2", "the page read last").arg(item.page).arg(item.pages) : "";
+    }
+
+    function captionText(item: var, locked: bool): string {
+        const where = whereText(item, locked);
+        if (!(item?.exists ?? true))
+            return where;
+        const date = dateText(item?.used ?? "", where !== "");
+        return where === "" || date === "" ? where || date : I18n.tr("%1, %2", "page or state of a file, then when it was opened").arg(where).arg(date);
+    }
+
+    // the card and the tiles, in reading order
+    function entries(): var {
+        const found = recent.length > 0 ? [card] : [];
+        for (const row of grid.children) {
+            for (const child of row.children) {
+                const tile = child as FileTile;
+                if (tile)
+                    found.push(tile);
+            }
+        }
+        return found;
+    }
+
+    function move(from: Entry, way: string): void {
+        const all = entries();
+        const rects = all.map(entry => (entry as Entry).mapToItem(column, 0, 0, (entry as Entry).width, (entry as Entry).height));
+        const to = all[Logic.neighbour(rects, all.indexOf(from), way)] as Entry;
+        current = all.indexOf(to);
+        to.forceActiveFocus(Qt.TabFocusReason);
+        const at = to.mapToItem(column, 0, 0);
+        if (at.y < flick.contentY)
+            flick.contentY = Math.max(0, at.y - Style.spacingS);
+        else if (at.y + to.height > flick.contentY + flick.height)
+            flick.contentY = at.y + to.height - flick.height + Style.spacingS;
+    }
+
+    function openMenu(entry: Entry, x: real, y: real): void {
+        menu.path = entry.modelData.path;
+        menu.exists = entry.exists;
+        const at = entry.mapToItem(root, x, y);
+        menu.openAt(at.x, at.y);
+    }
+
+    // Previews are made for what is in view, and for nothing while the page isn't shown.
+    function wantPreviews(): void {
+        const files = [];
+        if (visible) {
+            for (const [index, found] of entries().entries()) {
+                const entry = found as Entry;
+                const top = entry.mapToItem(column, 0, 0).y;
+                const item = entry.modelData;
+                if (top >= flick.contentY + flick.height || top + entry.height <= flick.contentY || !item?.exists || item.locked)
+                    continue;
+                files.push({
+                    "path": item.path,
+                    "read": index === 0
+                });
+            }
+        }
+        Previews.want(files, previewPixels);
+    }
+
+    function later(): void {
+        Qt.callLater(root.wantPreviews);
     }
 
     onVisibleChanged: {
         if (visible)
             Documents.refreshRecent();
+        later();
     }
+    onRowsChanged: later()
+    onRecentChanged: {
+        current = Math.max(0, Math.min(current, recent.length - 1));
+        later();
+    }
+    onPreviewPixelsChanged: later()
     Component.onCompleted: {
         if (visible && Backend.connected)
             Documents.refreshRecent();
@@ -51,178 +150,202 @@ Item {
     StyledText {
         id: heading
 
-        anchors.left: list.left
-        anchors.right: list.right
-        anchors.rightMargin: settingsButton.width + Style.spacingM
-        anchors.top: parent.top
-        anchors.topMargin: Style.spacingL
+        anchors.left: parent.left
+        anchors.leftMargin: root.side
+        anchors.right: actions.left
+        anchors.rightMargin: Style.spacingS
+        anchors.verticalCenter: actions.verticalCenter
+        visible: root.recent.length > 0
         horizontalAlignment: Text.AlignLeft
-        visible: list.count > 0
         text: I18n.tr("Recent", "heading over the files opened last")
         font.pixelSize: Style.fontSizeXLarge
         color: Style.onSurface
+        elide: Text.ElideRight
         Accessible.role: Accessible.Heading
     }
 
-    DIconButton {
-        id: settingsButton
+    Row {
+        id: actions
 
-        objectName: "start-settings"
         anchors.right: parent.right
-        anchors.rightMargin: Style.spacingM
-        anchors.verticalCenter: heading.verticalCenter
-        focusPolicy: Qt.TabFocus
-        iconSize: Style.iconSizeMedium
-        width: buttonSize
-        iconName: "settings"
-        tooltipText: Shortcuts.hint(I18n.tr("Settings", "action"), "settings")
-        onClicked: root.settingsRequested()
+        anchors.rightMargin: root.side
+        anchors.top: parent.top
+        anchors.topMargin: Style.spacingL
+        spacing: Style.spacingS
+
+        PillButton {
+            objectName: "start-new"
+            visible: root.recent.length > 0
+            iconOnly: root.width < 480
+            iconName: "note_add"
+            text: I18n.tr("New document", "action")
+            onClicked: root.newRequested()
+        }
+
+        PillButton {
+            objectName: "start-open"
+            visible: root.recent.length > 0
+            iconName: "folder_open"
+            text: I18n.tr("Open", "action")
+            onClicked: root.openRequested()
+        }
+
+        DIconButton {
+            objectName: "start-settings"
+            focusPolicy: Qt.TabFocus
+            iconSize: Style.iconSize
+            buttonSize: Style.buttonHeightS
+            width: buttonSize
+            iconName: "settings"
+            tooltipText: Shortcuts.hint(I18n.tr("Settings", "action"), "settings")
+            onClicked: root.settingsRequested()
+        }
     }
 
-    DListView {
-        id: list
+    DFlickable {
+        id: flick
 
         objectName: "recentList"
-        anchors.top: heading.bottom
-        anchors.topMargin: Style.spacingM
+        x: root.side - root.tilePad
+        width: root.width - x * 2
+        anchors.top: actions.bottom
+        anchors.topMargin: Style.spacingS
         anchors.bottom: parent.bottom
-        x: Math.round((root.width - width) / 2)
-        // The side margins and the bar's bottom padding keep its thumb out of the window's resize edges, which are
-        // Style.spacingS wide.
-        width: Math.min(root.columnWidth, root.width - (Style.spacingM + Style.spacingS) * 2)
-        ScrollBar.vertical.bottomPadding: Style.spacingS + Style.spacingXXS
+        visible: root.recent.length > 0
         clip: true
-        spacing: Style.groupedListGap
-        bottomMargin: actions.height + Style.spacingXL * 2
-        model: Documents.recent
-        activeFocusOnTab: true
-        currentIndex: -1
+        contentWidth: width
+        contentHeight: column.height + root.side
+        // keeps the thumb out of the window's resize edges
+        ScrollBar.vertical.bottomPadding: Style.spacingS + Style.spacingXXS
+        onContentYChanged: root.later()
+        onHeightChanged: root.later()
 
-        delegate: DListItem {
-            id: row
+        Column {
+            id: column
 
-            required property int index
-            required property var modelData
-            // A file that is gone stays in reach, so it can be taken off the list.
-            readonly property bool exists: modelData.exists ?? true
-            readonly property color titleColor: exists ? contentColor : Style.onSurface_38
-            readonly property color detailColor: exists ? supportingContentColor : Style.onSurface_38
+            width: flick.width
+            // Moves nothing: the scrollbar puts its thumb beside this, 10 px clear of the window's resize edge.
+            rightPadding: Style.spacingS + Style.spacingXXS + Style.scrollbarThickness + Style.scrollbarGap - flick.x
+            onHeightChanged: root.later()
 
-            function openMenu(x: real, y: real): void {
-                menu.path = modelData.path;
-                const at = mapToItem(root, x, y);
-                menu.openAt(at.x, at.y);
-            }
+            Item {
+                width: column.width
+                height: card.height + Style.spacingXS
 
-            width: ListView.view.width
-            implicitHeight: root.rowHeight
-            firstInGroup: index === 0
-            lastInGroup: index === list.count - 1
-            pressFeedback: exists
-            Accessible.name: modelData.title
-            Accessible.description: exists ? folder.text : time.text
-            onClicked: {
-                if (exists)
-                    Documents.openHere([modelData.path]);
-            }
-            onContextMenuRequested: (x, y) => openMenu(x, y)
-            Keys.onPressed: event => {
-                if (event.key !== Qt.Key_Menu && !(event.key === Qt.Key_F10 && event.modifiers & Qt.ShiftModifier))
-                    return;
-                event.accepted = true;
-                openMenu(width / 2, height / 2);
-            }
+                ContinueCard {
+                    id: card
 
-            Rectangle {
-                id: tile
-
-                anchors.left: parent.left
-                anchors.leftMargin: Style.spacingL
-                anchors.verticalCenter: parent.verticalCenter
-                width: root.tileWidth
-                height: Style.minimumTouchTargetSize
-                radius: Style.cornerRadiusXS
-                color: Style.surfaceContainerHighest
-
-                DIcon {
-                    anchors.centerIn: parent
-                    name: "picture_as_pdf"
-                    size: Style.iconSizeMedium
-                    color: row.detailColor
-                }
-            }
-
-            Column {
-                anchors.left: tile.right
-                anchors.leftMargin: Style.spacingL
-                anchors.right: time.left
-                anchors.rightMargin: Style.spacingM
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: Style.spacingXXS
-
-                StyledText {
-                    width: parent.width
-                    text: row.modelData.title
-                    textFormat: Text.PlainText
-                    font.pixelSize: Style.fontSizeMedium
-                    color: row.titleColor
-                    elide: Text.ElideMiddle
-                    wrapMode: Text.NoWrap
-                }
-
-                StyledText {
-                    id: folder
-
-                    width: parent.width
-                    text: AppPaths.shortenHome(row.modelData.folder)
-                    textFormat: Text.PlainText
-                    font.pixelSize: Style.fontSizeSmall
-                    color: row.detailColor
-                    elide: Text.ElideMiddle
-                    wrapMode: Text.NoWrap
+                    x: root.tilePad
+                    width: column.width - root.tilePad * 2
+                    narrow: root.narrow
+                    modelData: root.recent[0] ?? null
+                    locked: root.lockedOf(modelData, true)
+                    where: root.whereText(modelData, locked)
+                    opened: root.dateText(modelData?.used ?? "", true)
+                    menuOpen: menu.visible && menu.path === modelData?.path
+                    activeFocusOnTab: root.current === 0
+                    onActiveFocusChanged: {
+                        if (activeFocus)
+                            root.current = 0;
+                    }
+                    onMenuRequested: (x, y) => root.openMenu(card, x, y)
+                    onMoveRequested: way => root.move(card, way)
+                    onRemoveRequested: Documents.removeRecent(modelData.path)
                 }
             }
 
             StyledText {
-                id: time
+                x: root.tilePad
+                width: column.width - root.tilePad * 2
+                height: implicitHeight + Style.spacingM + Style.spacingXS
+                visible: root.earlier.length > 0
+                topPadding: Style.spacingM
+                text: I18n.tr("Earlier", "heading over the other recent files")
+                horizontalAlignment: Text.AlignLeft
+                font.pixelSize: Style.fontSizeMedium
+                font.weight: Style.fontWeightMedium
+                color: Style.onSurfaceVariant
+                Accessible.role: Accessible.Heading
+            }
 
-                anchors.right: parent.right
-                anchors.rightMargin: Style.spacingL
-                anchors.verticalCenter: parent.verticalCenter
-                text: row.exists ? root.when(row.modelData.used) : I18n.tr("Not found", "a recent file that is gone")
-                font.pixelSize: Style.fontSizeSmall
-                color: row.detailColor
+            Column {
+                id: grid
+
+                width: column.width
+                spacing: Style.spacingS
+
+                Repeater {
+                    id: gridRows
+
+                    model: root.rows.length
+                    onItemAdded: root.later()
+
+                    Row {
+                        id: row
+
+                        required property int index
+                        readonly property var layout: root.rows[index] ?? null
+
+                        width: grid.width
+                        spacing: Style.spacingS
+
+                        Repeater {
+                            model: row.layout?.tiles.length ?? 0
+
+                            FileTile {
+                                id: tile
+
+                                required property int index
+                                readonly property var place: row.layout?.tiles[index] ?? null
+                                // among all entries, after the card
+                                readonly property int position: (place?.index ?? 0) + 1
+
+                                modelData: root.earlier[place?.index ?? 0] ?? null
+                                previewWidth: place?.width ?? 0
+                                previewHeight: row.layout?.height ?? 0
+                                beside: row.layout?.beside ?? false
+                                rowWidth: grid.width
+                                pad: root.tilePad
+                                locked: root.lockedOf(modelData, false)
+                                caption: root.captionText(modelData, locked)
+                                menuOpen: menu.visible && menu.path === modelData?.path
+                                activeFocusOnTab: root.current === position
+                                onActiveFocusChanged: {
+                                    if (activeFocus)
+                                        root.current = position;
+                                }
+                                onMenuRequested: (x, y) => root.openMenu(tile, x, y)
+                                onMoveRequested: way => root.move(tile, way)
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 
     MessagePage {
         anchors.fill: parent
-        anchors.bottomMargin: actions.height + Style.spacingXL
-        visible: Documents.recentLoaded && list.count === 0
+        visible: Documents.recentLoaded && root.recent.length === 0
         iconName: "picture_as_pdf"
         title: I18n.tr("No recent files", "start page without files")
-    }
 
-    Row {
-        id: actions
+        Row {
+            anchors.horizontalCenter: parent.horizontalCenter
+            spacing: Style.spacingS
 
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: Style.spacingXL
-        spacing: Style.spacingM
+            PillButton {
+                iconName: "note_add"
+                text: I18n.tr("New document", "action")
+                onClicked: root.newRequested()
+            }
 
-        DFab {
-            colorRole: "secondaryContainer"
-            iconName: "note_add"
-            text: I18n.tr("New document", "action")
-            onClicked: root.newRequested()
-        }
-
-        DFab {
-            iconName: "folder_open"
-            text: I18n.tr("Open", "action")
-            onClicked: root.openRequested()
+            PillButton {
+                filled: true
+                iconName: "folder_open"
+                text: I18n.tr("Open", "action")
+                onClicked: root.openRequested()
+            }
         }
     }
 
@@ -230,8 +353,19 @@ Item {
         id: menu
 
         property string path: ""
+        property bool exists: true
 
         parent: root
+
+        DMenuItem {
+            enabled: menu.exists
+            iconName: "folder"
+            text: I18n.tr("Show in folder", "action on a recent file")
+            onClicked: {
+                menu.close();
+                Documents.showRecent(menu.path);
+            }
+        }
 
         DMenuItem {
             iconName: "playlist_remove"

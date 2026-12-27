@@ -1,0 +1,402 @@
+# The start page with no, one, three and 30 recent files, at 1100 and 420 wide, light and dark: its previews, the card,
+# a protected and a missing file, the keyboard, and what a real reading leaves on it.
+# headless-timeout: 420
+
+cat >"$W/tree/StartProbe.qml" <<'Q'
+import QtQuick
+import Quickshell.Io
+import qs.Services
+
+QtObject {
+    id: root
+
+    property var window: null
+    readonly property Item content: window?.contentItem?.Window.window?.contentItem ?? null
+
+    function all(item, wanted, found) {
+        if (!item?.visible)
+            return found;
+        if (wanted(item))
+            found.push(item);
+        for (const child of item.children)
+            all(child, wanted, found);
+        return found;
+    }
+    function find(wanted) {
+        return all(content, wanted, [])[0] ?? null;
+    }
+    function rect(item) {
+        const at = item.mapToItem(null, 0, 0);
+        return [at.x, at.y, item.width, item.height].map(Math.round).join(" ");
+    }
+
+    property IpcHandler handler: IpcHandler {
+        target: "start"
+
+        function width(): int {
+            return root.window.width;
+        }
+        function refresh(): void {
+            Documents.refreshRecent();
+        }
+        function count(): int {
+            return Documents.recent.length;
+        }
+        // previews in view that have neither a picture nor a reason
+        function pending(): int {
+            return Previews.wanted.filter(w => !Previews.pictures[Previews.key(w.path, w.read)]).length;
+        }
+        function wanted(): int {
+            return Previews.wanted.length;
+        }
+        function errors(): string {
+            return Previews.wanted.map(w => Previews.pictures[Previews.key(w.path, w.read)]?.error).filter(e => e).join(" ");
+        }
+        function named(name: string): string {
+            const item = root.find(item => item.objectName === name);
+            return item ? root.rect(item) : "";
+        }
+        function text(text: string): string {
+            const item = root.find(item => item.text === text && item.elide !== undefined);
+            return item ? root.rect(item) : "";
+        }
+        // the entry of a file, its preview and its name
+        function entry(path: string, part: string): string {
+            let item = root.find(item => item.modelData?.path === path);
+            if (item && part === "preview")
+                item = root.all(item, child => child.gone !== undefined && child.locked !== undefined && child !== item, [])[0];
+            if (item && part === "name")
+                item = item.nameText;
+            return item ? root.rect(item) : "";
+        }
+        function focused(): string {
+            const item = root.window.contentItem.Window.window.activeFocusItem;
+            return item?.modelData?.path ?? "";
+        }
+        function focus(path: string): void {
+            root.find(item => item.modelData?.path === path).forceActiveFocus(Qt.TabFocusReason);
+        }
+        function says(text: string): bool {
+            return root.find(item => item.text === text) !== null;
+        }
+        function scroll(y: real): void {
+            const list = root.find(item => item.objectName === "recentList");
+            list.contentY = Math.min(y, list.contentHeight - list.height);
+        }
+        function current(): string {
+            return Documents.current?.path ?? "";
+        }
+        function start(): void {
+            Documents.showStart();
+        }
+    }
+}
+Q
+sed -i '$d' "$W/tree/shell.qml"
+printf '\n    StartProbe {\n        window: windowLoader.item\n    }\n}\n' >>"$W/tree/shell.qml"
+start() { DPDF_LOG_LEVEL=warn dpdf qs ipc -p "$W/tree" call start "$@"; }
+# waits for what it expects
+expect() {
+    wait_until "$1" 10 "${@:2}"
+    fact "ok   $1"
+}
+is() { [ "$(start "${@:2}")" = "$1" ]; }
+says() { is true says "$1"; }
+has() { [ -n "$(start "$@")" ]; }
+theme() {
+    mkdir -p "$W/config/dms" "$W/state/dms"
+    echo '{}' >"$W/config/dms/settings.json"
+    echo "{\"isLightMode\": $1}" >"$W/state/dms/session.json"
+}
+size() {
+    # asking for it a second time would tile the window again
+    hyprctl clients | grep -q 'floating: 1' || hyprctl dispatch 'hl.dsp.window.float({action="set"})' >/dev/null
+    hyprctl dispatch "hl.dsp.window.resize({x=$1,y=$2})" >/dev/null
+    hyprctl dispatch 'hl.dsp.window.center({})' >/dev/null
+    wait_until "the window to be $1 wide" 10 is "$1" width
+    # past the motion of anything that moved
+    sleep 0.5
+}
+drawn() { [ "$(start pending)" = 0 ]; }
+rested() {
+    wait_until "the previews in view" 60 drawn
+    # past their fade
+    sleep 0.8
+}
+# only the window
+snap() {
+    rested
+    grim -g "$(hyprctl clients | awk '/^\tat:/ { split($2, at, ",") } /^\tsize:/ { split($2, size, ","); printf "%d,%d %dx%d", at[1], at[2], size[1], size[2]; exit }')" "$W/out/$1.png"
+}
+
+# 30 files in the folders of the sandbox, the data of the ones that were read, and the list of the first N
+files=$W/home/Documents
+cat >"$W/make.py" <<'P'
+import json
+import os
+import sys
+import time
+import urllib.parse
+
+home, state, data, locked = sys.argv[1:5]
+count, lead = int(sys.argv[5]), sys.argv[6]
+
+
+def pdf(sizes, color, title):
+    objects, kids = [b"<< /Type /Catalog /Pages 2 0 R >>", None, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"], []
+    for number, (w, h) in enumerate(sizes, 1):
+        draw = f"{color} rg 0 {h * 0.72} {w} {h * 0.28} re f 1 g BT /F1 {w / 22} Tf {w / 14} {h * 0.84} Td ({title}) Tj ET 0.2 g BT /F1 {w / 9} Tf {w / 14} {h * 0.5} Td (Page {number}) Tj ET 0.75 g "
+        draw += "".join(f"{w / 14} {h * 0.42 - i * h / 24} {w * (0.86 - (i % 3) * 0.1)} {h / 80} re f " for i in range(8))
+        content = len(objects) + 2
+        objects.append(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Contents {content} 0 R /Resources << /Font << /F1 3 0 R >> >> >>".encode())
+        kids.append(f"{len(objects)} 0 R")
+        objects.append(f"<< /Length {len(draw)} >>\nstream\n{draw}\nendstream".encode())
+    objects[1] = f"<< /Type /Pages /Count {len(sizes)} /Kids [{' '.join(kids)}] >>".encode()
+    out, offsets = b"%PDF-1.7\n", []
+    for number, content in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (number, content)
+    table = b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    size = len(objects) + 1
+    return out + b"xref\n0 %d\n0000000000 65535 f \n%strailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (size, table, size, len(out))
+
+
+A4, SLIDE, PLAN = (595, 842), (960, 540), (842, 595)
+# name, folder, shape, pages, page read, days ago, kind
+ALL = [
+    ("Night-time ventilation trial, timber-frame office, final report July 2026", "Documents/Facilities", A4, 48, 12, 0, ""),
+    ("Quarterly review Q4", "Documents/Meetings", SLIDE, 24, 7, 0, ""),
+    ("Heat pump manual", "Downloads", A4, 64, 23, 1, ""),
+    ("Tax statement 2025", "Documents/Money", A4, 3, 2, 1, "locked"),
+    ("Ground floor plan, revision C", "Projects/Refit", PLAN, 3, 2, 4, ""),
+    ("Parking permit application", "Downloads", A4, 2, 1, 5, "gone"),
+    ("Budget 2027 draft", "Documents/Money", PLAN, 9, 4, 5, ""),
+    ("A survey of passive cooling strategies for existing low-rise buildings", "Downloads", A4, 31, 18, 13, ""),
+    ("Letter from the housing association", "Documents", A4, 2, 0, 13, ""),
+    ("Onboarding slides", "Documents", SLIDE, 18, 18, 19, ""),
+    ("Broken download", "Downloads", A4, 1, 0, 20, "broken"),
+]
+ALL += [(f"Minutes of meeting {i}", "Documents", SLIDE if i % 4 == 0 else A4, 4, 2 if i % 2 else 0, 21 + 9 * i, "") for i in range(len(ALL), 30)]
+colors = ["0.12 0.45 0.4", "0.54 0.3 0.18", "0.3 0.25 0.55", "0.18 0.36 0.54", "0.48 0.18 0.18"]
+
+gone = {"ok": 0, "gone": 5, "locked": 3}[lead]
+order = [gone] + [i for i in range(30) if i != gone]
+entries, positions = [], []
+now = time.time()
+for rank, i in enumerate(order[:count]):
+    name, folder, shape, pages, page, days, kind = ALL[i]
+    path = os.path.join(home, folder, name + ".pdf")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if kind == "locked":
+        with open(locked, "rb") as source, open(path, "wb") as file:
+            file.write(source.read())
+    elif kind == "broken":
+        with open(path, "wb") as file:
+            file.write(b"%PDF-1.7\ncut off")
+    elif kind == "gone":
+        if os.path.exists(path):
+            os.remove(path)
+    elif not os.path.exists(path):
+        with open(path, "wb") as file:
+            file.write(pdf([shape] * pages, colors[i % len(colors)], name[:24]))
+    # the order of the list is the one asked for: within a day the times differ by a millisecond
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now - days * 86400)) + ".%03dZ" % (999 - rank)
+    if rank == 0:
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now + 1)) + ".000Z"
+    address = "file://" + urllib.parse.quote(path)
+    entries.append(f'<bookmark href="{address}" added="{stamp}" modified="{stamp}" visited="{stamp}"><info><metadata owner="http://freedesktop.org"><mime:mime-type type="application/pdf"/></metadata></info></bookmark>')
+    if os.path.exists(path) and page and kind != "broken":
+        info = os.stat(path)
+        facts = {"size": info.st_size, "modified": info.st_mtime_ns, "pages": pages, "shape": shape[0] / shape[1], "locked": kind == "locked"}
+        positions.append({"path": address, "page": page - 1, "y": 0, "zoom": 1, "facts": facts})
+os.makedirs(os.path.join(state, "dpdf"), exist_ok=True)
+with open(os.path.join(state, "dpdf", "positions.json"), "w") as file:
+    json.dump({"entries": positions}, file)
+os.makedirs(data, exist_ok=True)
+with open(os.path.join(data, "recently-used.xbel"), "w") as file:
+    file.write('<?xml version="1.0" encoding="UTF-8"?>\n<xbel version="1.0" xmlns:bookmark="http://www.freedesktop.org/standards/desktop-bookmarks" xmlns:mime="http://www.freedesktop.org/standards/shared-mime-info">\n' + "\n".join(entries) + "\n</xbel>\n")
+P
+list() {
+    python3 -I "$W/make.py" "$W/home" "$W/state" "$W/data" "$W/pdfs/password.pdf" "$1" "${2:-ok}"
+    start refresh
+    wait_until "$1 recent files" 10 is "$1" count
+}
+lead=$files/Facilities/'Night-time ventilation trial, timber-frame office, final report July 2026.pdf'
+quarterly=$files/Meetings/'Quarterly review Q4.pdf'
+gone=$W/home/Downloads/'Parking permit application.pdf'
+near() { awk "BEGIN { d = ($1) - ($2); exit !(d <= ${3:-1} && d >= -${3:-1}) }"; }
+# the left and right edges that must line up, and the equal paddings of the card
+check_that() {
+    local what=$1
+    shift
+    if "$@"; then fact "ok   $what"; else fail "$what"; fi
+}
+read_edges() {
+    read -r hx hy hw hh <<<"$(start text Recent)"
+    read -r cx cy cw ch <<<"$(start entry "$lead" "")"
+    read -r px py pw ph <<<"$(start entry "$lead" preview)"
+    read -r ex ey ew eh <<<"$(start text Earlier)"
+    read -r tx ty tw th <<<"$(start entry "$quarterly" preview)"
+    read -r bx by bw bh <<<"$(start named start-continue)"
+}
+edges() {
+    start scroll 0
+    fits() { read_edges && near $hx $cx && near $ex $cx && near $tx $cx && near $((px - cx)) $((py - cy)) &&
+        near $((cx + cw - bx - bw)) $((px - cx)) && near $((cy + ch - by - bh)) $((py - cy)); }
+    # a layout that stays wrong is told below, line by line
+    local end=$((SECONDS + 10))
+    until fits 2>/dev/null || [ $SECONDS -ge $end ]; do sleep 0.05; done
+    fact "     $1: heading $hx, card $cx+$cw, its preview $px $py ${pw}x$ph, Earlier $ex, first tile $tx+$tw, button $bx $by ${bw}x$bh"
+    check_that "$1: heading, card, Earlier and the grid start on one edge" eval "near $hx $cx && near $ex $cx && near $tx $cx"
+    check_that "$1: the card has the same padding left and top" near $((px - cx)) $((py - cy))
+    check_that "$1: and right of the button" near $((cx + cw - bx - bw)) $((px - cx))
+    check_that "$1: and below it" near $((cy + ch - by - bh)) $((py - cy))
+    check "$1: how far the grid's right edge is from the card's" "$(right_gap "$((cx + cw))")" 1
+}
+right_gap() {
+    local path x y w h best=0
+    while read -r path; do
+        read -r x y w h <<<"$(start entry "$path" preview)"
+        [ -n "$h" ] && [ $((x + w)) -gt $best ] && best=$((x + w))
+    done < <(sed -n 's/.*href="file:\/\/\([^"]*\)".*/\1/p' "$W/data/recently-used.xbel" | sed -n 2,12p | python3 -I -c 'import sys,urllib.parse; [print(urllib.parse.unquote(l.strip())) for l in sys.stdin]')
+    echo $(($1 > best ? $1 - best : best - $1))
+}
+
+theme true
+stop "$APP"
+start_app
+wait_until "the probe" 10 is 0 count
+
+size 1100 720
+snap empty-light
+expect "no files: a message" says "No recent files"
+size 420 720
+snap empty-narrow-light
+
+size 1100 720
+list 1
+snap one-light
+expect "one file has its card" says "Page 12 of 48"
+expect "and no heading below it" is false says Earlier
+list 3
+snap three-light
+list 30
+snap many-light
+expect "the card says where the user was" says "Page 12 of 48"
+expect "previews are asked for what is in view only" eval '[ "$(start wanted)" -lt 14 ]'
+edges "1100 wide"
+start scroll 400
+snap many-light-scrolled
+start scroll 100000
+snap many-light-end
+start scroll 0
+
+# the keyboard: arrows, the menu and the tooltip of a cut name
+start focus "$lead"
+press() { wtype -k "$1"; }
+press Down
+# to the tile under the middle of the card
+heat=$W/home/Downloads/'Heat pump manual.pdf'
+expect "Down leads from the card into the grid" is "$heat" focused
+press Right
+expect "Right to the next file" is "$files/Money/Tax statement 2025.pdf" focused
+press Up
+expect "and Up back to the card" is "$lead" focused
+start focus "$gone"
+menu_open() { says "Remove from list"; }
+menu_closed() { is false says "Remove from list"; }
+press Menu
+expect "a gone file's menu" menu_open
+# past its motion
+sleep 0.5
+snap menu-gone
+press Escape
+expect "Escape closes it" menu_closed
+start focus "$quarterly"
+press Menu
+expect "a file's menu" menu_open
+sleep 0.5
+snap menu
+press Escape
+expect "Escape closes that too" menu_closed
+at() { pointer m $(hyprctl clients | awk -v x="$1" -v y="$2" -v w="$3" -v h="$4" '/^\tat:/ { split($2, at, ","); printf "%d %d", at[1] + x + w / 2, at[2] + y + h / 2; exit }'); }
+at $(start entry "$quarterly" preview)
+sleep 0.8
+snap hover
+cut="$W/home/Downloads/A survey of passive cooling strategies for existing low-rise buildings.pdf"
+start scroll 250
+sleep 0.4
+at $(start entry "$cut" name)
+sleep 1.2
+snap tooltip
+start scroll 0
+pointer m 1 1
+
+size 420 720
+list 30
+snap many-narrow-light
+edges "420 wide"
+start scroll 420
+snap many-narrow-light-scrolled
+start scroll 0
+list 3 gone
+snap gone-narrow-light
+list 3 locked
+snap locked-narrow-light
+list 1
+snap one-narrow-light
+size 1100 720
+list 3 gone
+snap gone-light
+list 3 locked
+snap locked-light
+list 30
+start focus "$gone"
+press Menu
+expect "the menu to take it off" menu_open
+press Down
+press Return
+expect "its menu takes it off the list" is 29 count
+
+theme false
+stop "$APP"
+start_app
+wait_until "the probe" 10 has named start-settings
+size 1100 720
+list 30
+snap many-dark
+list 3 gone
+snap gone-dark
+list 0
+snap empty-dark
+size 420 720
+list 30
+snap many-narrow-dark
+list 3 locked
+snap locked-narrow-dark
+
+# left while pictures are being made: nothing is asked for any more, and the app stays usable
+size 1100 720
+list 30
+# the list has whole milliseconds, and its newest entry is a second ahead
+sleep 2
+open_pdf "$W/pdfs/text.pdf"
+expect "with a document open no previews are asked for" wait_until "the list to be empty" 5 is 0 wanted
+
+# what a real reading leaves on the card
+wtype -k End
+# closing the tab remembers the page in view
+last_page() { ask info | grep -q '"page":499[,}]'; }
+expect "End shows the last page" last_page
+wtype -M ctrl -k w -m ctrl
+text=$W/pdfs/text.pdf
+wait_until "the start page" 10 eval '[ -n "$(start entry "$text" "")" ]'
+expect "the file just read has the card, at the page it was left at" says "Page 500 of 500"
+sleep 0.5
+snap after-reading
+read -r x y w h <<<"$(start named start-continue)"
+at "$x" "$y" "$w" "$h"
+sleep 0.2
+pointer c
+expect "Continue reading opens it" wait_until "the file" 10 is "$text" current
+finish

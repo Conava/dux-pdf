@@ -1,8 +1,10 @@
 package desktop
 
 import (
+	"os"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/duxlabs-dev/dux-go/colorscheme"
 	"github.com/duxlabs-dev/dux-go/ipc"
@@ -18,10 +20,23 @@ type Module struct {
 	mu     sync.Mutex
 	scheme *colorscheme.Watcher
 	locate Locator
+
+	// Stat and Late are how a file on a drive that doesn't answer is given up on. Tests replace them before use.
+	Stat func(path string) (os.FileInfo, error)
+	// Late starts the time of one list, and is asked what ends the wait while left files haven't answered.
+	Late     func() func(left int) <-chan time.Time
+	statting map[string]bool
 }
 
 func New(bus *ipc.EventBus) *Module {
-	return &Module{bus: bus, positions: positions{interval: writeInterval, write: writePrivate}}
+	return &Module{
+		bus: bus, positions: positions{interval: writeInterval, write: writePrivate},
+		Stat: os.Stat, statting: map[string]bool{},
+		Late: func() func(int) <-chan time.Time {
+			late := time.After(statLimit)
+			return func(int) <-chan time.Time { return late }
+		},
+	}
 }
 
 func (m *Module) UI(payload map[string]any) { m.pending.Deliver(m.bus, payload) }
@@ -75,7 +90,7 @@ func (m *Module) SetPagePosition(docID, pageID string, y, zoom float64) bool {
 }
 
 func (m *Module) Close() {
-	m.positions.flush()
+	m.positions.close()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.scheme != nil {

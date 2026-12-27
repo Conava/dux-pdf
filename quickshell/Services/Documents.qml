@@ -171,6 +171,15 @@ Singleton {
         }, null);
     }
 
+    function showRecent(path: string): void {
+        Backend.call("recent.show", {
+            "path": path
+        }, answer => {
+            if (!answer.ok)
+                ToastService.show(I18n.tr("Couldn't open the folder", "toast"));
+        });
+    }
+
     function add(path: string, title: string): PdfDocument {
         const document = documentComponent.createObject(root, {
             "path": path,

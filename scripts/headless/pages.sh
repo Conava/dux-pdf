@@ -212,6 +212,12 @@ expect() {
     shift
     if "$@"; then fact "ok   $what"; else fail "$what"; fi
 }
+# waits for the state, then notes it
+await() {
+    wait_until "$1" 10 "${@:2}"
+    fact "ok   $1"
+}
+gives() { [ "$("${@:2}")" = "$1" ]; }
 theme() {
     mkdir -p "$W/config/dms" "$W/state/dms"
     echo '{}' >"$W/config/dms/settings.json"
@@ -268,7 +274,7 @@ drag() {
     sleep 0.6
     if [ -n "${3:-}" ]; then
         shot "$3"
-        expect "$3 shows the drag" [ "$(pages dragged)" = "$(pages selected | wc -w)" ]
+        await "$3 shows the drag" eval '[ "$(pages dragged)" = "$(pages selected | wc -w)" ]'
     fi
     pointer u
     sleep 0.2
@@ -280,7 +286,7 @@ is_order() { [ "$(pages order)" = "$1" ]; }
 order_is() {
     wait_until "$1" 5 is_order "$2"
     settled
-    expect "$1" same
+    await "$1" same
     [ "$(wc -w <<<"$2")" -gt 40 ] || expect "$1: the cells lie in that order" [ "$(pages seen)" = "$2" ]
 }
 pdf=$W/pdfs/mixed.pdf
@@ -303,25 +309,26 @@ sleep 0.3
 start=$(pages order)
 read -r -a p <<<"$start"
 fact "     pages: $start"
-expect "the page last seen has the keyboard" [ "$(pages current)" = "$before" ]
+await "the page last seen has the keyboard" gives "$before" pages current
 shot grid
 
 click_cell 1
-expect "a click selects" [ "$(pages selected)" = 1 ]
+await "a click selects" gives 1 pages selected
 shot selected
 held_click ctrl 0
-expect "Ctrl adds" [ "$(pages selected)" = "0 1" ]
+await "Ctrl adds" gives "0 1" pages selected
 held_click ctrl 0
 click_cell 0
 held_click shift 2
-expect "Shift extends" [ "$(pages selected)" = "0 1 2" ]
+await "Shift extends" gives "0 1 2" pages selected
 key a CTRL
-expect "Ctrl+A selects all" [ "$(pages selected | wc -w)" = "${#p[@]}" ]
-expect "deleting every page is off" [ "$(pages enabled pages-delete)" = 0 ]
+all_selected() { [ "$(pages selected | wc -w)" = "${#p[@]}" ]; }
+await "Ctrl+A selects all" all_selected
+await "deleting every page is off" gives 0 pages enabled pages-delete
 sleep 0.4
 shot every-page
 key Escape
-expect "Escape clears the selection" [ -z "$(pages selected)" ]
+await "Escape clears the selection" gives "" pages selected
 expect "and leaves the grid open" [ "$(pages open)" = 1 ]
 
 n=${#p[@]}
@@ -329,28 +336,30 @@ last=$((n - 1))
 drag 0 2 drag-one
 order_is "a page moves to where it is dropped" "${p[1]} ${p[2]} ${p[0]} ${p[*]:3}"
 held_click ctrl 0
-expect "the page moved is still selected" [ "$(pages selected)" = "0 2" ]
+await "the page moved is still selected" gives "0 2" pages selected
 drag 2 1 drag-two
 order_is "a scattered selection moves as one" "${p[1]} ${p[0]} ${p[2]} ${p[*]:3}"
 key z CTRL
 order_is "undo" "${p[1]} ${p[2]} ${p[0]} ${p[*]:3}"
 key z CTRL
 order_is "undo again" "$start"
-expect "the selection follows its pages" [ "$(pages selected)" = "0 1" ]
+await "the selection follows its pages" gives "0 1" pages selected
 
 read -r x y < <(middle "$(pages cell 0)" "cell 0")
 pointer m "$x" "$y"
 pointer d
 pointer m $((x + 60)) $((y + 20))
 pointer m $(middle "$(pages cell "$last")" "the last cell")
-sleep 0.4
-expect "the others make room while dragging" [ "$(pages order)" != "$start" ]
+moved() { [ "$(pages order)" != "$start" ]; }
+await "the others make room while dragging" moved
 key Escape
+await "Escape ends the drag" gives 0 pages dragged
 pointer m $(middle "$(pages cell 2)" "cell 2")
-sleep 0.3
-expect "moving on after Escape doesn't start the drag again" [ "$(pages dragged)" = 0 ]
 pointer u
-sleep 0.3
+# A click that selects has come after the move and the release, so a drag that started again would have shown.
+click_cell 3
+await "a click after the release selects" gives 3 pages selected
+expect "moving on after Escape doesn't start the drag again" [ "$(pages dragged) $(pages order)" = "0 $start" ]
 order_is "Escape while dragging puts everything back" "$start"
 
 click_cell 0
@@ -365,22 +374,24 @@ order_is "quick moves end where the keys say" "$start"
 
 key Right
 key space
-expect "Space adds the page under the keyboard" [ "$(pages selected)" = "0 1" ]
+await "Space adds the page under the keyboard" gives "0 1" pages selected
 shot keyboard
 key space
+await "and takes it out again" gives 0 pages selected
 before=$(sizes)
 first=${before%% *}
 click pages-rotate-right
 sleep 0.1
 shot rotating
+turned() { [ "$(sizes | cut -d' ' -f1)" = "${first#*x}x${first%x*}" ]; }
+await "rotating turns the page" turned
 settled
-expect "rotating turns the page" [ "$(sizes | cut -d' ' -f1)" = "${first#*x}x${first%x*}" ]
 expect "and only that one" [ "$(sizes | cut -d' ' -f2-)" = "${before#* }" ]
 sleep 0.5
 shot rotated
 click pages-rotate-left
+await "rotating back" gives "$before" sizes
 settled
-expect "rotating back" [ "$(sizes)" = "$before" ]
 
 click_cell 1
 key Delete
@@ -389,7 +400,7 @@ sleep 0.3
 shot deleted
 key z CTRL
 order_is "it comes back" "$start"
-expect "and is selected again" [ "$(pages selected)" = 1 ]
+await "and is selected again" gives 1 pages selected
 
 count_is() { [ "$(pages order | wc -w)" = "$1" ]; }
 click pages-insert
@@ -398,7 +409,7 @@ shot insert-menu
 click insert-blank
 wait_until "a blank page" 5 count_is $((n + 1))
 settled
-expect "a blank page comes after the selection and is selected" [ "$(pages selected)" = 2 ]
+await "a blank page comes after the selection and is selected" gives 2 pages selected
 expect "blank: the window has the backend's order" same
 expect "blank: as large as the page before" [ "$(sizes | cut -d' ' -f3)" = "$(sizes | cut -d' ' -f2)" ]
 echo "$W/pdfs/photo.png" >"$W/pick"
@@ -406,7 +417,7 @@ click pages-insert
 click insert-image
 wait_until "the image" 5 count_is $((n + 2))
 settled
-expect "an image comes after it" [ "$(pages selected)" = 3 ]
+await "an image comes after it" gives 3 pages selected
 expect "image: the window has the backend's order" same
 wait_until "its thumbnail" 5 pictures_there
 sleep 0.3
@@ -910,7 +921,7 @@ n=${#p[@]}
 deck_is() {
     wait_until "$1" 5 is_order "$2"
     settled
-    expect "$1" same
+    await "$1" same
 }
 click_cell 1
 key c CTRL

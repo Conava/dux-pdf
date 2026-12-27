@@ -55,18 +55,11 @@ func (st *Store) Inspect(ctx context.Context, path, password string) (Inspection
 
 // openSource refuses a file that PDFium would take too much memory for, before PDFium gets it.
 func openSource(ctx context.Context, path, password string) (*engine.Source, error) {
-	file, err := engine.OpenSource(path, password)
-	if err != nil {
-		return nil, err
+	file, err := pdfwrite.OpenSource(ctx, path, password)
+	if errors.Is(err, pdfwrite.ErrTooLarge) {
+		err = tooLarge(err)
 	}
-	if err := pdfwrite.CheckEntries(ctx, file.Reader()); err != nil {
-		file.Close()
-		if errors.Is(err, pdfwrite.ErrTooLarge) {
-			err = tooLarge(err)
-		}
-		return nil, err
-	}
-	return file, nil
+	return file, err
 }
 
 // The password may only be for the restrictions of the file.

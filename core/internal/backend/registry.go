@@ -23,7 +23,7 @@ var Methods = spec.Methods{
 	{Name: "ping", Group: "core", Desc: "Liveness check"},
 	{Name: "version", Group: "core", Desc: "Backend and API version"},
 	{Name: "describe", Group: "core", Desc: "List all IPC methods and their params"},
-	{Name: "subscribe", Group: "core", Desc: "Subscribe to event topics", Params: []spec.Param{optList("topics", "ui, doc, annots, search, tiles, disk, recovery, original, print, colorScheme; default ui")}},
+	{Name: "subscribe", Group: "core", Desc: "Subscribe to event topics", Params: []spec.Param{optList("topics", "ui, doc, annots, search, tiles, previews, disk, recovery, original, print, colorScheme; default ui")}},
 	{Name: "unsubscribe", Group: "core", Desc: "Unsubscribe from event topics", Params: []spec.Param{optList("topics", "topics to drop")}},
 
 	{Name: "ui.show", Group: "ui", Desc: "Bring the window to the front"},
@@ -74,6 +74,8 @@ var Methods = spec.Methods{
 	{Name: "dialog.open", Group: "system", Desc: "File dialog of the desktop", Params: []spec.Param{opt("title", "dialog title"), opt("kind", "pdf, image or pdfOrImage; default pdf"), opt("multiple", "allow several files")}},
 	{Name: "dialog.save", Group: "system", Desc: "File dialog for saving", Params: []spec.Param{opt("title", "dialog title"), opt("name", "suggested file name"), opt("folder", "starting folder, absolute path or file:// address")}},
 	{Name: "recent.list", Group: "system", Desc: "Recent PDF files"},
+	{Name: "recent.show", Group: "system", Desc: "Show a recent file in the file manager; NOAPP when none answers", Params: []spec.Param{req("path", "absolute path or file:// address")}},
+	{Name: "preview.set", Group: "system", Desc: "The previews of recent files that are in view; they follow on the previews topic. An empty list stops the work", Params: []spec.Param{req("seq", "number of this list"), req("height", "of the pictures, in pixels"), req("files", "list of {path, read}; read for the page read last instead of the first")}},
 	{Name: "recent.remove", Group: "system", Desc: "Remove a file from the recent files", Params: []spec.Param{req("path", "absolute path or file:// address")}},
 	{Name: "settings.get", Group: "system", Desc: "The settings"},
 	{Name: "settings.set", Group: "system", Desc: "Change settings", Params: []spec.Param{opt("author", "name for new annotations and documents"), opt("openIn", "tab or window, for files from outside"),

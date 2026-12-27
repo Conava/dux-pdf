@@ -454,25 +454,34 @@ func (s *Store) write(pixels []byte, width, height int) (string, int64, error) {
 
 	out := s.buffer(width*height*3 + 32)
 	defer s.buffers.Put(out)
-	data := fmt.Appendf((*out)[:0], "P6\n%d %d\n255\n", width, height)
-	head := len(data)
-	data = data[:head+width*height*3]
-	toRGB(data[head:], pixels)
-	if err := writeNew(path, data); err != nil {
-		_ = os.Remove(path)
+	data := EncodePPM((*out)[:0], pixels, width, height)
+	if err := WriteNew(path, data); err != nil {
 		return "", 0, err
 	}
 	return path, int64(len(data)), nil
 }
 
-// Others may have planted something at path.
-func writeNew(path string, data []byte) error {
+// EncodePPM appends rows of BGRx to dst as a PPM picture. dst needs room for 3 bytes a pixel and 32 more.
+func EncodePPM(dst, pixels []byte, width, height int) []byte {
+	data := fmt.Appendf(dst, "P6\n%d %d\n255\n", width, height)
+	head := len(data)
+	data = slices.Grow(data, width*height*3)[:head+width*height*3]
+	toRGB(data[head:], pixels)
+	return data
+}
+
+// WriteNew writes a picture to a file that doesn't exist yet. Others may have planted something at path.
+func WriteNew(path string, data []byte) error {
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, filePerm)
 	if err != nil {
 		return err
 	}
 	_, err = file.Write(data)
-	return errors.Join(err, file.Close())
+	err = errors.Join(err, file.Close())
+	if err != nil {
+		_ = os.Remove(path)
+	}
+	return err
 }
 
 func toRGB(dst, bgrx []byte) {

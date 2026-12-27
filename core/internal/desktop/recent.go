@@ -27,6 +27,8 @@ const (
 	// Far above any real list.
 	maxRecentBytes = 32 << 20
 	maxRecentItems = 100
+	// A list waits this long for its files before it goes out without what they didn't tell.
+	statLimit = 300 * time.Millisecond
 )
 
 var self = registration{name: appname.Name, exec: "'" + appname.Name + " %u'", mime: pdfMime}
@@ -37,6 +39,11 @@ type RecentItem struct {
 	Folder string    `json:"folder"`
 	Used   time.Time `json:"used"`
 	Exists bool      `json:"exists"`
+	// The following are left out when they aren't known.
+	Page   int     `json:"page,omitempty"` // the page read last, counted from 1
+	Pages  int     `json:"pages,omitempty"`
+	Shape  float64 `json:"shape,omitempty"`
+	Locked bool    `json:"locked,omitempty"`
 }
 
 func recentFile() string { return filepath.Join(paths.XDGDataHome(), "recently-used.xbel") }
@@ -119,11 +126,61 @@ func (m *Module) Recent() ([]RecentItem, error) {
 	}
 	slices.SortStableFunc(items, func(a, b RecentItem) int { return b.Used.Compare(a.Used) })
 	items = items[:min(len(items), maxRecentItems)]
-	for i := range items {
-		_, err := os.Stat(items[i].Path)
-		items[i].Exists = err == nil
-	}
+	m.describe(items)
 	return items, nil
+}
+
+// describe asks for each file on its own, as a drive that doesn't answer must not hold up the list. Such a file is
+// listed as there, and nothing else is said of it.
+func (m *Module) describe(items []RecentItem) {
+	type answer struct {
+		index int
+		info  os.FileInfo
+		err   error
+	}
+	answers := make(chan answer, len(items))
+	waiting := 0
+	for i := range items {
+		path := items[i].Path
+		items[i].Exists = true
+		m.mu.Lock()
+		stuck := m.statting[path]
+		m.statting[path] = true
+		m.mu.Unlock()
+		// One that never answered isn't asked again, or a goroutine would be added at every look.
+		if stuck {
+			continue
+		}
+		waiting++
+		go func() {
+			info, err := m.Stat(path)
+			m.mu.Lock()
+			delete(m.statting, path)
+			m.mu.Unlock()
+			answers <- answer{i, info, err}
+		}()
+	}
+	known := m.positions.all()
+	late := m.Late()
+	for ; waiting > 0; waiting-- {
+		select {
+		case a := <-answers:
+			item := &items[a.index]
+			item.Exists = a.err == nil
+			if j := indexOf(known, item.Path); a.err == nil && j >= 0 && known[j].Facts.of(a.info) {
+				item.tell(known[j])
+			}
+		case <-late(waiting):
+			return
+		}
+	}
+}
+
+func (item *RecentItem) tell(known savedPosition) {
+	item.Pages, item.Shape, item.Locked = known.Facts.Pages, known.Facts.Shape, known.Facts.Locked
+	if !item.Locked && known.Zoom > 0 && known.Page < item.Pages {
+		item.Page = known.Page + 1
+	}
 }
 
 func recentItem(b *element) (RecentItem, bool) {

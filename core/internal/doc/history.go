@@ -83,6 +83,18 @@ func copied(s, next *State) int {
 	}
 	inserted := max(0, len(next.Pages)-len(s.Pages))
 	size += inserted * int(unsafe.Sizeof(Page{}))
+	// Pasted and duplicated pages bring lists of their own.
+	if inserted > 0 {
+		had := make(map[string]bool, len(s.Pages))
+		for _, page := range s.Pages {
+			had[page.ID] = true
+		}
+		for _, page := range next.Pages {
+			if !had[page.ID] {
+				size += ownBytes(nil, page.Added) + ownBytes(nil, page.Changed) + ownBytes(nil, page.Deleted)
+			}
+		}
+	}
 	// Operations that move pages to other places don't copy them.
 	for i, was := range s.Pages[:min(len(s.Pages), len(next.Pages))] {
 		if page := next.Pages[i]; page != was && page.ID == was.ID {
@@ -128,6 +140,9 @@ func (h *History) CanRedo() bool { return h.applied < len(h.steps) }
 
 // s may be an older state than the current one.
 func (h *History) MarkSaved(s *State) { h.saved = s }
+
+// Saved is the state the file has.
+func (h *History) Saved() *State { return h.saved }
 
 func (h *History) Dirty() bool { return h.State() != h.saved }
 

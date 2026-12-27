@@ -5,7 +5,8 @@ The [README](../README.md) has the short version and how to install it, and the 
 
 ## Reading
 
-- Tabs and several windows, with a start page that lists recent files.
+- Tabs and several windows.
+- A start page to continue the last file at its page, with first-page previews of the other recent files.
 - Continuous scrolling, zoom, fit width, fit page and full screen.
 - Search, links, and selecting and copying text.
 - Forms that are filled in show their values. Filling them in is not possible yet.

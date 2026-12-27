@@ -3,6 +3,7 @@ package desktop
 import (
 	"encoding/json"
 	"math"
+	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -32,7 +33,24 @@ type Position struct {
 // On disk Path is a file URI, because JSON would replace bytes that are not UTF-8.
 type savedPosition struct {
 	Path string `json:"path"`
+	// A zoom of 0 means that only the facts are known.
 	Position
+	Facts Facts `json:"facts,omitzero"`
+}
+
+// Facts is what the start page shows of a file. It is true for the file with this size and time only.
+type Facts struct {
+	Size     int64 `json:"size"`
+	Modified int64 `json:"modified"`
+	Pages    int   `json:"pages,omitempty"`
+	// Shape is the width of the first page divided by its height.
+	Shape float64 `json:"shape,omitempty"`
+	// Locked says that the file asks for a password.
+	Locked bool `json:"locked,omitempty"`
+}
+
+func (f Facts) of(info os.FileInfo) bool {
+	return f.Size == info.Size() && f.Modified == info.ModTime().UnixNano()
 }
 
 // positions holds what isn't on disk yet, oldest first. All windows share the file, so it is read anew each time.
@@ -44,6 +62,7 @@ type positions struct {
 	interval time.Duration
 	waiting  []savedPosition
 	timer    *time.Timer
+	closed   bool
 	write    func(file string, data []byte) error
 }
 
@@ -79,6 +98,12 @@ func indexOf(entries []savedPosition, path string) int {
 
 func put(entries []savedPosition, entry savedPosition) []savedPosition {
 	if i := indexOf(entries, entry.Path); i >= 0 {
+		if entry.Zoom == 0 {
+			entry.Position = entries[i].Position
+		}
+		if entry.Facts == (Facts{}) {
+			entry.Facts = entries[i].Facts
+		}
 		entries = slices.Delete(entries, i, i+1)
 	}
 	entries = append(entries, entry)
@@ -122,18 +147,22 @@ func (p *positions) flush() {
 	p.waiting = slices.DeleteFunc(p.waiting, func(e savedPosition) bool { return slices.Contains(batch, e) })
 }
 
-func (m *Module) Position(path string) (Position, bool) {
-	path = filepath.Clean(path)
-	p := &m.positions
+// all is what is on disk with what waits put over it.
+func (p *positions) all() []savedPosition {
 	p.mu.Lock()
-	entries := slices.Clone(p.waiting)
+	waiting := slices.Clone(p.waiting)
 	p.mu.Unlock()
-	i := indexOf(entries, path)
-	if i < 0 {
-		entries = readPositions()
-		i = indexOf(entries, path)
+	entries := readPositions()
+	for _, entry := range waiting {
+		entries = put(entries, entry)
 	}
-	if i < 0 {
+	return entries
+}
+
+func (m *Module) Position(path string) (Position, bool) {
+	entries := m.positions.all()
+	i := indexOf(entries, filepath.Clean(path))
+	if i < 0 || entries[i].Zoom == 0 {
 		return Position{}, false
 	}
 	return entries[i].Position, true
@@ -147,11 +176,43 @@ func (m *Module) SetPosition(path string, at Position) {
 	if at.Page < 0 || !(at.Zoom > 0) || math.IsInf(at.Zoom, 0) || math.IsNaN(at.Y) || math.IsInf(at.Y, 0) {
 		return
 	}
-	p := &m.positions
+	m.positions.queue(savedPosition{Path: filepath.Clean(path), Position: at})
+}
+
+// SetFacts remembers facts of the file that info describes.
+func (m *Module) SetFacts(path string, info os.FileInfo, facts Facts) {
+	if !filepath.IsAbs(path) {
+		return
+	}
+	path = filepath.Clean(path)
+	facts.Size, facts.Modified = info.Size(), info.ModTime().UnixNano()
+	if math.IsNaN(facts.Shape) || math.IsInf(facts.Shape, 0) || facts.Shape < 0 {
+		facts.Shape = 0
+	}
+	entries := m.positions.all()
+	if i := indexOf(entries, path); i >= 0 && entries[i].Facts == facts {
+		return
+	}
+	m.positions.queue(savedPosition{Path: path, Facts: facts})
+}
+
+func (p *positions) queue(entry savedPosition) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.waiting = put(p.waiting, savedPosition{Path: filepath.Clean(path), Position: at})
-	if p.timer == nil {
+	p.waiting = put(p.waiting, entry)
+	closed := p.closed
+	if !closed && p.timer == nil {
 		p.timer = time.AfterFunc(p.interval, p.flush)
 	}
+	p.mu.Unlock()
+	// Nothing may be written later than the end of the app, so it is written now.
+	if closed {
+		p.flush()
+	}
+}
+
+func (p *positions) close() {
+	p.mu.Lock()
+	p.closed = true
+	p.mu.Unlock()
+	p.flush()
 }

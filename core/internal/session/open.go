@@ -82,6 +82,7 @@ func (st *Store) Open(ctx context.Context, path, password string) (s *Session, e
 	}
 	st.list(s)
 	st.addRecent(path)
+	st.noteFile(s)
 	return s, false, nil
 }
 
@@ -418,6 +419,31 @@ func (st *Store) addRecent(path string) {
 	if st.Desktop != nil {
 		st.running.Go(func() { st.Desktop.RecentAdd(path) })
 	}
+}
+
+// noteFile remembers what the start page shows of the file the document has just read or written.
+func (st *Store) noteFile(s *Session) {
+	if st.Desktop == nil {
+		return
+	}
+	s.mu.Lock()
+	path, identity, locked := s.path, s.identity, s.protected
+	pages := s.history.Saved().Pages
+	s.mu.Unlock()
+	if len(pages) == 0 {
+		return
+	}
+	width, height := pages[0].Size()
+	if height <= 0 {
+		return
+	}
+	facts := desktop.Facts{Pages: len(pages), Shape: width / height, Locked: locked}
+	st.running.Go(func() {
+		// Somebody else may have written to the file since.
+		if info, err := os.Stat(path); err == nil && atomicfile.Identity(info) == identity {
+			st.Desktop.SetFacts(path, info, facts)
+		}
+	})
 }
 
 func (st *Store) Pages(docID string) ([]string, error) {

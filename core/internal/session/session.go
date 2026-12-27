@@ -404,6 +404,7 @@ func (s *Session) Saved(snap Snapshot, path, identity string) {
 		s.watch()
 		s.store.addRecent(path)
 	}
+	s.store.noteFile(s)
 	s.store.Publish("doc", event)
 }
 

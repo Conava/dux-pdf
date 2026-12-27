@@ -14,6 +14,8 @@ const (
 	Prefetch
 	// Background runs on a worker slot of its own and never holds up the other two.
 	Background
+	// Idle waits behind all other work on the background slot.
+	Idle
 )
 
 // Engine is safe for concurrent use.

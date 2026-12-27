@@ -111,7 +111,7 @@ func newPool(start func() (runtime, error)) *pool {
 }
 
 func (p *pool) laneOf(prio Priority) *lane {
-	if prio == Background {
+	if prio >= Background {
 		return &p.lanes[1]
 	}
 	return &p.lanes[0]

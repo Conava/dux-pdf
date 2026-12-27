@@ -77,7 +77,8 @@ func (b *Backend) newModules() []module {
 	ui.takeOpenEnv()
 	return []module{
 		ui,
-		left, // ends before the documents do
+		newPreviewModule(b, desk), // ends before the engine does
+		left,                      // ends before the documents do
 		newPrintModule(store, b.bus),
 		newOriginalModule(store, b.bus),
 		&documentsModule{store: store, lines: texts.text.Lines},

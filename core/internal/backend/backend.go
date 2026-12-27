@@ -21,15 +21,17 @@ const APIVersion = 1
 const maxLineSize = 16 << 20
 
 type Backend struct {
-	version  string
-	bus      *ipc.EventBus
-	server   *ipc.Server
-	done     chan error
-	engine   engine.Engine
-	tiles    *tiles.Store
-	modules  []module
-	recovery *recoveryModule
-	close    sync.Once
+	version string
+	bus     *ipc.EventBus
+	server  *ipc.Server
+	done    chan error
+	engine  engine.Engine
+	tiles   *tiles.Store
+	// tileFolder holds the pictures of pages and the previews, and goes with the app.
+	tileFolder string
+	modules    []module
+	recovery   *recoveryModule
+	close      sync.Once
 }
 
 func Start(ctx context.Context, appID, version string) (*Backend, error) {
@@ -51,7 +53,7 @@ func Start(ctx context.Context, appID, version string) (*Backend, error) {
 	b.server = ipc.NewServer(ipc.Config{
 		AppName:                appID,
 		APIVersion:             APIVersion,
-		Capabilities:           []string{"subscribe", "ui", "doc", "view", "tiles"},
+		Capabilities:           []string{"subscribe", "ui", "doc", "view", "tiles", "previews"},
 		MaxLineSize:            maxLineSize,
 		DefaultSubscribeTopics: []string{ipc.PendingTopic},
 		Bus:                    b.bus,
@@ -75,6 +77,7 @@ func (b *Backend) startEngine(app paths.App) error {
 	if err != nil {
 		return err
 	}
+	b.tileFolder = dir.Path()
 	b.engine = engine.New(filepath.Join(cache, "engine"))
 	b.tiles = tiles.NewStore(dir, b.engine, func(docID string, pictures []tiles.Picture) {
 		b.bus.Publish("tiles", map[string]any{"docId": docID, "images": pictures})

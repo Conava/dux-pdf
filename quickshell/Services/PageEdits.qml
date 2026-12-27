@@ -7,11 +7,11 @@ import qs.Common
 import qs.Services
 
 // What the menus and keys do with whole pages. The clipboard holds which pages of a document were cut or copied and
-// how they looked then, the backend still has them.
+// which look they had then, the backend still has them.
 Singleton {
     id: root
 
-    // {docId, pages: [{id, rev}]}
+    // {docId, pages: [{id, rev}]}; comment text isn't part of a rev, so a paste has the newest
     property var clip: null
 
     property PdfDocument removing: null
@@ -68,10 +68,12 @@ Singleton {
             }
         }, answer => {
             // what the clipboard names is gone for good
-            if (answer.code === "NOTFOUND")
+            if (answer.code === "NOTFOUND" && pages === clip?.pages) {
                 clip = null;
-            else
+                ToastService.show(I18n.tr("These pages can't be pasted any more", "toast"));
+            } else {
                 report(answer);
+            }
             if (answer.ok)
                 done?.(answer.created);
         });

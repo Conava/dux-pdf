@@ -84,6 +84,7 @@ func (st *Store) Unlock(ctx context.Context, docID string, o UnlockOptions) (unl
 	}
 	st.list(next)
 	st.addRecent(next.path)
+	st.noteFile(next)
 	return next, replaces, nil
 }
 

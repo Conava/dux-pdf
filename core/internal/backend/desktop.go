@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"math"
 	"os"
-	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -70,7 +69,6 @@ func (m *desktopModule) Routes(mux *ipc.Mux) {
 	mux.Handle("dialog.open", m.openDialog)
 	mux.Handle("dialog.save", m.saveDialog)
 	mux.Handle("recent.list", m.recentList)
-	mux.Handle("recent.remove", m.recentRemove)
 	mux.Handle("position.set", m.setPosition)
 }
 
@@ -291,23 +289,6 @@ func (m *desktopModule) recentList(_ context.Context, w *ipc.ConnWriter, req ipc
 		items[i].Path = pathname.Text(items[i].Path)
 	}
 	respond(w, req, map[string]any{"items": items})
-}
-
-func (m *desktopModule) recentRemove(_ context.Context, w *ipc.ConnWriter, req ipc.Request, _ *ipc.Subscriber) {
-	path, err := pathParam(req.Params, "path")
-	if err != nil {
-		respondError(w, req, err)
-		return
-	}
-	if !filepath.IsAbs(path) {
-		respondError(w, req, codedError{"INVALID", "recent.remove needs an absolute path"})
-		return
-	}
-	if err := m.desk.RemoveRecent(path); err != nil {
-		respondError(w, req, err)
-		return
-	}
-	respond(w, req, nil)
 }
 
 func (m *desktopModule) setPosition(_ context.Context, w *ipc.ConnWriter, req ipc.Request, _ *ipc.Subscriber) {
