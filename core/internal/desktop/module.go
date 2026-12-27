@@ -26,6 +26,8 @@ type Module struct {
 	// Late starts the time of one list, and is asked what ends the wait while left files haven't answered.
 	Late     func() func(left int) <-chan time.Time
 	statting map[string]bool
+	// Sweep, when set, is called before the recent files are looked at, and what it returns with what was seen.
+	Sweep func() func(seen map[string]os.FileInfo)
 }
 
 func New(bus *ipc.EventBus) *Module {

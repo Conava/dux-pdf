@@ -124,6 +124,22 @@ func TestAPreviewWantedAgainWhileItIsStillDrawnIsMade(t *testing.T) {
 	assert.NotEmpty(t, await.Next(t, results, "the preview").File)
 }
 
+func TestAPreviewWantedAgainWhenItIsToldIsToldAgain(t *testing.T) {
+	m, _ := maker(t, &fakeEngine{})
+	want := file(t, "a.pdf", pdftest.Text(1))
+	results := make(chan Result, 2)
+	m.Publish = func(r Result) {
+		m.Set(2, 100, []Want{want})
+		results <- r
+	}
+
+	m.Set(1, 100, []Want{want})
+
+	for range 2 {
+		assert.NotEmpty(t, await.Next(t, results, "the preview").File)
+	}
+}
+
 func TestAHeightThatChangesWhileDrawingGivesTheNewSize(t *testing.T) {
 	e, entered, release := held()
 	m, results := maker(t, e)

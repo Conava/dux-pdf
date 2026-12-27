@@ -102,6 +102,10 @@ func (m *Module) RecentAdd(path string) {
 		log.Warnf("recent files: add %q: %v", path, err)
 		return
 	}
+	// The new one may have pushed others off the list.
+	if m.Sweep != nil {
+		m.Sweep()(nil)
+	}
 	m.RecentChanged()
 }
 
@@ -112,6 +116,33 @@ func (m *Module) RemoveRecent(path string) error {
 }
 
 func (m *Module) Recent() ([]RecentItem, error) {
+	swept := func(map[string]os.FileInfo) {}
+	if m.Sweep != nil {
+		swept = m.Sweep()
+	}
+	items, err := readRecent()
+	if err != nil {
+		swept(nil)
+		return items, err
+	}
+	swept(m.describe(items))
+	return items, nil
+}
+
+// RecentPaths are the files on the list, without a look at any of them.
+func (m *Module) RecentPaths() []string {
+	items, err := readRecent()
+	if err != nil {
+		log.Warnf("recent files: %v", err)
+	}
+	paths := make([]string, len(items))
+	for i := range items {
+		paths[i] = filepath.Clean(items[i].Path)
+	}
+	return paths
+}
+
+func readRecent() ([]RecentItem, error) {
 	data, err := readCapped(recentFile(), maxRecentBytes)
 	if err != nil || len(bytes.TrimSpace(data)) == 0 {
 		return []RecentItem{}, err
@@ -127,14 +158,13 @@ func (m *Module) Recent() ([]RecentItem, error) {
 		}
 	}
 	slices.SortStableFunc(items, func(a, b RecentItem) int { return b.Used.Compare(a.Used) })
-	items = items[:min(len(items), maxRecentItems)]
-	m.describe(items)
-	return items, nil
+	return items[:min(len(items), maxRecentItems)], nil
 }
 
 // describe asks for each file on its own, as a drive that doesn't answer must not hold up the list. Such a file is
-// listed as there, and nothing else is said of it.
-func (m *Module) describe(items []RecentItem) {
+// listed as there, and nothing else is said of it. It returns those that answered, nil for one that can't be reached.
+func (m *Module) describe(items []RecentItem) map[string]os.FileInfo {
+	seen := map[string]os.FileInfo{}
 	type answer struct {
 		index int
 		info  os.FileInfo
@@ -169,13 +199,18 @@ func (m *Module) describe(items []RecentItem) {
 		case a := <-answers:
 			item := &items[a.index]
 			item.Exists = a.err == nil
+			seen[filepath.Clean(item.Path)] = a.info
+			if a.err != nil {
+				seen[filepath.Clean(item.Path)] = nil
+			}
 			if j := indexOf(known, item.Path); a.err == nil && j >= 0 && known[j].Facts.of(a.info) {
 				item.tell(known[j])
 			}
 		case <-late(waiting):
-			return
+			return seen
 		}
 	}
+	return seen
 }
 
 func (item *RecentItem) tell(known savedPosition) {

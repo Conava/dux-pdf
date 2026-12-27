@@ -10,7 +10,9 @@ import (
 
 	"github.com/duxlabs-dev/dux-go/ipc"
 	"github.com/duxlabs-dev/dux-go/ipc/params"
+	"github.com/duxlabs-dev/dux-go/paths"
 
+	"github.com/Conava/dux-pdf/core/internal/appname"
 	"github.com/Conava/dux-pdf/core/internal/desktop"
 	"github.com/Conava/dux-pdf/core/internal/pathname"
 	"github.com/Conava/dux-pdf/core/internal/preview"
@@ -25,12 +27,16 @@ const (
 
 type previewModule struct {
 	desk  *desktop.Module
+	disk  *preview.Disk
 	maker *preview.Maker
 	bus   *ipc.EventBus
 }
 
 func newPreviewModule(b *Backend, desk *desktop.Module) *previewModule {
-	return &previewModule{desk: desk, bus: b.bus, maker: preview.New(preview.Config{
+	disk := preview.NewDisk(filepath.Join(paths.XDGCacheHome(), appname.Name, "previews"), desk.RecentPaths)
+	desk.Sweep = disk.Sweep
+	return &previewModule{desk: desk, disk: disk, bus: b.bus, maker: preview.New(preview.Config{
+		Disk:   disk,
 		Engine: b.engine,
 		Cache:  preview.NewFolderCache(b.tileFolder, maxPreviewBytes),
 		ReadPage: func(path string) int {
@@ -72,6 +78,8 @@ func (m *previewModule) forget() {
 
 // forgetEverywhere also tells the other windows, and waits for them, so none still has the old content when it returns.
 func (m *previewModule) forgetEverywhere(own string) {
+	// The stored ones are dropped here only: the other windows may store new ones by the time they are asked.
+	m.disk.Clear()
 	m.forget()
 	var asked sync.WaitGroup
 	for _, socket := range windows.Sockets() {

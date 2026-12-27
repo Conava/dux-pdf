@@ -56,6 +56,8 @@ type Config struct {
 	ReadPage func(path string) int
 	Learned  func(path string, info os.FileInfo, facts Facts)
 	Publish  func(Result)
+	// Disk keeps pictures between runs; nil keeps none.
+	Disk *Disk
 }
 
 // Maker draws one preview after the other, behind everything else. It is safe for concurrent use.
@@ -124,6 +126,9 @@ func (m *Maker) Set(seq, height int, wants []Want) {
 
 // Forget drops what was made of the file.
 func (m *Maker) Forget(path string) {
+	if m.Disk != nil {
+		m.Disk.Remove(path)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.forgotten[path]++
@@ -184,6 +189,19 @@ func (m *Maker) next() (context.Context, Want, int, bool) {
 	return ctx, m.current, m.height, true
 }
 
+// finish ends the making of the current preview, before its result is told: wanted again from then on, it is told again.
+// It is false when nobody wants the preview any more.
+func (m *Maker) finish(ctx context.Context) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if ctx.Err() != nil {
+		return false
+	}
+	m.cancel()
+	m.cancel = nil
+	return true
+}
+
 func (m *Maker) run() {
 	defer close(m.stopped)
 	for {
@@ -197,7 +215,7 @@ func (m *Maker) run() {
 			before = now
 			picture, code = m.make(ctx, want, height, before)
 		}
-		if ctx.Err() == nil {
+		if m.finish(ctx) {
 			m.Publish(Result{Want: want, Picture: picture, Error: code})
 		}
 	}
@@ -370,7 +388,10 @@ func (m *Maker) make(ctx context.Context, want Want, height, forgotten int) (Pic
 	if bad {
 		return Picture{}, code
 	}
-	picture, err := m.draw(ctx, o, key, forgotten)
+	if picture, ok := m.load(want, o.info, key, forgotten); ok {
+		return picture, ""
+	}
+	picture, err := m.draw(ctx, want, o, key, forgotten)
 	if err == nil {
 		return picture, ""
 	}
@@ -388,11 +409,36 @@ func (m *Maker) make(ctx context.Context, want Want, height, forgotten int) (Pic
 	return Picture{}, code
 }
 
-func (m *Maker) draw(ctx context.Context, o opened, key Key, forgotten int) (Picture, error) {
+// load takes the picture from the disk, when there is one of this file that is large enough.
+func (m *Maker) load(want Want, info os.FileInfo, key Key, forgotten int) (Picture, bool) {
+	if m.Disk == nil {
+		return Picture{}, false
+	}
+	s, ok := m.Disk.Load(want.Path, want.Read, Identity(info))
+	if !ok || s.Page != key.Page || s.Box < key.Height {
+		return Picture{}, false
+	}
+	picture, err := m.put(key, s.PPM, s.W, s.H, forgotten)
+	return picture, err == nil
+}
+
+func (m *Maker) put(key Key, ppm []byte, width, height, forgotten int) (Picture, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.all+m.forgotten[key.Path] != forgotten {
+		return Picture{}, errForgotten
+	}
+	m.made[key.Path] = true
+	return m.Cache.Put(key, ppm, width, height)
+}
+
+func (m *Maker) draw(ctx context.Context, want Want, o opened, key Key, forgotten int) (Picture, error) {
 	var (
 		pixels        []byte
 		width, height int
 		facts         Facts
+		// Nothing of an encrypted file goes to the disk, nor when it can't be told whether it is one.
+		private = true
 	)
 	defer m.Engine.Forget(o.source)
 	err := m.Engine.With(ctx, o.source, engine.Idle, func(d engine.Doc) error {
@@ -404,6 +450,10 @@ func (m *Maker) draw(ctx context.Context, o opened, key Key, forgotten int) (Pic
 			return errors.New("no page to draw")
 		}
 		facts = Facts{Pages: len(boxes), Shape: boxes[0].Width / boxes[0].Height}
+		if m.Disk != nil {
+			info, err := d.Info()
+			private = err != nil || info.Encrypted
+		}
 		page := min(max(key.Page, 0), len(boxes)-1)
 		width, height = size(boxes[page], key.Height)
 		pixels = make([]byte, width*height*4)
@@ -414,13 +464,11 @@ func (m *Maker) draw(ctx context.Context, o opened, key Key, forgotten int) (Pic
 	}
 	m.Learned(key.Path, o.info, facts)
 	ppm := tiles.EncodePPM(nil, pixels, width, height)
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.all+m.forgotten[key.Path] != forgotten {
-		return Picture{}, errForgotten
+	picture, err := m.put(key, ppm, width, height, forgotten)
+	if err == nil && !private {
+		m.Disk.Store(want.Path, want.Read, Identity(o.info), Stored{Page: key.Page, Box: key.Height, W: width, H: height, PPM: ppm})
 	}
-	m.made[key.Path] = true
-	return m.Cache.Put(key, ppm, width, height)
+	return picture, err
 }
 
 // size is that of a picture of the page that is high pixels high, or less for a very wide page.
