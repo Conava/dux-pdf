@@ -43,6 +43,13 @@ ShellRoot {
         }, extra);
     }
 
+    // also answers the closing, without which the file isn't opened again
+    function discard(document: PdfDocument): void {
+        Documents.close(document);
+        for (const call of Backend.calls.filter(call => call.method === "doc.close"))
+            call.callback();
+    }
+
     function methods(): var {
         return Backend.calls.map(call => call.method);
     }
@@ -137,6 +144,75 @@ ShellRoot {
                 Backend.answer(1, gone);
                 eq("a duplicate is no paste", ToastService.message, "Couldn't change the pages");
                 ToastService.dismiss();
+            },
+            "a mode chosen while the file is loaded again holds in the new version": () => {
+                // the old document's answer comes before the new version, or after it
+                for (const early of [true, false]) {
+                    const document = opened({
+                        "mode": "browse"
+                    });
+                    document.reload(false, false, () => true, null);
+                    document.setMode("edit");
+                    if (early)
+                        Backend.answer(1, {
+                            "ok": true
+                        });
+                    Backend.answer(0, state(1, {
+                        "docId": "d2",
+                        "replaces": "d1",
+                        "mode": "browse"
+                    }));
+                    if (!early)
+                        Backend.answer(1, {
+                            "ok": false,
+                            "code": "NOTFOUND"
+                        });
+                    const last = Backend.calls[Backend.calls.length - 1];
+                    eq(`asked again, early ${early}`, [last.method, last.params.docId, last.params.mode], ["doc.setMode", "d2", "edit"]);
+                    discard(document);
+                }
+            },
+            "the last of several modes chosen during a reload wins": () => {
+                const document = opened({
+                    "mode": "browse"
+                });
+                document.reload(false, false, () => true, null);
+                document.setMode("edit");
+                document.setMode("browse");
+                Backend.answer(0, state(1, {
+                    "docId": "d2",
+                    "replaces": "d1",
+                    "mode": "browse"
+                }));
+                for (let i = 1; i < Backend.calls.length; i++)
+                    Backend.answer(i, {
+                        "ok": true
+                    });
+                eq("to the new one", sent("doc.setMode").filter(params => params.docId === "d2").map(params => params.mode), ["edit", "browse"]);
+                discard(document);
+            },
+            "a switch to editing asks when the new version allows no changes": () => {
+                const asked = [];
+                const note = document => asked.push(document.docId);
+                Documents.restrictionQuestion.connect(note);
+                const document = opened({
+                    "mode": "browse"
+                });
+                document.reload(false, false, () => true, null);
+                document.setMode("edit");
+                Backend.answer(1, {
+                    "ok": true
+                });
+                Backend.answer(0, state(1, {
+                    "docId": "d2",
+                    "replaces": "d1",
+                    "mode": "browse",
+                    "canEdit": false
+                }));
+                Documents.restrictionQuestion.disconnect(note);
+                eq("asked", asked, ["d2"]);
+                eq("not switched", sent("doc.setMode").length, 1);
+                discard(document);
             },
             "a stale edit goes again once": () => {
                 const document = opened();

@@ -70,6 +70,8 @@ QtObject {
     property bool busy: false
     // changes don't wait for it, since the drive may not answer
     property bool reloading: false
+    // the last mode chosen meanwhile, which only the old version may have heard of
+    property var switched: null
     // null while no question about the signature is open
     property var signatureWaiters: null
 
@@ -247,17 +249,23 @@ QtObject {
         });
     }
 
+    function maySwitch(mode: string): bool {
+        if (mode !== "edit" || canEdit)
+            return true;
+        Documents.restrictionQuestion(root);
+        return false;
+    }
+
     function setMode(mode: string): void {
-        if (mode === "edit" && !canEdit) {
-            Documents.restrictionQuestion(root);
+        if (!maySwitch(mode))
             return;
-        }
         finishRequested();
         enqueue({
             "method": "doc.setMode",
             "params": {
                 "mode": mode
-            }
+            },
+            "allowed": () => maySwitch(mode)
         });
     }
 
@@ -341,6 +349,8 @@ QtObject {
                     Documents.closeDocument(docId, path);
                     Documents.reloading(root, answer);
                     take(answer);
+                    if (switched)
+                        queue.unshift(switched);
                     Documents.reloaded(root);
                 }
                 callback?.(answer);
@@ -373,6 +383,10 @@ QtObject {
                 reloading = true;
             else if (!entry.aside)
                 busy = true;
+            if (entry.beside)
+                switched = null;
+            else if (reloading && entry.method === "doc.setMode")
+                switched = entry;
             send(entry, false, false);
         }
     }
