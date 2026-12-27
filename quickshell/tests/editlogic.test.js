@@ -8,7 +8,7 @@ const vm = require("node:vm");
 
 const read = file => fs.readFileSync(path.join(__dirname, file), "utf8").replace(/^\.(pragma library|import .*)$/gm, "");
 const Content = vm.runInNewContext(read("../Common/PageContent.js") + "\n;({ bounds, inBox, inQuads, onStrokes })");
-const E = vm.runInNewContext(read("../Modules/Edit/EditLogic.js") + "\n;({ hit, clampedMove, resized, boxFor, noteAt, strokePath, translated, belongs, strokePause, onText, lookOf, changed, frameRadius, turnedBox, uprightBox, fitted, calloutPath })", { Content });
+const E = vm.runInNewContext(read("../Modules/Edit/EditLogic.js") + "\n;({ hit, clampedMove, resized, boxFor, noteAt, strokePath, translated, belongs, strokePause, onText, lookOf, changed, frameRadius, turnedBox, uprightBox, fitted, calloutPath, textSizes, steppedSize, textSize })", { Content });
 const plain = value => JSON.parse(JSON.stringify(value));
 
 const note = { id: "note", kind: "note", rect: [100, 100, 20, 20] };
@@ -141,9 +141,26 @@ test("a very low text box still has an inside", () => {
 
 test("only the options that differ are sent for a text box", () => {
     const look = E.lookOf({ kind: "textbox", color: "#e5484d", border: 2 });
-    assert.deepEqual(plain(look), { color: "#e5484d", fill: "", border: 2, borderColor: "#e5484d", radius: 0 }, "what a box doesn't say");
+    assert.deepEqual(plain(look), { color: "#e5484d", fill: "", border: 2, borderColor: "#e5484d", radius: 0, fontSize: 12 }, "what a box doesn't say");
+    assert.equal(E.lookOf({ kind: "textbox", color: "#000000", fontSize: 30 }).fontSize, 30);
     assert.deepEqual(plain(E.changed(look, look)), {});
     assert.deepEqual(plain(E.changed(Object.assign({}, look, { fill: "#ffffff", radius: 4 }), look)), { fill: "#ffffff", radius: 4 });
+});
+
+test("the text size steps through the usual ones, from 6 to 96 points", () => {
+    for (const [size, by, want] of [
+        [12, 1, 14], [12, -1, 11], [13, 1, 14], [13, -1, 12], [6, -1, 6], [96, 1, 96],
+        // a box of another app can be outside of the range, and a step never goes the other way
+        [200, -1, 96], [200, 1, 200], [4, 1, 6], [4, -1, 4]
+    ])
+        assert.equal(E.steppedSize(size, by), want, `${size} by ${by}`);
+    assert.equal(E.textSizes[0], 6);
+    assert.equal(E.textSizes.at(-1), 96);
+});
+
+test("a typed text size is taken only in the range", () => {
+    for (const [typed, want] of [["6", 6], ["96", 96], [" 13 ", 13], ["10.5", 10.5], ["10,5", 10.5], ["5", 0], ["97", 0], ["", 0], ["big", 0]])
+        assert.equal(E.textSize(typed), want, typed);
 });
 
 test("the corners of a frame are round around the middle of its line", () => {

@@ -90,6 +90,15 @@ Singleton {
             "id": "edit",
             "keys": ["Ctrl+E"]
         },
+        // with Shift, many layouts turn the period and comma keys into > and <
+        {
+            "id": "textLarger",
+            "keys": ["Ctrl+Shift+.", "Ctrl+Shift+>", "Ctrl+>"]
+        },
+        {
+            "id": "textSmaller",
+            "keys": ["Ctrl+Shift+,", "Ctrl+Shift+<", "Ctrl+<"]
+        },
         {
             "id": "selectTool",
             "keys": ["V"],

@@ -37,7 +37,8 @@ Singleton {
                 "color": "#000000",
                 "fill": "",
                 "border": "",
-                "rounded": true
+                "rounded": true,
+                "size": 12
             }
         })
 
@@ -72,8 +73,8 @@ Singleton {
     }
 
     function setToolOption(tool: string, option: string, value: var): void {
-        if (option === "rounded" ? typeof value === "boolean" : (option === "fill" || option === "border") && (value === "" || _isColor(value)))
-            _setTool(tool, option, option === "rounded" ? value : value.toLowerCase());
+        if (option === "rounded" ? typeof value === "boolean" : option === "size" ? Number.isFinite(value) && value >= 6 && value <= 96 : (option === "fill" || option === "border") && (value === "" || _isColor(value)))
+            _setTool(tool, option, typeof value === "string" ? value.toLowerCase() : value);
     }
 
     function setToolColor(tool: string, color: string): void {
@@ -151,7 +152,7 @@ Singleton {
                     setToolColor(tool, saved.color);
                 if (Number.isInteger(saved?.width))
                     setToolWidth(tool, saved.width);
-                for (const option of ["fill", "border", "rounded"])
+                for (const option of ["fill", "border", "rounded", "size"])
                     setToolOption(tool, option, saved?.[option]);
             }
         } finally {

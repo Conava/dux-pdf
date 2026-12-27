@@ -62,6 +62,14 @@ QtObject {
             document.annotationsChanged.connect(once);
             document.undo();
         }
+        // shown in full, so nothing is fading in
+        function solid(name: string): string {
+            let item = root.named(name);
+            let opacity = item ? 1 : 0;
+            for (; item; item = item.parent)
+                opacity *= item.opacity;
+            return opacity === 1 ? "1" : "0";
+        }
         function cursor(): string {
             return root.find(root.content, item => item.objectName === "editPointer" && item.containsMouse)?.cursorShape ?? "";
         }
@@ -1741,4 +1749,100 @@ click tool-select
 drag 100 300 300 300
 sleep 0.6
 shot narrow-selection
+
+# the size of the text in a box
+cp "$W/pdfs/text.pdf" "$W/pdfs/sizes.pdf"
+size 1100 760
+open_pdf "$W/pdfs/sizes.pdf"
+# the window takes the new document a moment after it is known to show
+wait_until "the window to have it" 5 is window shownDocument.path "\"$W/pdfs/sizes.pdf\""
+is window shownDocument.mode '"edit"' || ctrl e
+wait_until "edit mode" 5 is window shownDocument.mode '"edit"'
+wait_until "the tools" 5 eval '[ -n "$(probe middle tool-textbox)" ]'
+shown() { wait_until "$1" 5 eval "[ \"\$(probe solid $1)\" = 1 ]"; }
+typed() { is edit typedLook.fontSize "$1"; }
+editor_height() { probe get textBoxEditor height; }
+higher() { awk "BEGIN { exit !($(editor_height) > $1) }"; }
+chord() { wtype -M ctrl -M shift -k "$1" -m shift -m ctrl; }
+click tool-textbox
+tap 120 300
+wait_until "the text box" 5 eval '[ -n "$(probe middle textBoxEditor)" ]'
+wtype "Big words"
+expect "a new box starts at 12 points" typed 12
+low=$(editor_height)
+click boxSize
+shown size-24
+shot textbox-sizes
+click size-24
+soon "a size picked while typing is used at once" typed 24
+soon "and the box grows with the text" higher "$low"
+wtype " and more"
+soon "the keys are back in the box" is edit typedText '"Big words and more"'
+tap 420 200
+step "a box with larger text"
+expect "it has the size" equals -1 fontSize 24
+n=$(of count)
+ctrl z
+soon "the size is part of typing the box, one step" count $((n - 1))
+ctrl y
+soon "and comes back with it" count "$n"
+click tool-select
+tap 130 300
+soon "the box is chosen" is edit 'chosenBox.kind' '"textbox"'
+chord period
+soon "Ctrl+Shift+. makes the chosen box larger" equals -1 fontSize 30
+step "a larger box"
+chord comma
+soon "Ctrl+Shift+, makes it smaller" equals -1 fontSize 24
+step "a smaller box"
+chord greater
+soon "also on layouts where Shift gives >" equals -1 fontSize 30
+step "a larger box again"
+ctrl z
+soon "each change of a chosen box is one step" equals -1 fontSize 24
+step "one size back"
+click boxSize
+shown size-18
+click size-18
+soon "a size picked for the chosen box" equals -1 fontSize 18
+step "a picked size"
+press Escape
+click tool-textbox
+tap 120 180
+wait_until "another text box" 5 eval '[ -n "$(probe middle textBoxEditor)" ]'
+expect "new boxes get the last size" typed 18
+expect "which is stored" wait_until "the session file" 5 grep -q '"size": 18' "$W/state/dpdf/session.json"
+wtype "typed "
+click boxSize
+shown size-typed
+click size-typed
+ctrl a
+wtype "200"
+press Return
+expect "a size out of range isn't taken" typed 18
+ctrl a
+wtype "13.5"
+press Return
+soon "a typed size is taken" typed 13.5
+soon "and the menu closes" eval '[ -z "$(probe middle size-typed)" ]'
+wtype "size"
+soon "with the keys back in the box" is edit typedText '"typed size"'
+click boxSize
+shown size-typed
+shot textbox-size-typed
+press Escape
+theme false
+click boxSize
+shown size-24
+shot textbox-sizes-dark
+press Escape
+size 420 760
+click boxStyle
+shown size-24
+shot textbox-sizes-narrow-dark
+theme true
+shot textbox-sizes-narrow
+click size-36
+soon "the size is in the one menu of a narrow window" typed 36
+press Escape
 finish

@@ -15,7 +15,7 @@ The [README](../README.md) has the short version and how to install it, and the 
 ## Annotating
 
 - Highlight, underline, strikeout, notes and freehand drawing, in several colors.
-- Text boxes with emoji and your choice of text color, background and border.
+- Text boxes with emoji and your choice of text size, color, background and border.
 - Comments on highlights and notes.
 - Annotations from other apps can be read and deleted, and most can be changed.
 - Undo and redo for every change.
@@ -51,6 +51,7 @@ A document opens in browse mode, for reading and quick highlights. Edit mode has
 | Ctrl+Q, Ctrl+comma | Close the window, settings |
 | Ctrl+Tab, Ctrl+Shift+Tab, Alt+1 to Alt+9 | Next tab, previous tab, go to tab |
 | Ctrl+E | Switch between browse and edit mode |
+| Ctrl+Shift+period, Ctrl+Shift+comma | Larger or smaller text in a text box |
 | Ctrl+F, F3, Shift+F3 | Search, next match, previous match |
 | Ctrl++ or Ctrl+=, Ctrl+-, Ctrl+wheel | Zoom, in the page overview the size of the previews |
 | Ctrl+0, Ctrl+1, Ctrl+2 | 100 %, fit width, fit page |

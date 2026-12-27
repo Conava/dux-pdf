@@ -328,6 +328,10 @@ FloatingWindow {
         case "edit":
             toggleMode();
             return;
+        case "textLarger":
+        case "textSmaller":
+            EditState.stepText(id === "textLarger" ? 1 : -1);
+            return;
         case "undo":
             if (!EditState.takeBack())
                 shownDocument.undo();

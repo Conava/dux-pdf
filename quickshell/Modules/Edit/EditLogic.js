@@ -42,13 +42,18 @@ function calloutPath(annot, box, asDrawn) {
     return drawn + (away > 0 ? `M${tipX} ${tipY}L${endX} ${endY}` : "");
 }
 
+const usualFontSize = 12;
+// in points, the ends are the smallest and largest one that can be set
+const textSizes = [6, 8, 9, 10, 11, 12, 14, 16, 18, 24, 30, 36, 48, 60, 72, 96];
+
 function lookOf(annot) {
     return {
         "color": annot.color,
         "fill": annot.fill ?? "",
         "border": annot.border ?? 0,
         "borderColor": annot.borderColor || annot.color,
-        "radius": annot.radius ?? 0
+        "radius": annot.radius ?? 0,
+        "fontSize": annot.fontSize || usualFontSize
     };
 }
 
@@ -226,7 +231,19 @@ function belongs(strokes, stroke) {
 const strokePause = 3000;
 
 const noteSide = 20;
-const usualFontSize = 12;
+
+// The next usual size up or down, or size itself when there is none that way.
+function steppedSize(size, by) {
+    // the QML engine has no findLast
+    const found = by > 0 ? textSizes.find(other => other > size) : textSizes.filter(other => other < size).pop();
+    return found ?? size;
+}
+
+// What a typed size stands for, 0 when it is none.
+function textSize(typed) {
+    const size = Number(typed.trim().replace(",", "."));
+    return size >= textSizes[0] && size <= textSizes[textSizes.length - 1] ? size : 0;
+}
 const usualBorder = 1;
 const usualRadius = 4;
 // only the last piece of a growing line is drawn anew

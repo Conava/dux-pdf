@@ -88,12 +88,13 @@ Item {
         id: layout
 
         text: writing.composed
-        fontSize: EditState.typedSize
+        fontSize: EditState.typedLook.fontSize
         width: Logic.lineWidth(EditState.typedBox, root.turns)
         onMissingChanged: EditState.typedMissing = missing
         onAnswered: {
             // an existing box is taller than its text only when somebody made it so
-            if (root.typing?.before && text === root.typing.original && Logic.textHeight(root.typing.before.rect, root.turns) <= height + 1)
+            const before = root.typing?.before;
+            if (before && text === root.typing.original && fontSize === (before.fontSize || Logic.usualFontSize) && Logic.textHeight(before.rect, root.turns) <= height + 1)
                 EditState.typedKept = 0;
             if (root.held && root.heldEdges !== "")
                 root.drag(root.way.x, root.way.y);
@@ -191,7 +192,7 @@ Item {
         turns: root.turns
         editable: true
         family: layout.family || EditState.layout.family
-        fontSize: EditState.typedSize
+        fontSize: EditState.typedLook.fontSize
         ink: EditState.typedLook.color
         toView: root.toView
 

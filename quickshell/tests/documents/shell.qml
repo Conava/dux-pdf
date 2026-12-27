@@ -1430,9 +1430,16 @@ ShellRoot {
                 }, () => named("Reload file?") !== null],
             "text begun right before a reload is asked for stays": [() => {
                     openLong(1);
+                    // while the picture of the pages is taken: the reload is decided on and not yet sent
+                    const cover = find(item => item instanceof PageCover);
+                    const begin = () => {
+                        if (!cover.waiting)
+                            return;
+                        cover.waitingChanged.disconnect(begin);
+                        EditState.typeNew("a1", [100, 100], [100, 100]);
+                    };
+                    cover.waitingChanged.connect(begin);
                     disk("d1");
-                    // the decision comes first, the picture of the pages takes longer
-                    Qt.callLater(() => Qt.callLater(() => EditState.typeNew("a1", [100, 100], [100, 100])));
                 }, () => bar() !== null, () => {
                     eq("nothing is loaded", [EditState.typing?.page, sent("doc.reload")], ["a1", []]);
                 }],

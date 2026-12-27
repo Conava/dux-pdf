@@ -117,10 +117,121 @@ Row {
         }
     }
 
+    component Sizes: Column {
+        id: sizes
+
+        property int columns: 4
+
+        signal chosen
+
+        function choose(size: real): void {
+            root.picked({
+                "fontSize": size
+            });
+            chosen();
+        }
+
+        // what was typed and not taken is gone the next time
+        function reset(): void {
+            custom.text = root.look.fontSize;
+        }
+
+        spacing: Style.spacingS
+        Component.onCompleted: reset()
+
+        Grid {
+            id: usual
+
+            columns: sizes.columns
+            spacing: Style.spacingXXS
+            Accessible.role: Accessible.Grouping
+            Accessible.name: I18n.tr("Text size", "of a text box")
+
+            Repeater {
+                model: Logic.textSizes
+
+                DActionButton {
+                    id: choice
+
+                    required property real modelData
+                    readonly property bool current: root.look.fontSize === modelData
+
+                    objectName: "size-" + modelData
+                    focusPolicy: Qt.TabFocus
+                    circular: !current
+                    backgroundColor: current ? Style.secondaryContainer : "transparent"
+                    Accessible.role: Accessible.RadioButton
+                    Accessible.name: modelData
+                    Accessible.checkable: true
+                    Accessible.checked: current
+                    onClicked: sizes.choose(modelData)
+
+                    StyledText {
+                        anchors.centerIn: parent
+                        text: choice.modelData
+                        font.pixelSize: Style.fontSizeMedium
+                        color: choice.current ? Style.onSecondaryContainer : Style.onSurface
+                    }
+                }
+            }
+        }
+
+        DTextField {
+            id: custom
+
+            objectName: "size-typed"
+            width: usual.width
+            outlined: true
+            alwaysFloatLabel: true
+            labelText: I18n.tr("Points", "label of the field for a text size")
+            maximumLength: 5
+            isError: text !== "" && Logic.textSize(text) === 0
+            Accessible.name: labelText
+            onAccepted: {
+                const size = Logic.textSize(text);
+                if (size > 0)
+                    sizes.choose(size);
+            }
+        }
+    }
+
     component Label: StyledText {
         font.pixelSize: Style.fontSizeSmall
         font.weight: Style.fontWeightMedium
         color: Style.onSurfaceVariant
+    }
+
+    Option {
+        id: sizeButton
+
+        objectName: "boxSize"
+        visible: !root.folded
+        tooltipText: I18n.tr("Text size", "of a text box")
+        onClicked: {
+            sizeChoices.reset();
+            sizeMenu.openAbove();
+        }
+
+        StyledText {
+            anchors.centerIn: parent
+            text: Math.round(root.look.fontSize * 10) / 10
+            font.pixelSize: Style.fontSizeMedium
+            font.weight: Style.fontWeightMedium
+            color: sizeButton.enabled ? sizeButton.iconColor : Style.onSurface_38
+        }
+
+        PickerMenu {
+            id: sizeMenu
+
+            parent: sizeButton
+            room: root.room
+
+            Sizes {
+                id: sizeChoices
+
+                onChosen: sizeMenu.close()
+            }
+        }
     }
 
     Option {
@@ -215,7 +326,10 @@ Row {
         objectName: "boxStyle"
         visible: root.folded
         tooltipText: I18n.tr("Text box style", "button with a menu of its colors, border and corners")
-        onClicked: styleMenu.openAbove()
+        onClicked: {
+            foldedSizes.reset();
+            styleMenu.openAbove();
+        }
 
         Rectangle {
             anchors.centerIn: parent
@@ -243,6 +357,16 @@ Row {
 
             Column {
                 spacing: Style.spacingS
+
+                Label {
+                    text: I18n.tr("Text size", "of a text box")
+                }
+
+                Sizes {
+                    id: foldedSizes
+
+                    columns: 6
+                }
 
                 Label {
                     text: I18n.tr("Text", "color of the text in a text box")

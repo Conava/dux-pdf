@@ -13,7 +13,7 @@ EditDock {
     id: root
 
     property bool compact: false
-    readonly property bool folded: compact || width < 12 * Style.minimumTouchTargetSize + 14 * Style.spacingXS + 7 * Style.spacingS
+    readonly property bool folded: compact || width < 13 * Style.minimumTouchTargetSize + 15 * Style.spacingXS + 7 * Style.spacingS
     // by the window alone, so that no tool moves when another one is chosen
     readonly property real roomy: 8 * Style.minimumTouchTargetSize + 3 * Style.spacingXS + 4 * Style.spacingS
     readonly property real buttonSize: Style.minimumTouchTargetSize - (width < roomy ? Style.spacingS : 0)
@@ -264,7 +264,7 @@ EditDock {
 
         property real open: EditState.boxing ? 1 : 0
         readonly property real gap: root.folded ? 0 : Style.spacingXS
-        readonly property real most: root.folded ? 0 : 2 * (root.buttonSize + gap)
+        readonly property real most: root.folded ? 0 : 3 * (root.buttonSize + gap)
         readonly property real taken: Math.round(most * open)
 
         width: EditState.boxing ? 2 * root.buttonSize + gap + taken : taken - gap

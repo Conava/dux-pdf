@@ -18,6 +18,10 @@ DMenu {
         open();
     }
 
-    // its size may be known only now
+    // its size may be known only once it shows, and it must not sit over the button until it has faded in
+    onHeightChanged: {
+        if (visible)
+            place();
+    }
     onOpened: place()
 }

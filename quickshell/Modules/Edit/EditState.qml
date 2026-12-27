@@ -41,7 +41,6 @@ Singleton {
     property var typing: null
     property string typedText: ""
     property var typedLook: Logic.lookOf({})
-    property real typedSize: Logic.usualFontSize
     property string typedMissing: ""
     property var typedBox: [0, 0, 0, 0]
     // the height it keeps when its text needs less
@@ -58,7 +57,8 @@ Singleton {
             "fill": SessionData.toolOption("textbox", "fill"),
             "border": border === "" ? 0 : Logic.usualBorder,
             "borderColor": border || color,
-            "radius": SessionData.toolOption("textbox", "rounded") ? Logic.usualRadius : 0
+            "radius": SessionData.toolOption("textbox", "rounded") ? Logic.usualRadius : 0,
+            "fontSize": SessionData.toolOption("textbox", "size")
         };
     }
     property var awaited: null
@@ -491,6 +491,14 @@ Singleton {
         return document.canEdit;
     }
 
+    function stepText(by: int): void {
+        const before = typing?.before ?? chosenBox;
+        if (boxing && (before?.can.color ?? true))
+            restyle({
+                "fontSize": Logic.steppedSize(look.fontSize, by)
+            });
+    }
+
     function restyle(fields: var): void {
         const next = Object.assign({}, look, fields);
         if (fields.color)
@@ -501,6 +509,8 @@ Singleton {
             SessionData.setToolOption("textbox", "border", next.border > 0 ? next.borderColor : "");
         if (fields.radius !== undefined)
             SessionData.setToolOption("textbox", "rounded", fields.radius > 0);
+        if (fields.fontSize !== undefined)
+            SessionData.setToolOption("textbox", "size", fields.fontSize);
         if (typing) {
             typedLook = next;
             return;
@@ -989,7 +999,9 @@ Singleton {
 
     function typeNew(page: string, from: var, to: var): void {
         const [width, height] = sizeOf(page);
-        const line = boxLayout.ready ? boxLayout.height : Logic.usualFontSize * 1.4;
+        const size = nextLook.fontSize;
+        const measured = boxLayout.ready && boxLayout.settled && boxLayout.fontSize === size;
+        const line = measured ? boxLayout.height : size * 1.4;
         const box = Logic.boxFor(from, to, Logic.usualBoxWidth, Logic.leastBoxWidth, line, width, height);
         startTyping({
             "document": document,
@@ -1000,7 +1012,6 @@ Singleton {
         }, {
             "text": "",
             "look": nextLook,
-            "size": Logic.usualFontSize,
             "box": box,
             "kept": box[3] > line ? box[3] : 0
         });
@@ -1028,7 +1039,6 @@ Singleton {
         }, {
             "text": annot.text,
             "look": Logic.lookOf(annot),
-            "size": annot.fontSize || Logic.usualFontSize,
             "box": annot.rect,
             "kept": Logic.textHeight(annot.rect, annot.turns ?? 0)
         });
@@ -1039,7 +1049,6 @@ Singleton {
         awaited = null;
         typedText = state.text;
         typedLook = state.look;
-        typedSize = state.size;
         typedBox = state.box;
         typedKept = state.kept;
         typedMissing = "";
@@ -1056,7 +1065,6 @@ Singleton {
             "typing": what,
             "text": typedText,
             "look": typedLook,
-            "size": typedSize,
             "box": typedBox,
             "kept": typedKept,
             "reading": only !== ""
@@ -1096,14 +1104,15 @@ Singleton {
         const changes = before ? Logic.changed(state.look, Logic.lookOf(before)) : Object.assign({}, state.look);
         if (rewritten)
             changes.text = state.text;
-        if (rewritten || what.reshaped)
+        // the box on screen already has the height for a new size
+        if (rewritten || what.reshaped || changes.fontSize !== undefined)
             changes.rect = state.box;
         if (Object.keys(changes).length === 0)
             return null;
         const annot = Object.assign({
             "page": what.page,
             "kind": "textbox",
-            "fontSize": state.size
+            "fontSize": state.look.fontSize
         }, before, changes);
         return {
             "changes": changes,
@@ -1338,7 +1347,7 @@ Singleton {
         // loading the fonts can wait until there is a text box
         wanted: root.active && (box !== null || root.tool === "textbox") || root.only !== "" && root.typing !== null
         text: box?.text ?? ""
-        fontSize: box?.fontSize || Logic.usualFontSize
+        fontSize: box ? box.fontSize || Logic.usualFontSize : root.nextLook.fontSize
         // heldBox stays after the box was let go
         width: box ? Logic.lineWidth((root.held ? root.heldBox : null) ?? box.rect, box.turns ?? 0) : Logic.usualBoxWidth
         // the text wraps differently now

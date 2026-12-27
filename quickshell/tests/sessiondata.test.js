@@ -40,10 +40,15 @@ test("a window leaves alone what another one stored", { skip: missing }, t => {
     assert.deepStrictEqual([tools.draw, tools.note], [{ color: "#111111", width: 6 }, { color: "#333333" }]);
 });
 
+test("the text size of new text boxes is kept", { skip: missing }, t => {
+    const { tools } = stored(t, { tools: { textbox: { size: 24 } } }, { tools: { textbox: {} } }, /start 264/);
+    assert.equal(tools.textbox.size, 24);
+});
+
 test("a damaged option of a text box keeps its default", { skip: missing }, t => {
-    const { tools } = stored(t, { tools: { textbox: { color: "#e5484d", fill: "red", border: "#4C8DFF", rounded: false } } },
+    const { tools } = stored(t, { tools: { textbox: { color: "#e5484d", fill: "red", border: "#4C8DFF", rounded: false, size: 200 } } },
         { tools: { textbox: {} } }, /start 264/);
-    assert.deepStrictEqual(tools.textbox, { color: "#e5484d", fill: "", border: "#4c8dff", rounded: false });
+    assert.deepStrictEqual(tools.textbox, { color: "#e5484d", fill: "", border: "#4c8dff", rounded: false, size: 12 });
 });
 
 test("the size of the page previews is kept within its limits", { skip: missing }, t => {
