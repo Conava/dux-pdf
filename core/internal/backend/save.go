@@ -10,7 +10,11 @@ import (
 	"github.com/Conava/dux-pdf/core/internal/session"
 )
 
-type saveModule struct{ store *session.Store }
+type saveModule struct {
+	store *session.Store
+	// forget drops the previews of a file.
+	forget func(path string)
+}
 
 func (m *saveModule) Routes(mux *ipc.Mux) {
 	mux.Handle("doc.save", withSession(m.store, m.save))
@@ -30,6 +34,12 @@ func (m *saveModule) save(ctx context.Context, s *session.Session, p map[string]
 	})
 	if err != nil {
 		return nil, err
+	}
+	if saved.Redacted != nil {
+		m.forget(saved.Path)
+		answer := saved.Redacted.Document()
+		answer["redacted"], answer["replaces"] = true, s.ID
+		return answer, nil
 	}
 	return map[string]any{"path": pathname.Text(saved.Path), "title": saved.Title, "savedRev": saved.SavedRev}, nil
 }

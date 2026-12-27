@@ -52,6 +52,7 @@ func (w *writer) bytes(catalog int, trailer string) []byte {
 }
 
 type document struct {
+	info string // more entries of the document information
 	writer
 	tree, catalog, regular, bold int
 	kids                         []int
@@ -85,7 +86,7 @@ func (d *document) finishCount(count int, catalog string) []byte {
 	}
 	d.set(d.tree, "<</Type/Pages/Count %d/Kids[%s]>>", count, strings.Join(refs, " "))
 	d.set(d.catalog, "<</Type/Catalog/Pages %d 0 R%s>>", d.tree, catalog)
-	info := d.add("<</Title(Test document)/Author(Test Author)/Producer(pdftest)/CreationDate(D:20260102030405Z)>>")
+	info := d.add("<</Title(Test document)/Author(Test Author)/Producer(pdftest)/CreationDate(D:20260102030405Z)%s>>", d.info)
 	return d.bytes(d.catalog, fmt.Sprintf("/Info %d 0 R", info))
 }
 

@@ -75,16 +75,18 @@ func (b *Backend) newModules() []module {
 		terminate: func() { _ = syscall.Kill(os.Getpid(), syscall.SIGTERM) },
 	}
 	ui.takeOpenEnv()
+	previews := newPreviewModule(b, desk)
 	return []module{
 		ui,
-		newPreviewModule(b, desk), // ends before the engine does
-		left,                      // ends before the documents do
+		previews, // ends before the engine does
+		left,     // ends before the documents do
 		newPrintModule(store, b.bus),
 		newOriginalModule(store, b.bus),
 		&documentsModule{store: store, lines: texts.text.Lines},
 		texts,
 		&editModule{store: store, text: texts.text},
-		&saveModule{store: store},
+		&saveModule{store: store, forget: previews.maker.Forget},
+		&redactModule{store: store},
 		&settingsModule{settings: config},
 		&viewModule{tiles: b.tiles, pages: store},
 	}

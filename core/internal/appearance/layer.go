@@ -9,11 +9,12 @@ import (
 	"github.com/Conava/dux-pdf/core/internal/doc"
 )
 
-// The first annotation is at the bottom. The same input always gives the same bytes.
+// The black areas are below all annotations, of which the first is at the bottom. The same input always gives the same
+// bytes.
 //
 // PDFium's FPDF_NewXObjectFromPage moves the lower left corner of the crop box to 0, 0, so the object made from the
 // layer has to be moved back by crop[0], crop[1].
-func Layer(crop [4]float64, annots []doc.Annot) ([]byte, error) {
+func Layer(crop [4]float64, annots []doc.Annot, black ...[4]float64) ([]byte, error) {
 	if !writable(crop[:]) {
 		return nil, errNumber
 	}
@@ -21,6 +22,17 @@ func Layer(crop [4]float64, annots []doc.Annot) ([]byte, error) {
 	catalog, tree, page := f.reserve(), f.reserve(), f.reserve()
 	decoded := pictures{}
 	var names, content strings.Builder
+	for i, area := range black {
+		if !writable(area[:]) {
+			return nil, errNumber
+		}
+		box := string(appendNumber(nil, area[0])) + " " + string(appendNumber(nil, area[1])) + " " +
+			string(appendNumber(nil, area[2]-area[0])) + " " + string(appendNumber(nil, area[3]-area[1]))
+		fmt.Fprintf(&content, "%s re\n", box)
+		if i == len(black)-1 {
+			content.WriteString("f\n")
+		}
+	}
 	for i := range annots {
 		form, err := build(&annots[i], decoded)
 		if err != nil {

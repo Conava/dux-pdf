@@ -30,6 +30,8 @@ type FilledField struct {
 	// Options has the chosen one of a drop-down.
 	Options []Option      `json:"options,omitempty"`
 	Places  []FilledPlace `json:"places"`
+	// After is how often the field was redacted before it got this value.
+	After int `json:"after,omitzero"`
 }
 
 type FilledPlace struct {
@@ -51,18 +53,29 @@ func (op *FormFill) Apply(s *State, ids *IDs) (*State, Change, error) {
 	if op.same {
 		return s, Change{}, nil
 	}
+	next, pages, err := s.fill(op.Fields, ids.nextRev())
+	if err == nil && len(pages) == 0 {
+		err = newError(CodeInvalid, "the fields show nowhere")
+	}
+	if err != nil {
+		return nil, Change{}, err
+	}
+	return next, Change{Pages: true, Fields: true, AnnotPages: pages}, nil
+}
+
+// fill returns the pages that show one of the fields too, which can be none.
+func (s *State) fill(fields []FilledField, rev int) (next *State, pages []string, err error) {
 	filled := map[string][]Override{}
-	var pages []string
 	places := 0
-	for i := range op.Fields {
-		f := &op.Fields[i]
+	for i := range fields {
+		f := &fields[i]
 		for k := range f.Places {
 			p := &f.Places[k]
 			if places++; places > maxFilledPlaces {
-				return nil, Change{}, newError(CodeTooMany, "a field shows at more than %d places", maxFilledPlaces)
+				return nil, nil, newError(CodeTooMany, "a field shows at more than %d places", maxFilledPlaces)
 			}
 			if p.Index < 0 || p.Drawn && !p.Look.writable() {
-				return nil, Change{}, newError(CodeInvalid, "a place of a field can't be drawn")
+				return nil, nil, newError(CodeInvalid, "a place of a field can't be drawn")
 			}
 			if filled[p.Page] == nil {
 				pages = append(pages, p.Page)
@@ -70,20 +83,22 @@ func (op *FormFill) Apply(s *State, ids *IDs) (*State, Change, error) {
 			filled[p.Page] = append(filled[p.Page], f.at(p))
 		}
 	}
+	if len(pages) == 0 {
+		return s, nil, nil
+	}
 	at, err := s.find(pages)
 	if err != nil {
-		return nil, Change{}, err
+		return nil, nil, err
 	}
 	missing := false
-	rev := ids.nextRev()
-	next := s.edit(at, func(p *Page) {
+	next = s.edit(at, func(p *Page) {
 		missing = !p.fill(filled[p.ID]) || missing
 		p.Rev = rev
 	})
 	if missing {
-		return nil, Change{}, newError(CodeNotFound, "a place of a field is gone")
+		return nil, nil, newError(CodeNotFound, "a place of a field is gone")
 	}
-	return next, Change{Pages: true, Fields: true, AnnotPages: pages}, nil
+	return next, pages, nil
 }
 
 func (l *FieldLook) writable() bool {
@@ -99,7 +114,7 @@ func (f *FilledField) at(p *FilledPlace) Override {
 	}
 	return Override{Index: p.Index, Look: p.Drawn, Annot: Annot{
 		ID: fileAnnotID(p.Page, p.Index), Kind: FormPart, Rect: p.Look.Rect,
-		Field: &Field{Name: f.Name, Type: f.Type, Look: p.Look, Values: f.Values, Shown: f.Shown, Options: options, State: p.State, On: p.On, Hidden: p.Hidden},
+		Field: &Field{Name: f.Name, Type: f.Type, Look: p.Look, Values: f.Values, Shown: f.Shown, Options: options, State: p.State, On: p.On, Hidden: p.Hidden, After: f.After},
 	}}
 }
 
@@ -186,7 +201,7 @@ func (v *formValues) of(field int) []string {
 	return f.Values
 }
 
-// FieldValues gives the values of a field by its index in the form of the source.
+// FieldValues gives the values of a field by its index in the form of the source, which is the one that Form returns.
 func (s *State) FieldValues(source string, form *Form) func(field int) []string {
 	values := s.values(source, form)
 	return values.of
@@ -199,7 +214,11 @@ func (env Env) form(page *Page) (*Form, error) {
 	if env.Form == nil {
 		return nil, nil
 	}
-	return env.Form(page)
+	form, err := env.Form(page)
+	if form == nil || err != nil {
+		return nil, err
+	}
+	return env.State.Form(page.Source, form), nil
 }
 
 // spot finds a field by the id of one of its places.
@@ -275,16 +294,7 @@ func (env Env) results(source string, form *Form, value func(field int) []string
 	if len(form.Order) == 0 {
 		return nil
 	}
-	pages := map[int]bool{}
-	for _, page := range env.State.Pages {
-		if page.Source == source {
-			pages[page.Index] = true
-		}
-	}
-	// A field goes with the page it was on.
-	there := func(f *FormField) bool {
-		return len(f.Places) == 0 || slices.ContainsFunc(f.Places, func(p Place) bool { return pages[p.Page] })
-	}
+	there := env.State.there(source)
 	results := form.calculate(func(i int) ([]string, bool) { return value(i), there(&form.Fields[i]) })
 	var filled []FilledField
 	for _, i := range form.Order {
@@ -390,7 +400,7 @@ func (f *FormField) chosen(values []string) ([]string, error) {
 }
 
 func filledField(f *FormField, values []string) FilledField {
-	filled := FilledField{Name: f.Name, Type: f.Type, Values: values}
+	filled := FilledField{Name: f.Name, Type: f.Type, Values: values, After: f.emptied}
 	filled.Shown, _ = f.shown(values)
 	if f.Type == Dropdown && len(values) > 0 {
 		if i := slices.IndexFunc(f.Options, func(o Option) bool { return o.Export == values[0] }); i >= 0 {
@@ -555,9 +565,10 @@ func (env Env) agree(op *PagesInsert) {
 		}
 		if page.Index < len(k.form.Pages) {
 			page.agree(&k.formValues, func(f *FormField) bool {
-				return slices.ContainsFunc(f.Places, func(p Place) bool { return k.pages[p.Page] })
+				return !f.gone && slices.ContainsFunc(f.Places, func(p Place) bool { return k.pages[p.Page] })
 			})
 			inserted.Changed = page.Changed
+			k.form.showsOn(page)
 		}
 		k.add(page)
 		k.pages[page.Index] = true
@@ -572,11 +583,13 @@ func (p *Page) agree(now *formValues, shown func(*FormField) bool) {
 		place := &f.Places[spot.Place]
 		own := f.Values
 		at, filled := p.override(place.Index)
+		stale := f.emptied > 0
 		if filled {
 			own = p.Changed[at].Annot.Field.Values
+			stale = p.Changed[at].Annot.Field.After < f.emptied
 		}
 		values := now.of(spot.Field)
-		if slices.Equal(values, own) || p.isDeleted(place.Index) || !shown(f) {
+		if p.isDeleted(place.Index) || !stale && (slices.Equal(values, own) || !shown(f)) {
 			continue
 		}
 		field := filledField(f, values)

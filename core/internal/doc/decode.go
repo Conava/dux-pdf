@@ -32,8 +32,10 @@ type Env struct {
 	Annots     func(p *Page) ([]FileAnnot, error)
 	TextHeight func(a *Annot) (float64, error)
 	// Form is that of the page's source, nil for none.
-	Form   func(p *Page) (*Form, error)
-	Insert func(from InsertFrom) (Insertion, error)
+	Form func(p *Page) (*Form, error)
+	// WholeForm is the same, but it goes further to read that of a damaged file.
+	WholeForm func(p *Page) (*Form, error)
+	Insert    func(from InsertFrom) (Insertion, error)
 	// Copied is the page as it looked at that revision, nil when no state has it like that.
 	Copied func(page string, rev int) *Page
 }
@@ -87,6 +89,8 @@ func Decode(raw []byte, env Env) (Operation, error) {
 		op, err = decodePagesInsert(raw, env)
 	case "meta.set":
 		op, err = decodeMetaSet(raw)
+	case "redact.apply":
+		op, err = decodeRedactApply(raw, env)
 	case "form.fill":
 		op, err = decodeFormFill(raw, env)
 	default:
@@ -238,6 +242,12 @@ func NewAnnotAdd(env Env, items []PageAnnot) (Operation, error) {
 		}
 		annot.ID = newID("a")
 		annot.Color = strings.ToLower(annot.Color)
+		if annot.Kind == Redact {
+			if annot.Text != "" {
+				return nil, newError(CodeInvalid, "a mark for redaction has no text")
+			}
+			annot.Color = RedactColor
+		}
 		if annot.Kind == TextBox {
 			annot.Padding = TextBoxPadding
 			if annot.BorderColor == "" {
@@ -302,7 +312,8 @@ func decodeAnnotUpdate(raw []byte, env Env) (Operation, error) {
 		return nil, newError(CodeInvalid, "nothing to change")
 	case wire.Rect != nil && wire.Move != nil:
 		return nil, newError(CodeInvalid, "both rect and move given")
-	case wire.Color != nil && !can.Color,
+	case wire.Text != nil && before.Kind == Redact,
+		wire.Color != nil && !can.Color,
 		wire.Width != nil && before.Kind != Ink,
 		wire.FontSize != nil && before.Kind != TextBox,
 		wire.Rect != nil && !can.Resize,
@@ -427,7 +438,7 @@ func decodeAnnotClear(raw []byte, env Env) (Operation, error) {
 		return nil, err
 	}
 	switch wire.Kind {
-	case "", Highlight, Underline, Strikeout, Note, Ink, TextBox, Other:
+	case "", Highlight, Underline, Strikeout, Note, Ink, TextBox, Redact, Other:
 	default:
 		return nil, newError(CodeInvalid, "no annotation is a %q", wire.Kind)
 	}

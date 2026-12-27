@@ -51,6 +51,30 @@ func line(a *doc.Annot, ink rgb, from, to float64) Form {
 	return Form{BBox: bounds.rect(a), Content: c.code}
 }
 
+// redaction outlines each area inside of it, so that it shows no more than what goes.
+func redaction(a *doc.Annot, ink rgb) Form {
+	const width = 1.5
+	c := &content{}
+	c.code = append(c.code, "/Normal gs\n"...)
+	c.op("rg", ink[:]...)
+	c.op("RG", ink[:]...)
+	bounds := noBounds()
+	for _, quad := range markupQuads(a) {
+		box := noBounds()
+		box.add(quad[:]...)
+		bounds.add(quad[:]...)
+		r := box.rect(a)
+		w, h := r[2]-r[0], r[3]-r[1]
+		thin := min(width, w/2, h/2)
+		c.op("w", thin)
+		c.op("re", r[0], r[1], w, h)
+		c.op("f")
+		c.op("re", r[0]+thin/2, r[1]+thin/2, w-thin, h-thin)
+		c.op("S")
+	}
+	return Form{BBox: bounds.rect(a), Content: c.code, Blend: "Normal", Opacity: 0.1}
+}
+
 func markupQuads(a *doc.Annot) [][8]float64 {
 	if len(a.Quads) > 0 {
 		return a.Quads

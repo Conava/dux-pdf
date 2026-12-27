@@ -102,7 +102,7 @@ func (r *redacted) writtenAnew(src *engine.Source) []byte {
 }
 
 func (r *redacted) leftovers(result []byte) error {
-	return Leftovers(r.t.Context(), []Original{{r.original.Reader(), r.password}}, section(result), r.password, r.traced)
+	return Leftovers(r.t.Context(), []Original{{File: r.original.Reader(), Password: r.password}}, section(result), r.password, r.traced)
 }
 
 func (r *redacted) text(data []byte, page int) string {

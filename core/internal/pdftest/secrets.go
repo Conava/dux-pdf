@@ -32,10 +32,19 @@ func secretText(s string) string {
 	return b.String() + ">"
 }
 
-// Secrets puts attributes, such as a rotation, into the first page.
+// Secrets puts attributes, such as a rotation, into the first page. It has a pattern in the area, which nothing can be
+// taken out of, so the page can only become a picture.
 func Secrets(attributes string) []byte {
+	return secrets(attributes, "q /Pattern cs /P scn 300 500 90 20 re f Q")
+}
+
+// PlainSecrets is Secrets without the pattern.
+func PlainSecrets(attributes string) []byte { return secrets(attributes, "") }
+
+func secrets(attributes, pattern string) []byte {
 	d := newDocument()
 	word := secretText(SecretWord)
+	d.info = "/Subject2(" + SecretWord + ")"
 	layer := d.add("<</Type/OCG/Name(Layer)>>")
 	form := d.stream("/Type/XObject/Subtype/Form/BBox[0 0 300 40]/Resources<</Font<</F1 "+fmt.Sprint(d.regular)+" 0 R>>>>", text("F1", 12, 0, 10, SecretWord))
 	told := d.stream("/Type/Metadata/Subtype/XML", "<x>Another "+SecretWord+"</x>")
@@ -102,10 +111,11 @@ func Secrets(attributes string) []byte {
 		"/OC/L BDC", text("F1", 12, 60, 600, SecretWord), "EMC",
 		"q 30 0 0 30 60 550 cm BI /W 10 /H 1 /CS /G /BPC 8 ID " + SecretWord + " EI Q",
 		"/Span<</ActualText " + word + "/Alt(" + SecretWord + ")>>BDC", text("F1", 12, 60, 530, "def"), "EMC",
-		"BT /F3 20 Tf 60 500 Td (a) Tj ET q /Pattern cs /P scn 300 500 90 20 re f Q",
+		"BT /F3 20 Tf 60 500 Td (a) Tj ET",
 		text("F1", 12, 60, 420, "This line stays readable."), text("F1", 12, 60, 400, "So does the next one."),
 		"0 0.5 0 rg 60 200 100 50 re f",
 		"q /Gs1 gs 0 0 1 rg 50 590 200 20 re f Q",
+		pattern,
 	}, "\n"))
 	return d.addRevision(whole, content, fmt.Sprintf("/AdditionalStreams[/application#2Fvnd.oasis.opendocument.text %d 0 R]", hybrid))
 }

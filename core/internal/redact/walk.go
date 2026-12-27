@@ -405,9 +405,11 @@ func (w *walker) external(name Name, raw []byte) {
 		if !w.overImage() {
 			break
 		}
-		w.replace(value)
-		w.put(w.image(stream))
-		return
+		if made := w.image(stream); made != nil {
+			w.replace(value)
+			w.put(made)
+			return
+		}
 	case "Form":
 		inner := w.form(value, stream, w.st)
 		if !inner.changed && !inner.scope.surplus() {

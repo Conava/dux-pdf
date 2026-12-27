@@ -8,6 +8,7 @@ const (
 	CodeNotFound = "NOTFOUND"
 	CodeLastPage = "LASTPAGE"
 	CodeTooMany  = "TOOMANY"
+	CodeRedact   = "REDACT" // what was redacted can't be removed for certain
 )
 
 type Error struct {

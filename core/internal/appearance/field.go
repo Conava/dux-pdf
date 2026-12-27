@@ -60,7 +60,10 @@ func fieldForm(f *doc.Field, decoded pictures) (Form, error) {
 		used = d.place(decoded, d.pictures)
 		d.code = append(d.code, "Q\nEMC\n"...)
 	default:
-		return Form{}, fmt.Errorf("no appearance for a field of type %q", f.Type)
+		// Of one that was redacted only the frame is left.
+		if f.After == 0 || len(f.Values) > 0 {
+			return Form{}, fmt.Errorf("no appearance for a field of type %q", f.Type)
+		}
 	}
 	return Form{BBox: look.Rect, Content: d.code, Pictures: used}, nil
 }

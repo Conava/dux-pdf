@@ -76,8 +76,11 @@ func (c *folderCache) Put(key Key, ppm []byte, width, height int) (Picture, erro
 	if err := tiles.WriteNew(file, ppm); err != nil {
 		return Picture{}, err
 	}
-	if old := c.kept[key]; old != nil {
-		c.drop(key, old)
+	for other, old := range c.kept {
+		// Nobody asks for what the file was before.
+		if other == key || other.Path == key.Path && (other.Size != key.Size || other.Modified != key.Modified) {
+			c.drop(other, old)
+		}
 	}
 	c.clock++
 	entry := &kept{Picture{File: file, W: width, H: height}, len(ppm), c.clock}

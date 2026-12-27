@@ -23,7 +23,7 @@ var Methods = spec.Methods{
 	{Name: "ping", Group: "core", Desc: "Liveness check"},
 	{Name: "version", Group: "core", Desc: "Backend and API version"},
 	{Name: "describe", Group: "core", Desc: "List all IPC methods and their params"},
-	{Name: "subscribe", Group: "core", Desc: "Subscribe to event topics", Params: []spec.Param{optList("topics", "ui, doc, annots, search, tiles, previews, disk, recovery, original, print, colorScheme; default ui")}},
+	{Name: "subscribe", Group: "core", Desc: "Subscribe to event topics", Params: []spec.Param{optList("topics", "ui, doc, annots, search, tiles, previews, disk, recovery, original, print, redact, colorScheme; default ui")}},
 	{Name: "unsubscribe", Group: "core", Desc: "Unsubscribe from event topics", Params: []spec.Param{optList("topics", "topics to drop")}},
 
 	{Name: "ui.show", Group: "ui", Desc: "Bring the window to the front"},
@@ -43,10 +43,13 @@ var Methods = spec.Methods{
 	{Name: "doc.undo", Group: "doc", Desc: "Undo the last change", Params: []spec.Param{docID, baseRev}},
 	{Name: "doc.redo", Group: "doc", Desc: "Redo the change undone last", Params: []spec.Param{docID, baseRev}},
 	{Name: "doc.draft", Group: "doc", Desc: "Keep what the user hasn't finished yet for the case of a crash", Params: []spec.Param{docID, baseRev, optList("ops", "operations as in doc.edit, in place of those before; none when nothing is unfinished")}},
-	{Name: "doc.save", Group: "doc", Desc: "Save to the document's file", Params: []spec.Param{docID, opt("path", "absolute path or file:// address to save as, replacing a file that is there"), opt("overwrite", "although another program changed the document's file"), signed}},
+	{Name: "doc.save", Group: "doc", Desc: "Save to the document's file. When something was redacted that is only possible with a path, else NEEDSNAME; REDACT when it can't be removed for certain. The answer then is the new file as another document, with redacted and replaces, the id of the one that is closed", Params: []spec.Param{docID, opt("path", "absolute path or file:// address to save as, replacing a file that is there"), opt("overwrite", "although another program changed the document's file"), signed}},
 	{Name: "doc.print", Group: "doc", Desc: "Print the document as it is, through the desktop's print dialog; answers once that is done. The print topic says when the file is being made", Params: []spec.Param{docID, req("page", "id of the page looked at"), opt("title", "of the dialog")}},
 	{Name: "doc.unlock", Group: "doc", Desc: "Remove the file's restrictions, in a copy or in the file itself", Params: []spec.Param{docID, req("as", "copy or same"), opt("path", "absolute path or file:// address for the result"), signed}},
 	{Name: "doc.reload", Group: "doc", Desc: "Open the document's file again after a disk event, as another document; close the one that isn't shown. UNREADY while it isn't complete, SAME without other content", Params: []spec.Param{docID, baseRev, opt("discard", "ignore unsaved changes, else UNSAVED"), opt("repair", "take a damaged file, else REPAIR")}},
+
+	{Name: "redact.check", Group: "doc", Desc: "What applying the marks would do: which pages become pictures, and what stays that may tell something. It makes the redacted file and looks for leftovers in it, but keeps nothing; the redact topic has the progress. Applying them is the operation redact.apply in doc.edit", Params: []spec.Param{docID}},
+	{Name: "redact.stop", Group: "doc", Desc: "End that check, which then answers CANCELED", Params: []spec.Param{docID}},
 
 	{Name: "page.info", Group: "page", Desc: "Lines of text, links, annotations and form fields of a page", Params: []spec.Param{docID, req("page", "page id")}},
 	{Name: "form.options", Group: "page", Desc: "What a choice of a form offers, as {export, label}", Params: []spec.Param{docID, req("id", "of the field, from page.info")}},
@@ -58,7 +61,7 @@ var Methods = spec.Methods{
 
 	{Name: "text.select", Group: "text", Desc: "Areas of the text between two points", Params: []spec.Param{docID, from, to, unit, opt("seq", "comes back with the answer")}},
 	{Name: "text.copy", Group: "text", Desc: "The text between two points", Params: []spec.Param{docID, opt("from", "{page, x, y} in points"), opt("to", "{page, x, y} in points"), unit, opt("all", "the whole document instead")}},
-	{Name: "text.markup", Group: "text", Desc: "Highlight, underline or strike out the text between two points", Params: changeParams(from, to, unit, req("kind", "highlight, underline or strikeout"), req("color", "#rrggbb"))},
+	{Name: "text.markup", Group: "text", Desc: "Highlight, underline, strike out or mark for redaction the text between two points", Params: changeParams(from, to, unit, req("kind", "highlight, underline, strikeout or redact"), opt("color", "#rrggbb, not for redact"))},
 	{Name: "search.start", Group: "text", Desc: "Search a document; matches follow on the search topic", Params: []spec.Param{docID, req("query", "text"), req("searchId", "comes back with the events"), opt("fromPage", "id of the page to start with")}},
 	{Name: "search.stop", Group: "text", Desc: "End the search", Params: []spec.Param{docID}},
 	{Name: "textbox.layout", Group: "text", Desc: "Size and fonts of a text box", Params: []spec.Param{req("text", "its text"), req("fontSize", "points"), req("width", "points"), opt("seq", "comes back with the answer")}},

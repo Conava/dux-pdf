@@ -29,6 +29,7 @@ func copyOfPages(env Env, after string, looks []pageLook) (Operation, error) {
 		inserted := InsertedPage{
 			ID: page.ID, SourcePage: SourcePage{Index: page.Index, Box: page.Box}, Source: page.Source,
 			Rotation: page.Rotation, Added: page.Added, Changed: page.Changed, Deleted: page.Deleted,
+			Redacted: page.Redacted,
 		}
 		if used[page.ID] {
 			inserted.ID = newID("p")

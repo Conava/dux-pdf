@@ -42,7 +42,11 @@ type source struct {
 	noContents bool
 	// report is what the file is compared with after a save, nil before the first one.
 	report *pdfwrite.Report
-	form   *formReading // nil until somebody needs it
+	// marks has the areas of marks for redaction, once they were needed.
+	marks *map[int]map[int][][4]float64
+	// whole is the form of a damaged file, once it was needed.
+	whole *doc.Form
+	form  *formReading // nil until somebody needs it
 }
 
 type filePage struct {
@@ -65,6 +69,19 @@ func (p *filePage) size() int {
 		bytes += 96 + len(p.links[i].URI)
 	}
 	return bytes
+}
+
+// knownPage is nil for a page that wasn't read yet.
+func (s *Session) knownPage(page *doc.Page) *filePage {
+	s.mu.Lock()
+	src := s.sources[page.Source]
+	s.mu.Unlock()
+	if src == nil {
+		return nil
+	}
+	src.mu.Lock()
+	defer src.mu.Unlock()
+	return src.pages[page.Index]
 }
 
 func (s *Session) filePage(ctx context.Context, prio engine.Priority, page *doc.Page) (*filePage, error) {
@@ -101,6 +118,9 @@ func (s *Session) filePage(ctx context.Context, prio engine.Priority, page *doc.
 		return nil, err
 	}
 	fresh := <-read
+	if err := s.readMarks(ctx, src, page.Index, fresh.annots); err != nil {
+		return nil, err
+	}
 	src.mu.Lock()
 	defer src.mu.Unlock()
 	if known := src.pages[page.Index]; known != nil {
@@ -119,7 +139,7 @@ func (s *Session) filePage(ctx context.Context, prio engine.Priority, page *doc.
 // The kinds with more than a comment to edit. The unlisted ones have an empty kind.
 var kinds = map[string]doc.Kind{
 	"Highlight": doc.Highlight, "Underline": doc.Underline, "StrikeOut": doc.Strikeout,
-	"Text": doc.Note, "Ink": doc.Ink, "FreeText": doc.TextBox,
+	"Text": doc.Note, "Ink": doc.Ink, "FreeText": doc.TextBox, "Redact": doc.Redact,
 	"Popup": "", "Link": "", "Widget": "", "": "",
 }
 
@@ -130,6 +150,9 @@ func fileAnnots(raw []engine.RawAnnot, rotation int) []doc.FileAnnot {
 		shape := ""
 		if !known {
 			kind, shape = doc.Other, r.Subtype
+		}
+		if r.Subtype == doc.ShapeOfField {
+			shape = r.Subtype
 		}
 		upright := rotation
 		if r.Upright != nil {
@@ -170,7 +193,8 @@ func (s *Session) env(ctx context.Context, state *doc.State) doc.Env {
 			}
 			return page.annots, nil
 		},
-		Form: func(p *doc.Page) (*doc.Form, error) { return s.formOf(ctx, p.Source) },
+		Form:      func(p *doc.Page) (*doc.Form, error) { return s.formOf(ctx, p.Source) },
+		WholeForm: func(p *doc.Page) (*doc.Form, error) { return s.wholeForm(ctx, p.Source) },
 		TextHeight: func(a *doc.Annot) (float64, error) {
 			height, err := appearance.TextHeight(a)
 			return height, DrawError(err)
@@ -295,6 +319,9 @@ func (s *Session) PageInfo(ctx context.Context, pageID string) (PageInfo, error)
 	state := s.Snapshot().State
 	boxes := s.linkTargets(ctx, page.Source, file.links)
 	for _, link := range file.links {
+		if page.Redacted.Covers(link.Rect) {
+			continue
+		}
 		out := Link{Rect: geometry.RectToPage(link.Rect)}
 		if link.Dest.Page < 0 {
 			if out.URI = safeURI(link.URI); out.URI == "" {

@@ -105,6 +105,8 @@ func (s *Session) canUnlock(ctx context.Context, snap Snapshot, o UnlockOptions)
 		return noDocument(s.ID)
 	case !s.info.Restricted() && s.info.Allows(engine.MayPrint):
 		return newError(CodeInvalid, "the document has no restrictions")
+	case redacts(snap.State):
+		return newError(CodeUnsaved, "the redacted document has to be saved first")
 	case o.Path != "" && (!o.Copy || !filepath.IsAbs(o.Path)):
 		return newError(CodeInvalid, "only a copy takes a path, and it must be absolute")
 	}

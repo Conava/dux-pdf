@@ -75,18 +75,21 @@ type Maker struct {
 	cancel  context.CancelFunc // of the current one, nil when there is none
 	failed  map[Key]string     // a refused file is under height 0, whatever is wanted of it
 	opening map[string]*opening
-	closed  bool
-	stopped chan struct{}
+	// forgotten counts how often a file was forgotten, so that no picture of what it was before is kept.
+	forgotten map[string]int
+	closed    bool
+	stopped   chan struct{}
 }
 
 func New(config Config) *Maker {
 	m := &Maker{
-		Config:  config,
-		Open:    open,
-		GiveUp:  func(string) <-chan time.Time { return time.After(openLimit) },
-		failed:  map[Key]string{},
-		opening: map[string]*opening{},
-		stopped: make(chan struct{}),
+		Config:    config,
+		Open:      open,
+		GiveUp:    func(string) <-chan time.Time { return time.After(openLimit) },
+		failed:    map[Key]string{},
+		opening:   map[string]*opening{},
+		forgotten: map[string]int{},
+		stopped:   make(chan struct{}),
 	}
 	m.changed = sync.NewCond(&m.mu)
 	go m.run()
@@ -118,8 +121,20 @@ func (m *Maker) Set(seq, height int, wants []Want) {
 
 // Forget drops what was made of the file.
 func (m *Maker) Forget(path string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.forgotten[path]++
 	m.Cache.Remove(path)
 }
+
+func (m *Maker) timesForgotten(path string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.forgotten[path]
+}
+
+// errForgotten means that the file was written anew while it was drawn.
+var errForgotten = errors.New("the file is another one by now")
 
 // Close waits a moment for the preview being made.
 func (m *Maker) Close() {
@@ -162,7 +177,12 @@ func (m *Maker) run() {
 		if !ok {
 			return
 		}
-		picture, code := m.make(ctx, want, height)
+		before := m.timesForgotten(want.Path)
+		picture, code := m.make(ctx, want, height, before)
+		for now := m.timesForgotten(want.Path); now != before && ctx.Err() == nil; now = m.timesForgotten(want.Path) {
+			before = now
+			picture, code = m.make(ctx, want, height, before)
+		}
 		if ctx.Err() == nil {
 			m.Publish(Result{Want: want, Picture: picture, Error: code})
 		}
@@ -314,7 +334,7 @@ func codeOf(err error) string {
 	return "EIO"
 }
 
-func (m *Maker) make(ctx context.Context, want Want, height int) (Picture, string) {
+func (m *Maker) make(ctx context.Context, want Want, height, forgotten int) (Picture, string) {
 	o := m.reach(ctx, want.Path)
 	if o.file != nil {
 		defer o.file.Close()
@@ -336,7 +356,7 @@ func (m *Maker) make(ctx context.Context, want Want, height int) (Picture, strin
 	if bad {
 		return Picture{}, code
 	}
-	picture, err := m.draw(ctx, o, key)
+	picture, err := m.draw(ctx, o, key, forgotten)
 	if err == nil {
 		return picture, ""
 	}
@@ -354,7 +374,7 @@ func (m *Maker) make(ctx context.Context, want Want, height int) (Picture, strin
 	return Picture{}, code
 }
 
-func (m *Maker) draw(ctx context.Context, o opened, key Key) (Picture, error) {
+func (m *Maker) draw(ctx context.Context, o opened, key Key, forgotten int) (Picture, error) {
 	var (
 		pixels        []byte
 		width, height int
@@ -379,7 +399,13 @@ func (m *Maker) draw(ctx context.Context, o opened, key Key) (Picture, error) {
 		return Picture{}, err
 	}
 	m.Learned(key.Path, o.info, facts)
-	return m.Cache.Put(key, tiles.EncodePPM(nil, pixels, width, height), width, height)
+	ppm := tiles.EncodePPM(nil, pixels, width, height)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.forgotten[key.Path] != forgotten {
+		return Picture{}, errForgotten
+	}
+	return m.Cache.Put(key, ppm, width, height)
 }
 
 // size is that of a picture of the page that is high pixels high, or less for a very wide page.

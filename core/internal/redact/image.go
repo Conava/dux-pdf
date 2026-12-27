@@ -23,6 +23,7 @@ type picture struct {
 	quality       int          // of the JPEG that it is written as, or 0
 	predicted     bool
 	black         []uint32 // one pixel
+	changed       bool
 }
 
 // overImage tells whether an area meets the image that is drawn into the unit square.
@@ -46,6 +47,7 @@ func (w *walker) onImage(width, height int) (marks []mark) {
 
 // image returns a copy in which the pixels in the areas are black. What says where the image is transparent is changed
 // at the same places.
+// It returns nil when the image has nothing in the areas.
 func (w *walker) image(stream *Stream) *Stream {
 	w.touched()
 	if w.st.fillOdd && w.get(stream.Dict["ImageMask"]) == true {
@@ -54,6 +56,7 @@ func (w *walker) image(stream *Stream) *Stream {
 	d := kept(stream.Dict, "Type", "Subtype", "Width", "Height", "ColorSpace", "BitsPerComponent", "ImageMask", "Decode",
 		"Interpolate", "Intent", "OC", "StructParent")
 	p := w.picture(stream, false)
+	masked := false
 	for name, inverse := range map[Name]bool{"SMask": false, "Mask": true} {
 		value := w.get(stream.Dict[name])
 		mask, ok := value.(*Stream)
@@ -65,7 +68,6 @@ func (w *walker) image(stream *Stream) *Stream {
 			}
 			continue
 		}
-		w.replace(stream.Dict[name])
 		at := w.picture(mask, true)
 		// Nothing is shown there, so a pixel of the mask that is larger than those of the image can't uncover any.
 		at.black = []uint32{0}
@@ -75,10 +77,29 @@ func (w *walker) image(stream *Stream) *Stream {
 		w.blacken(at)
 		md := kept(mask.Dict, "Type", "Subtype", "Width", "Height", "ColorSpace", "BitsPerComponent", "ImageMask", "Decode",
 			"Interpolate", "Matte")
+		if _, isRef := stream.Dict[name].(Ref); isRef && !at.changed && complete(md, mask.Dict) {
+			d[name] = stream.Dict[name]
+			continue
+		}
+		masked = true
+		w.replace(stream.Dict[name])
 		d[name] = w.add(at.packed(md))
 	}
 	w.blacken(p)
+	if !p.changed && !masked && complete(d, stream.Dict) {
+		return nil
+	}
 	return w.add(p.packed(d))
+}
+
+// complete says that a dictionary has nothing else that could show what is in an area, such as other sizes of the image.
+func complete(left, of Dict) bool {
+	for key := range of {
+		if _, known := left[key]; !known && key != "Length" && key != "Filter" && key != "DecodeParms" {
+			return false
+		}
+	}
+	return true
 }
 
 func (r *run) inverted(d Dict) bool {
@@ -113,6 +134,7 @@ func (w *walker) blacken(p *picture) {
 
 func (p *picture) fill(y, from, to int) {
 	if p.lines != nil {
+		p.changed = true
 		for x := from; x < to; x++ {
 			p.lines.Y[p.lines.YOffset(x, y)] = 0
 			at := p.lines.COffset(x, y)
@@ -121,6 +143,8 @@ func (p *picture) fill(y, from, to int) {
 		return
 	}
 	row := p.data[y*p.row:][:p.row]
+	before := bytes.Clone(row)
+	defer func() { p.changed = p.changed || !bytes.Equal(row, before) }()
 	for x := from; x < to; x++ {
 		for i, value := range p.black {
 			at := (x*p.colors + i) * p.depth

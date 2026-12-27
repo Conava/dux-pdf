@@ -71,7 +71,7 @@ func (w *writer) fill(pages []Page) error {
 			} else {
 				list[o.Index], relist = widget, true
 			}
-			if field, ok := fields[o.Index]; ok && !value.Same && !written[field] {
+			if field, ok := fields[o.Index]; ok && !value.Same && !written[field] && value.Type.HoldsValue() {
 				written[field] = true
 				w.setValue(form, field, value)
 			}

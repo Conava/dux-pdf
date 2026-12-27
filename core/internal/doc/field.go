@@ -49,10 +49,11 @@ func (f *Form) HasUnknownFormula() bool {
 
 // HasValues is false for a form of buttons and signatures only.
 func (f *Form) HasValues() bool {
-	return slices.ContainsFunc(f.Fields, func(f FormField) bool { return f.Type.holdsValue() && len(f.Places) > 0 })
+	return slices.ContainsFunc(f.Fields, func(f FormField) bool { return f.Type.HoldsValue() && len(f.Places) > 0 })
 }
 
-func (t FieldType) holdsValue() bool {
+// HoldsValue says whether the user can give it one.
+func (t FieldType) HoldsValue() bool {
 	switch t {
 	case TextField, Checkbox, Radio, Dropdown, ListField:
 		return true
@@ -81,11 +82,15 @@ type FormField struct {
 	// Values has the export values of a choice, and the state of a checkbox or a group of radio buttons, none for off.
 	Values []string
 	Places []Place
+
+	// What State.Form says about a field that was redacted: how often, and whether no place of it is left.
+	emptied int
+	gone    bool
 }
 
 // Fillable says whether the user may change the value.
 func (f *FormField) Fillable() bool {
-	return f.Type.holdsValue() && f.Name != "" && !f.Locked && f.Formula == nil && (!f.ReadOnly || f.Calculated)
+	return f.Type.HoldsValue() && f.Name != "" && !f.Locked && f.Formula == nil && (!f.ReadOnly || f.Calculated)
 }
 
 type Option struct {
@@ -168,6 +173,7 @@ type Field struct {
 	On     string `json:"on,omitempty"`
 	Hidden bool   `json:"hidden,omitzero"` // not on screen, although it takes the value
 	Same   bool   `json:"same,omitzero"`   // the value is that of the file, which had no look for it
+	After  int    `json:"after,omitzero"`  // how often the field was redacted before it got this value
 }
 
 type Function string

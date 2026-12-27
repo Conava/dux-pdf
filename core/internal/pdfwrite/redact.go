@@ -17,6 +17,8 @@ import (
 
 // Redaction says what a page shows instead of its content, and what goes with it.
 type Redaction struct {
+	// Either Content or Picture is set.
+	Content *Content
 	Picture *engine.Picture
 	// Annots are the entries of its list of annotations that go for good, with their popups and answers. The caller has
 	// to name all that touch an area. Empty entries stay in the list, so that the others keep their places.
@@ -44,6 +46,7 @@ var (
 	keptOfNames     = []string{"Dests", "JavaScript", "EmbeddedFiles", "Renditions"}
 	keptOfForm      = []string{"Fields", "NeedAppearances", "SigFlags", "CO", "DR", "DA", "Q"}
 	keptOfStructure = []string{"Type", "K", "ParentTree", "ParentTreeNextKey", "RoleMap", "ClassMap", "Namespaces"}
+	keptOfInfo      = []string{"Title", "Author", "Subject", "Keywords", "Creator", "Producer", "CreationDate", "ModDate", "Trapped"}
 	keptOfTrailer   = []string{"Root", "Info", "ID", "Size", "Encrypt", "Type", "W", "Index", "Filter", "DecodeParms", "Length"}
 	// Fields draw their values with fonts. Anything else here is there because the list is that of a page.
 	keptOfFormResources = []string{"Font", "Encoding", "ProcSet"}
@@ -51,6 +54,7 @@ var (
 
 // secrets are the objects that redacted pages can show, and the annotations that go with them.
 type secrets struct {
+	all    bool                 // nothing of the whole file may stay that could tell about them
 	pages  map[int]bool         // the redacted ones, by number
 	leaves map[int]map[int]bool // entries of annotations, by the place of the page
 	annots map[int]bool         // objects of these, with popups that no page lists
@@ -61,7 +65,7 @@ type secrets struct {
 }
 
 func (f *file) secrets(redactions map[int]Redaction, kept func(page int) bool) (*secrets, error) {
-	s := &secrets{pages: map[int]bool{}, leaves: map[int]map[int]bool{}, annots: map[int]bool{}, shown: map[int]bool{}, nodes: map[int]bool{}}
+	s := &secrets{all: true, pages: map[int]bool{}, leaves: map[int]map[int]bool{}, annots: map[int]bool{}, shown: map[int]bool{}, nodes: map[int]bool{}}
 	for page, ref := range f.pages {
 		s.nodes[ref.ObjectNumber.Value()] = true
 		if _, ok := redactions[page]; ok {
@@ -197,7 +201,10 @@ func checkRedactions(redactions map[int]Redaction, pages int) error {
 		if page < 0 || page >= pages {
 			return fmt.Errorf("no page %d to redact", page+1)
 		}
-		if r.Picture == nil || r.Picture.Width < 1 || r.Picture.Height < 1 || len(r.Picture.Data) == 0 {
+		if r.Content != nil && r.Picture == nil {
+			continue
+		}
+		if r.Content != nil || r.Picture == nil || r.Picture.Width < 1 || r.Picture.Height < 1 || len(r.Picture.Data) == 0 {
 			return fmt.Errorf("page %d has nothing to show instead", page+1)
 		}
 	}
@@ -288,14 +295,14 @@ func (p *pruner) replaceContent(redactions map[int]Redaction, kept func(page int
 	staying.writer = p.writer
 	var program types.IndirectRef // the file of the font for all invisible text
 	for _, page := range slices.Sorted(maps.Keys(redactions)) {
-		if program == (types.IndirectRef{}) {
+		if program == (types.IndirectRef{}) && redactions[page].Picture != nil {
 			var err error
 			font := glyphless()
 			if program, err = p.stream(font, types.Dict{"Length1": types.Integer(len(font))}); err != nil {
 				return err
 			}
 		}
-		left, err := p.replacePage(page, redactions[page].Picture, program)
+		left, err := p.replacePage(page, redactions[page], program)
 		if err != nil {
 			return fmt.Errorf("page %d: %w", page+1, err)
 		}
@@ -367,6 +374,14 @@ func (w *writer) withoutCopies() error {
 	}
 	if only(catalog, keptOfCatalog) {
 		w.rewrite(*w.Root)
+	}
+	if w.Info != nil {
+		// Its other entries are shown by hardly any program.
+		if info, err := lenient[types.Dict](w.file, *w.Info); err != nil {
+			return err
+		} else if only(info, keptOfInfo) {
+			w.rewrite(*w.Info)
+		}
 	}
 	names, err := w.DereferenceDict(catalog["Names"])
 	if err != nil {
@@ -483,28 +498,21 @@ func (p *pruner) replaceInherited(page types.Dict, resources types.IndirectRef) 
 }
 
 // replacePage returns the annotations that stay.
-func (p *pruner) replacePage(page int, picture *engine.Picture, program types.IndirectRef) (left types.Array, err error) {
+func (p *pruner) replacePage(page int, r Redaction, program types.IndirectRef) (left types.Array, err error) {
 	d, list, err := p.annots(page)
 	if err != nil {
 		return nil, err
 	}
 	only(d, keptOfPage)
-	show := newDrawing(picture)
-	content, err := p.stream(show.content, types.Dict{})
+	var content types.IndirectRef
+	var resources types.Dict
+	if r.Content != nil {
+		content, resources, err = p.stripped(r.Content)
+	} else {
+		content, resources, err = p.pictured(r.Picture, program)
+	}
 	if err != nil {
 		return nil, err
-	}
-	image, err := p.add(show.image)
-	if err != nil {
-		return nil, err
-	}
-	resources := types.Dict{"XObject": types.Dict{imageName: image}}
-	if show.text.codes > 0 {
-		font, err := p.layerFont(show.text, program)
-		if err != nil {
-			return nil, err
-		}
-		resources["Font"] = types.Dict{layerFont: font}
 	}
 	d["Contents"], d["Resources"] = content, resources
 	for i := range list {
@@ -521,7 +529,26 @@ func (p *pruner) replacePage(page int, picture *engine.Picture, program types.In
 	return nil, nil
 }
 
-// drawing is all that a redacted page shows.
+// pictured writes the picture of a page with its text, and returns what the page gets.
+func (w *writer) pictured(picture *engine.Picture, program types.IndirectRef) (content types.IndirectRef, resources types.Dict, err error) {
+	show := newDrawing(picture)
+	image, err := w.add(show.image)
+	if err != nil {
+		return content, nil, err
+	}
+	resources = types.Dict{"XObject": types.Dict{imageName: image}}
+	if show.text.codes > 0 {
+		font, err := w.layerFont(show.text, program)
+		if err != nil {
+			return content, nil, err
+		}
+		resources["Font"] = types.Dict{layerFont: font}
+	}
+	content, err = w.stream(show.content, types.Dict{})
+	return content, resources, err
+}
+
+// drawing is all that a page shows that became a picture.
 type drawing struct {
 	content []byte
 	image   types.StreamDict

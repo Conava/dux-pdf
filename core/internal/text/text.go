@@ -56,10 +56,11 @@ func newError(code, format string, args ...any) *Error {
 	return &Error{code, fmt.Sprintf(format, args...)}
 }
 
-// The text of a page never changes, however it is moved or turned.
+// The text of a page never changes, however it is moved or turned, except where it was redacted.
 type pageKey struct {
-	src   *engine.Source
-	index int
+	src      *engine.Source
+	index    int
+	redacted *doc.Redacted
 }
 
 type stored struct {
@@ -150,7 +151,7 @@ func (s *Service) resolve(d *openDoc, docID, pageID string) (page, error) {
 	if s.open[docID] == d {
 		d.sources[src] = true
 	}
-	return page{id: pageID, key: pageKey{src, p.Index}, doc: d, docID: docID, rotation: p.Rotation}, nil
+	return page{id: pageID, key: pageKey{src, p.Index, p.Redacted}, doc: d, docID: docID, rotation: p.Rotation}, nil
 }
 
 func (p page) geometry(t *stored) doc.Geometry {
@@ -197,6 +198,7 @@ func (s *Service) read(ctx context.Context, p page, prio engine.Priority, boxes,
 		}
 		return nil, nil, err
 	}
+	read = withoutRedacted(read, p.key.redacted)
 	index = newPageIndex(read)
 	t = &stored{key: p.key, text: string(read.Runes), lines: index.quads(0, len(index.runes)), crop: geometry.Crop, turns: geometry.Rotation}
 	kept := index

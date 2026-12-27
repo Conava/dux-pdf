@@ -18,6 +18,8 @@ var A4 = Box{Width: 595.28, Height: 841.89}
 type State struct {
 	Pages []*Page
 	Meta  Meta
+	// Emptied are the fields that were redacted, also when no page has them any more.
+	Emptied []Emptied
 }
 
 type Meta struct {
@@ -38,6 +40,7 @@ type Page struct {
 	Rotation int // quarter turns clockwise, added to those in the source
 	Box      Box
 	Rev      int // a new number when the look changes, the old one after undo
+	Redacted *Redacted
 
 	Added   []Annot
 	Changed []Override
@@ -106,6 +109,13 @@ func (s *State) find(ids []string) ([]int, error) {
 		return nil, newError(CodeNotFound, "no page %q", id)
 	}
 	return at, nil
+}
+
+// with has other pages and is the same else.
+func (s *State) with(pages []*Page) *State {
+	next := *s
+	next.Pages = pages
+	return &next
 }
 
 func (s *State) edit(at []int, change func(p *Page)) *State {

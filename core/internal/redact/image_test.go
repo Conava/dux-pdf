@@ -285,3 +285,26 @@ func TestAScannedPageLosesThePixelsAndTheText(t *testing.T) {
 	assert.False(t, hides(t, out, "Smith"))
 	assert.Greater(t, darkest(drawn(t, out, 1), 1, [4]float64{136, 195, 165, 210}), 230)
 }
+
+// Whoever looks for what was removed compares streams, and one that has nothing in the areas isn't new.
+func TestAnImageWithNothingInTheAreaStaysTheSameObject(t *testing.T) {
+	shareEngine(t)
+	const mask = "/Type/XObject/Subtype/Image/Width 2/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8"
+	s := sheet{"/XObject<</X 10 0 R>>", []string{"320 0 0 160 100 40 cm /X Do"}, []string{
+		object(imageDict+"/ColorSpace/DeviceGray/BitsPerComponent 8/SMask 11 0 R", samples(1024)), object(mask, "\x00\xff"),
+	}}
+	hidden, shown := Box(110, 50, 200, 150), Box(300, 50, 380, 150)
+	_, result := check(t, s.file(), "", hidden)
+	assert.Equal(t, []Ref{{10, 0}}, result.Replaced)
+	assert.Len(t, result.New, 1)
+	_, result = check(t, s.file(), "", shown)
+	assert.Equal(t, []Ref{{10, 0}, {11, 0}}, result.Replaced)
+
+	black := object(imageDict+"/ColorSpace/DeviceGray/BitsPerComponent 8", string(make([]byte, 1024)))
+	_, result = check(t, sheet{s.resources, s.contents, []string{black}}.file(), "", shown)
+	assert.Empty(t, result.New)
+	other := object(imageDict+"/ColorSpace/DeviceGray/BitsPerComponent 8/Alternates[<</Image 11 0 R>>]", string(make([]byte, 1024)))
+	_, result = check(t, sheet{s.resources, s.contents, []string{other, s.objects[0]}}.file(), "", shown)
+	assert.Len(t, result.New, 1)
+	assert.Equal(t, []Ref{{10, 0}}, result.Replaced)
+}

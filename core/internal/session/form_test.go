@@ -93,9 +93,13 @@ func shownPage(t *testing.T, st *Store, s *Session, index int) shot {
 	require.True(t, ok)
 	p := shot{width: int(page.Width + 0.5), height: int(page.Height + 0.5)}
 	p.pixels = make([]byte, p.width*p.height*4)
+	hide := page.Hide
+	if page.HideToo != nil {
+		hide = slices.Concat(hide, page.HideToo())
+	}
 	require.NoError(t, st.Engine.With(t.Context(), page.Source, engine.Interactive, func(d engine.Doc) error {
 		return d.Render(engine.RenderRequest{
-			Page: page.Index, Rotation: page.Rotation, Hide: page.Hide, States: page.States, Layer: page.Layer,
+			Page: page.Index, Rotation: page.Rotation, Hide: hide, States: page.States, Layer: page.Layer,
 			W: p.width, H: p.height, Width: p.width, Height: p.height,
 		}, p.pixels)
 	}))

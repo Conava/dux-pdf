@@ -481,10 +481,11 @@ func (st *Store) TilePage(docID, pageID string) (tiles.Page, bool) {
 		return tiles.Page{}, false
 	}
 	width, height := page.Size()
-	hide, layer := s.shown(page)
+	hide, layer := s.layer(page)
+	hide, later := s.withoutReplies(page, hide)
 	return tiles.Page{
 		Rev: page.Rev, Source: src.file, Index: page.Index, Rotation: page.Rotation,
-		Width: width, Height: height, Hide: hide, States: buttonStates(page), Layer: layer,
+		Width: width, Height: height, Hide: hide, HideToo: later, States: buttonStates(page), Layer: layer,
 	}, true
 }
 

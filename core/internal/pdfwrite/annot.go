@@ -21,7 +21,7 @@ import (
 
 var subtypes = map[doc.Kind]types.Name{
 	doc.Highlight: "Highlight", doc.Underline: "Underline", doc.Strikeout: "StrikeOut",
-	doc.Note: "Text", doc.Ink: "Ink", doc.TextBox: "FreeText",
+	doc.Note: "Text", doc.Ink: "Ink", doc.TextBox: "FreeText", doc.Redact: "Redact",
 }
 
 type writer struct {
@@ -169,12 +169,16 @@ func (w *writer) annot(a *doc.Annot, page types.IndirectRef) (types.Dict, error)
 		d["CreationDate"] = date(a.Created)
 	}
 	switch a.Kind {
-	case doc.Highlight, doc.Underline, doc.Strikeout:
+	case doc.Highlight, doc.Underline, doc.Strikeout, doc.Redact:
 		points := make(types.Array, 0, 8*len(a.Quads))
 		for i := range a.Quads {
 			points = append(points, numbers(a.Quads[i][:])...)
 		}
 		d["QuadPoints"] = points
+		if a.Kind == doc.Redact {
+			d["IC"] = types.Array{types.Integer(0), types.Integer(0), types.Integer(0)} // of the area once it is gone
+			delete(d, "F")                                                              // it isn't printed
+		}
 	case doc.Note:
 		d["Name"] = types.Name("Comment")
 	}

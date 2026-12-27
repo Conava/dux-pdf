@@ -50,7 +50,7 @@ func (s *Session) Edit(ctx context.Context, m Mutation, op []byte) (Result, erro
 // quads finds the selected text in user space.
 func (s *Session) Markup(ctx context.Context, m Mutation, kind doc.Kind, color string, quads func() ([]doc.PageAnnot, error)) (Result, error) {
 	switch kind {
-	case doc.Highlight, doc.Underline, doc.Strikeout:
+	case doc.Highlight, doc.Underline, doc.Strikeout, doc.Redact:
 	default:
 		return Result{}, newError(CodeInvalid, "%q is no text markup", kind)
 	}
@@ -196,7 +196,7 @@ func (s *Session) drawChanged(ctx context.Context, state *doc.State, op doc.Oper
 			return nil, err
 		}
 		_, draw := page.Layer()
-		data, err := appearance.Layer(file.box.Crop, draw)
+		data, err := appearance.Layer(file.box.Crop, draw, page.Redacted.Black()...)
 		if err != nil {
 			return nil, DrawError(err)
 		}
@@ -231,7 +231,8 @@ var undrawable = []byte("the annotations can't be drawn")
 
 func (s *Session) layer(page *doc.Page) (hide []int, layer []byte) {
 	hide, draw := page.Layer()
-	if len(draw) == 0 {
+	black := page.Redacted.Black()
+	if len(draw)+len(black) == 0 {
 		return hide, nil
 	}
 	key := look{page.ID, page.Rev}
@@ -243,7 +244,7 @@ func (s *Session) layer(page *doc.Page) (hide []int, layer []byte) {
 		log.Warnf("box of page %s: %v", page.ID, err)
 		return hide, undrawable
 	}
-	data, err := appearance.Layer(file.box.Crop, draw)
+	data, err := appearance.Layer(file.box.Crop, draw, black...)
 	if err != nil {
 		log.Errorf("annotations of page %s: %v", page.ID, err)
 		return hide, undrawable
@@ -251,16 +252,18 @@ func (s *Session) layer(page *doc.Page) (hide []int, layer []byte) {
 	return hide, drawnLayers.put(s.ctx, key, data)
 }
 
-// shown is what to hide and to draw on the page: what layer says, without the replies of the file.
-func (s *Session) shown(page *doc.Page) (hide []int, layer []byte) {
-	hide, layer = s.layer(page)
-	// A page that can't be read gets drawn as it is.
-	if file, err := s.filePage(s.ctx, engine.Interactive, page); err == nil {
-		if replies := page.Replies(file.annots); len(replies) > 0 {
-			hide = slices.Compact(slices.Sorted(slices.Values(append(replies, hide...))))
-		}
+// withoutReplies hides the replies of the file, which no app draws. later has them for a page that must be loaded first.
+func (s *Session) withoutReplies(page *doc.Page, hide []int) (all []int, later func() []int) {
+	if file := s.knownPage(page); file != nil {
+		return slices.Compact(slices.Sorted(slices.Values(slices.Concat(hide, page.Replies(file.annots))))), nil
 	}
-	return hide, layer
+	return hide, func() []int {
+		file, err := s.filePage(s.ctx, engine.Interactive, page)
+		if err != nil {
+			return nil // drawn as it is
+		}
+		return page.Replies(file.annots)
+	}
 }
 
 // Page ids are unique in the process.

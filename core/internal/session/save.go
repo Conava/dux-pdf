@@ -38,6 +38,8 @@ type SaveOptions struct {
 type SaveResult struct {
 	Path, Title string
 	SavedRev    int
+	// Redacted is the new file as a document, when something was redacted. The saved one is closed.
+	Redacted *Session
 }
 
 // Save builds the file anew from the opened ones each time and checks it before anything on disk changes. Editing can
@@ -45,7 +47,8 @@ type SaveResult struct {
 func (s *Session) Save(ctx context.Context, o SaveOptions) (SaveResult, error) {
 	s.saving.Lock()
 	defer s.saving.Unlock()
-	snap := s.Snapshot()
+	snap, redacted := s.still()
+	defer s.resume()
 	path, err := s.target(snap, o.Path)
 	if err != nil {
 		return SaveResult{}, err
@@ -68,12 +71,26 @@ func (s *Session) Save(ctx context.Context, o SaveOptions) (SaveResult, error) {
 			snap.Identity = s.Snapshot().Identity
 		}
 	}
+	var reopened *Session
 	data, anew, err := s.build(ctx, snap.State, effect, o.ConfirmSigned)
 	if err != nil {
 		return SaveResult{}, err
 	}
 	if err := ctx.Err(); err != nil {
 		return SaveResult{}, err
+	}
+	if redacted {
+		// What can't be opened again isn't written.
+		next, err := s.reopened(ctx, snap, data)
+		if err != nil {
+			return SaveResult{}, err
+		}
+		defer func() {
+			if result.Redacted == nil {
+				s.store.release(next)
+			}
+		}()
+		reopened = next
 	}
 
 	if moved {
@@ -97,6 +114,11 @@ func (s *Session) Save(ctx context.Context, o SaveOptions) (SaveResult, error) {
 	identity, err := s.write(path, data, snap.Path, allowed)
 	if err != nil {
 		return SaveResult{}, err
+	}
+	if redacted {
+		s.giveWay(reopened, path, identity)
+		result.Redacted = reopened
+		return result, nil
 	}
 	// The file is written, so ctx no longer matters.
 	written, _ := engine.ChecksumOf(context.Background(), bytes.NewReader(data))
@@ -133,6 +155,8 @@ func (s *Session) target(snap Snapshot, path string) (string, error) {
 	switch {
 	case closed:
 		return "", noDocument(s.ID)
+	case path == "" && redacts(snap.State):
+		return "", newError(CodeNeedsName, "a redacted document is saved under a name that the user chose")
 	case path == "" && snap.Path == "":
 		return "", newError(CodeInvalid, "the document has no file yet")
 	case path == "":
@@ -180,6 +204,8 @@ func (s *Session) build(ctx context.Context, state *doc.State, effect Effect, co
 	if err != nil {
 		return nil, false, err
 	}
+	redacted := redacts(state)
+	unmoved = unmoved && !redacted
 	if unmoved && !edited {
 		opened := s.Source(s.base)
 		if opened == nil {
@@ -212,6 +238,9 @@ func (s *Session) build(ctx context.Context, state *doc.State, effect Effect, co
 		return nil, false, err
 	}
 	data, err = s.rewrite(ctx, state, files, changes, edited, info)
+	if redacted {
+		err = refused(ctx, err)
+	}
 	return data, true, err
 }
 
@@ -255,7 +284,16 @@ func (s *Session) rewrite(ctx context.Context, state *doc.State, files map[strin
 		return nil, err
 	}
 	base := files[s.base]
-	if info.Encrypted || slices.Contains(kept, false) {
+	redaction, err := s.removal(ctx, state)
+	if err != nil {
+		return nil, err
+	}
+	defer redaction.release()
+	if redaction != nil {
+		if base, err = redaction.prepare(ctx, part{s.base, 0}, base, kept); err != nil {
+			return nil, err
+		}
+	} else if info.Encrypted || slices.Contains(kept, false) {
 		base, changes.Metadata, err = s.prepared(ctx, base, pdfwrite.Preparation{Encrypted: info.Encrypted, Kept: kept, TakeMetadata: info.Encrypted})
 		if err != nil {
 			return nil, err
@@ -263,27 +301,29 @@ func (s *Session) rewrite(ctx context.Context, state *doc.State, files map[strin
 		made = append(made, base)
 	}
 	plan := engine.Assembly{Base: base, Pages: make([]engine.AssemblyPage, len(state.Pages))}
-	origins := map[string]*pdfwrite.Origin{}
-	copied := map[string]*engine.Source{} // by the id of the source
+	origins := map[part]*pdfwrite.Origin{}
+	copied := map[part]*engine.Source{}
 	imported := s.imported(state)
 	for i, page := range state.Pages {
 		file := base
 		if imported[i] {
-			if copied[page.Source] == nil {
-				prepared, err := s.toCopyFrom(ctx, files[page.Source], originals[page.Source], info.Encrypted)
+			from := part{page.Source, 1}
+			if redaction != nil {
+				from = redaction.parts[i]
+			}
+			if copied[from] == nil {
+				prepared, readable, err := s.copyFrom(ctx, redaction, from, files[page.Source], originals[page.Source], info.Encrypted)
 				if err != nil {
 					return nil, err
 				}
-				made = append(made, prepared)
-				copied[page.Source] = prepared
-				from := files[page.Source]
-				if _, err := originals[page.Source](); err != nil {
-					from = prepared // put together, so that it can be read
+				if redaction == nil {
+					made = append(made, prepared)
 				}
-				origins[page.Source] = &pdfwrite.Origin{File: from.Reader(), Password: prepared.Password()}
+				copied[from] = prepared
+				origins[from] = &pdfwrite.Origin{File: readable.Reader(), Password: prepared.Password()}
 			}
-			file = copied[page.Source]
-			changes.Pages[i].Origin = origins[page.Source]
+			file = copied[from]
+			changes.Pages[i].Origin = origins[from]
 		}
 		plan.Pages[i] = engine.AssemblyPage{Source: file, Index: page.Index, Rotation: page.Rotation}
 	}
@@ -305,6 +345,11 @@ func (s *Session) rewrite(ctx context.Context, state *doc.State, files map[strin
 		log.Warnf("%s is saved without a new date of change: %v", s.ID, err)
 		data = pages
 	}
+	if redaction != nil {
+		if data, err = redaction.finish(ctx, data, password); err != nil {
+			return nil, err
+		}
+	}
 	result := inspect(ctx, data, password)
 	written, err := s.verify(ctx, state, data, password, originals)
 	if err != nil {
@@ -313,7 +358,25 @@ func (s *Session) rewrite(ctx context.Context, state *doc.State, files map[strin
 	if err := sameProtection(info, written); err != nil {
 		return nil, err
 	}
-	return data, s.compare(ctx, state, files, data, originals, result, true)
+	if err := s.compare(ctx, state, files, data, originals, result, true); err != nil || redaction == nil {
+		return data, err
+	}
+	return data, redaction.prove(ctx, data, password)
+}
+
+// copyFrom returns the file that pages are copied from, and the one that says what belongs to them.
+func (s *Session) copyFrom(ctx context.Context, redaction *removal, from part, file *engine.Source, original inspection, encrypted bool) (prepared, readable *engine.Source, err error) {
+	if redaction != nil {
+		prepared, err = redaction.prepare(ctx, from, file, nil)
+		return prepared, prepared, err
+	}
+	if prepared, err = s.toCopyFrom(ctx, file, original, encrypted); err != nil {
+		return nil, nil, err
+	}
+	if _, err := original(); err != nil {
+		return prepared, prepared, nil // put together, so that it can be read
+	}
+	return prepared, file, nil
 }
 
 // True for the pages of other files, and for pages of its own that are used once more.
@@ -718,6 +781,9 @@ func (s *Session) comparePictures(ctx context.Context, state *doc.State, files m
 	for n := range count {
 		at := n * (len(state.Pages) - 1) / max(count-1, 1)
 		page := state.Pages[at]
+		if page.Redacted != nil {
+			continue // it is compared by itself
+		}
 		width, height := page.Size()
 		h := min(max(int(comparedWidth*height/width), 1), 4*comparedWidth)
 		before, err := s.bare(ctx, files[page.Source], page.Index, page.Rotation, h)

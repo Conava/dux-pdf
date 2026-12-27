@@ -70,6 +70,8 @@ func build(a *doc.Annot, decoded pictures) (Form, error) {
 		return drawing(a, ink), nil
 	case doc.TextBox:
 		return textBox(a, ink, decoded)
+	case doc.Redact:
+		return redaction(a, ink), nil
 	}
 	return Form{}, fmt.Errorf("no appearance for an annotation of kind %q", a.Kind)
 }

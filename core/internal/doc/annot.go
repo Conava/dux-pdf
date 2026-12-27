@@ -16,6 +16,7 @@ const (
 	Note      Kind = "note"
 	Ink       Kind = "ink"
 	TextBox   Kind = "textbox"
+	Redact    Kind = "redact" // marked, but not removed yet
 	Other     Kind = "other"
 	FormPart  Kind = "field" // a place of a filled field, which isn't listed as an annotation
 )
@@ -68,8 +69,8 @@ type Can struct {
 
 func (a *Annot) Can() Can {
 	return Can{
-		Comment: true,
-		Color:   a.Kind != Other && !a.IsReply(),
+		Comment: a.Kind != Redact,
+		Color:   a.Kind != Other && a.Kind != Redact && !a.IsReply(),
 		Move:    (a.Kind == Note || a.Kind == Ink || a.Kind == TextBox) && !a.IsReply(),
 		Resize:  a.Kind == TextBox,
 		Delete:  true,
@@ -84,6 +85,9 @@ func (a *Annot) Patch() bool {
 }
 
 // An empty Kind is for what isn't listed and can't be edited: popups, links, form fields.
+// ShapeOfField is the Shape of a place of a form field, which isn't listed.
+const ShapeOfField = "Widget"
+
 type FileAnnot struct {
 	Annot
 	Parent int // index, -1 for none
@@ -95,7 +99,7 @@ func (k Kind) hasRect() bool { return k == Note || k == TextBox }
 func (a *Annot) checkNew() error {
 	fits := false
 	switch a.Kind {
-	case Highlight, Underline, Strikeout:
+	case Highlight, Underline, Strikeout, Redact:
 		fits = slices.ContainsFunc(a.Quads, quadHasArea) && a.Strokes == nil && a.Width == 0 && a.FontSize == 0
 	case Note:
 		fits = a.hasArea() && a.Quads == nil && a.Strokes == nil && a.Width == 0 && a.FontSize == 0

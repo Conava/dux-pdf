@@ -19,7 +19,7 @@ func newOperation(typ string) Operation {
 	for _, op := range []Operation{
 		&AnnotAdd{}, &AnnotUpdate{}, &AnnotDelete{},
 		&PagesDelete{}, &PagesMove{}, &PagesRotate{}, &PagesInsert{},
-		&MetaSet{}, &FormFill{},
+		&MetaSet{}, &FormFill{}, &RedactApply{},
 	} {
 		if op.Type() == typ {
 			return op
@@ -30,7 +30,7 @@ func newOperation(typ string) Operation {
 
 type Change struct {
 	Pages      bool // the page list, a size or a page's look is different
-	Structure  bool // pages were added, removed, moved or rotated, which breaks a signature
+	Structure  bool // pages were added, removed, moved, rotated or redacted, which breaks a signature
 	AnnotPages []string
 	Meta       bool
 	Fields     bool // only values of a form are different
@@ -238,7 +238,7 @@ func (op *PagesDelete) Apply(s *State, _ *IDs) (*State, Change, error) {
 		return nil, Change{}, newError(CodeLastPage, "a document keeps at least one page")
 	}
 	_, rest := s.split(at)
-	return &State{Pages: rest, Meta: s.Meta}, Change{Pages: true, Structure: true}, nil
+	return s.with(rest), Change{Pages: true, Structure: true}, nil
 }
 
 // split takes ascending positions.
@@ -282,7 +282,7 @@ func (op *PagesMove) Apply(s *State, _ *IDs) (*State, Change, error) {
 	if slices.Equal(pages, s.Pages) {
 		return s, Change{}, nil
 	}
-	return &State{Pages: pages, Meta: s.Meta}, Change{Pages: true, Structure: true}, nil
+	return s.with(pages), Change{Pages: true, Structure: true}, nil
 }
 
 type PagesRotate struct {
@@ -333,6 +333,7 @@ type InsertedPage struct {
 	Added    []Annot    `json:"added,omitempty"`
 	Changed  []Override `json:"changed,omitempty"`
 	Deleted  []int      `json:"deleted,omitempty"`
+	Redacted *Redacted  `json:"redacted,omitempty"`
 }
 
 type SourcePage struct {
@@ -373,13 +374,18 @@ func (op *PagesInsert) Apply(s *State, ids *IDs) (*State, Change, error) {
 			return nil, Change{}, newError(CodeInvalid, "page id %q is empty or in use", page.ID)
 		}
 		taken[page.ID] = true
+		if page.Redacted != nil {
+			if err := page.Redacted.check(); err != nil {
+				return nil, Change{}, err
+			}
+		}
 		source := op.Source
 		if page.Source != "" {
 			source = page.Source
 		}
 		pages[i] = &Page{
 			ID: page.ID, Source: source, Index: page.Index, Box: page.Box, Rev: rev,
-			Rotation: page.Rotation, Added: page.Added, Changed: page.Changed, Deleted: page.Deleted,
+			Rotation: page.Rotation, Added: page.Added, Changed: page.Changed, Deleted: page.Deleted, Redacted: page.Redacted,
 		}
 		created[i] = page.ID
 		for _, annot := range page.Added {
@@ -389,7 +395,7 @@ func (op *PagesInsert) Apply(s *State, ids *IDs) (*State, Change, error) {
 			annotated = append(annotated, page.ID)
 		}
 	}
-	next := &State{Pages: slices.Concat(s.Pages[:target], pages, s.Pages[target:]), Meta: s.Meta}
+	next := s.with(slices.Concat(s.Pages[:target], pages, s.Pages[target:]))
 	return next, Change{Pages: true, Structure: true, AnnotPages: annotated, Created: created}, nil
 }
 

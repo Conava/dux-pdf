@@ -97,7 +97,10 @@ type Session struct {
 	onFile   *engine.Checksum
 	writing  place // the other file that is written at the moment, for this document or a copy of it
 	printing bool  // the print dialog is open, or what it chose is being made
-	sources  map[string]*source
+	// redacting says that the document is being saved without what was redacted, so nothing may change.
+	redacting bool
+	stopCheck *context.CancelFunc // of the running check of a redaction, nil when there is none
+	sources   map[string]*source
 	// lastSource numbers the sources, since an id must not come back.
 	lastSource int
 	position   *desktop.Position
@@ -250,6 +253,9 @@ func (s *Session) checkAllowed(values bool) error {
 	}
 	if s.info.Restricted() && (!values || !s.info.Fillable()) {
 		return newError(CodeNotAllowed, "the document doesn't allow changes")
+	}
+	if s.redacting {
+		return newError(CodeBusy, "the document is being saved")
 	}
 	return nil
 }
@@ -443,8 +449,10 @@ func (s *Session) event(change doc.Change) map[string]any {
 
 // The caller holds mu.
 func (s *Session) status() map[string]any {
+	state := s.history.State()
 	return map[string]any{
-		"docId": s.ID, "rev": s.rev(), "savedRev": s.savedRev, "dirty": s.history.Dirty(),
+		"needsName": redacts(state),
+		"docId":     s.ID, "rev": s.rev(), "savedRev": s.savedRev, "dirty": s.history.Dirty(),
 		"canUndo": s.canUndo(), "canRedo": s.canRedo(), "form": s.form.shown(), "calculates": s.form.calculates,
 		"mode": s.mode, "title": title(s.path), "path": pathname.Text(s.path),
 	}

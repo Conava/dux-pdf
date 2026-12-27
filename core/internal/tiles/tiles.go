@@ -54,8 +54,10 @@ type Page struct {
 	Index, Rotation int
 	Width, Height   float64 // points, as displayed
 	Hide            []int
-	States          []engine.ButtonState
-	Layer           []byte
+	// HideToo is asked right before drawing, since it may have to load the page. It is nil when Hide has everything.
+	HideToo func() []int
+	States  []engine.ButtonState
+	Layer   []byte
 }
 
 // Want is the whole page Fit pixels wide, or the tile Col, Row at Scale pixels per point.
@@ -421,6 +423,9 @@ type result struct {
 
 func (s *Store) draw(j job) result {
 	r := j.request
+	if j.page.HideToo != nil {
+		r.Hide = slices.Compact(slices.Sorted(slices.Values(slices.Concat(r.Hide, j.page.HideToo()))))
+	}
 	pixels := s.buffer(r.Width * r.Height * 4)
 	err := s.engine.With(context.Background(), j.page.Source, j.prio, func(d engine.Doc) error {
 		return d.Render(r, *pixels)

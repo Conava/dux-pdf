@@ -18,8 +18,10 @@ func (w *walker) inlineImage(l *lexer) {
 		unsure("a damaged image in the content")
 	}
 	if w.overImage() {
-		w.put(w.image(&Stream{Dict: d, Data: data}))
-		return
+		if made := w.image(&Stream{Dict: d, Data: data}); made != nil {
+			w.put(made)
+			return
+		}
 	}
 	space, _ := d["ColorSpace"].(Name)
 	out := []byte("BI")

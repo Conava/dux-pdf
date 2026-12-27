@@ -639,7 +639,7 @@ func (r *annotReader) read(annots []RawAnnot, index int) {
 		annots[popup].Parent = index
 	}
 	switch a.Subtype {
-	case "Highlight", "Underline", "StrikeOut":
+	case "Highlight", "Underline", "StrikeOut", "Redact":
 		a.Quads = r.quads(a.Rect)
 	case "Ink":
 		a.Strokes = r.strokes()

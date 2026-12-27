@@ -16,6 +16,8 @@ import (
 	"github.com/pdfcpu/pdfcpu/pkg/filter"
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/model"
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/types"
+
+	"github.com/Conava/dux-pdf/core/internal/doc"
 )
 
 // ErrLeftover has no text from the file.
@@ -25,6 +27,7 @@ var ErrLeftover = errors.New("something of a redacted page is left")
 type Original struct {
 	File     *io.SectionReader
 	Password string
+	Fields   []doc.Settled // as in Preparation
 }
 
 // Traced is a page of the result: which original it comes from, its place there, and how it was redacted, if it was.
@@ -45,12 +48,25 @@ func Leftovers(ctx context.Context, originals []Original, result *io.SectionRead
 
 func leftovers(ctx context.Context, originals []Original, result *io.SectionReader, password string, pages []Traced) error {
 	allowed, content, annots := prints{}, prints{}, prints{}
+	kept := map[*Content]prints{}
+	placements := make([]placed, len(originals))
 	for i, original := range originals {
 		f, err := read(ctx, original.File, original.Password, model.LISTINFO)
 		if err != nil {
 			return fmt.Errorf("read the original: %w", err)
 		}
-		if err := f.fingerprints(i, pages, allowed, content, annots); err != nil {
+		if len(original.Fields) > 0 {
+			form, err := f.form()
+			if err != nil {
+				return fmt.Errorf("read the original: %w", err)
+			}
+			settled, err := form.settled(original.Fields)
+			if err != nil {
+				return fmt.Errorf("read the original: %w", err)
+			}
+			placements[i] = placed{form, settled}
+		}
+		if err := f.fingerprints(i, pages, placements[i], allowed, content, annots, kept); err != nil {
 			return fmt.Errorf("read the original: %w", err)
 		}
 	}
@@ -79,18 +95,19 @@ func leftovers(ctx context.Context, originals []Original, result *io.SectionRead
 			return fmt.Errorf("page %d comes from nowhere", i+1)
 		}
 		if page.Redaction != nil {
-			if err := f.showsOnly(i, page.Redaction); err != nil {
+			if err := f.showsOnly(i, page.Redaction, kept[page.Redaction.Content]); err != nil {
 				return fmt.Errorf("page %d: %w", i+1, err)
 			}
 		}
 	}
-	return f.noCopies(pages)
+	return errors.Join(f.forgotten(placements, pages), f.noCopies(pages))
 }
 
 // prints are fingerprints of streams, packed and unpacked, and of annotations and fields.
 type prints map[[sha256.Size]byte]bool
 
-func (f *file) fingerprints(number int, pages []Traced, allowed, content, annots prints) error {
+// kept gets what a page may still use of the file.
+func (f *file) fingerprints(number int, pages []Traced, form placed, allowed, content, annots prints, kept map[*Content]prints) error {
 	redactions, plain := map[int]Redaction{}, map[int]bool{}
 	for _, page := range pages {
 		switch {
@@ -116,6 +133,12 @@ func (f *file) fingerprints(number int, pages []Traced, allowed, content, annots
 	}
 	stop := maps.Clone(s.nodes)
 	maps.Copy(stop, s.annots)
+	p := f.printer()
+	if len(form.settled) > 0 {
+		if err := p.ofValues(form.formReader, form.settled, annots, content, allowed, stop); err != nil {
+			return err
+		}
+	}
 	secret := maps.Clone(s.content)
 	maps.Copy(secret, s.looks)
 	staying := f.tracer(stop, secret)
@@ -142,15 +165,30 @@ func (f *file) fingerprints(number int, pages []Traced, allowed, content, annots
 		}
 	}
 	if number == 0 {
-		kept, err := f.keptInCatalog()
+		list, err := f.keptInCatalog()
 		if err != nil {
 			return err
 		}
-		if err := staying.from(kept...); err != nil {
+		if err := staying.from(list...); err != nil {
 			return err
 		}
 	}
-	p := f.printer()
+	for _, page := range pages {
+		if page.File != number || page.Redaction == nil || page.Redaction.Content == nil {
+			continue
+		}
+		used, uses := page.Redaction.Content, f.tracer(stop, secret)
+		if err := uses.from(used.kept...); err != nil {
+			return err
+		}
+		kept[used] = prints{}
+		for number := range uses.seen {
+			if err := p.stream(number, kept[used]); err != nil {
+				return err
+			}
+		}
+		maps.Copy(staying.seen, uses.seen)
+	}
 	for _, part := range []struct {
 		objects map[int]bool
 		into    prints
@@ -504,8 +542,8 @@ func (p *printer) said(o types.Object, annots prints) error {
 	return err
 }
 
-// showsOnly compares all that a page can show with what it was given.
-func (f *file) showsOnly(page int, r *Redaction) error {
+// showsOnly compares all that a page can show with what it was given, and with what it kept.
+func (f *file) showsOnly(page int, r *Redaction, kept prints) error {
 	d, _, err := f.annots(page)
 	if err != nil {
 		return err
@@ -517,18 +555,14 @@ func (f *file) showsOnly(page int, r *Redaction) error {
 	if err != nil {
 		return err
 	}
-	if only(maps.Clone(resources), []string{"XObject", "Font", "ProcSet"}) {
+	if r.Picture != nil && only(maps.Clone(resources), []string{"XObject", "Font", "ProcSet"}) {
 		return fmt.Errorf("%w: a resource of the page", ErrLeftover)
 	}
 	seen := f.tracer(nil, nil)
 	if err := seen.from(d["Contents"], resources); err != nil {
 		return err
 	}
-	want := newDrawing(r.Picture)
-	expected := [][]byte{want.content, want.image.Raw}
-	if want.text.codes > 0 {
-		expected = append(expected, want.text.toUnicode, want.text.toGlyph(), glyphless())
-	}
+	expected := r.shows()
 	p := f.printer()
 	for number := range seen.seen {
 		o, err := f.Dereference(*types.NewIndirectRef(number, 0))
@@ -545,6 +579,9 @@ func (f *file) showsOnly(page int, r *Redaction) error {
 		}
 		at := slices.IndexFunc(expected, func(data []byte) bool { return bytes.Equal(data, packed) || bytes.Equal(data, unpacked) })
 		if at < 0 {
+			if kept[sha256.Sum256(packed)] || kept[sha256.Sum256(unpacked)] || len(bytes.TrimSpace(packed)) == 0 {
+				continue
+			}
 			return fmt.Errorf("%w: another content", ErrLeftover)
 		}
 		expected = slices.Delete(expected, at, at+1)
@@ -553,6 +590,23 @@ func (f *file) showsOnly(page int, r *Redaction) error {
 		return errors.New("the page doesn't show what it should")
 	}
 	return nil
+}
+
+// shows returns all streams that were made for the page.
+func (r *Redaction) shows() [][]byte {
+	if r.Content != nil {
+		made := [][]byte{r.Content.stripped.Content}
+		for _, stream := range r.Content.stripped.New {
+			made = append(made, stream.Data)
+		}
+		return made
+	}
+	want := newDrawing(r.Picture)
+	made := [][]byte{want.content, want.image.Raw}
+	if want.text.codes > 0 {
+		made = append(made, want.text.toUnicode, want.text.toGlyph(), glyphless())
+	}
+	return made
 }
 
 // noCopies tries to remove again what Prepare removes, and fails when there is any.
@@ -567,7 +621,7 @@ func (f *file) noCopies(pages []Traced) error {
 	}
 	redacted, shown := map[int]bool{}, map[int]bool{}
 	w := &writer{file: f}
-	p := pruner{writer: w, pages: map[int]bool{}, shown: shown, secrets: &secrets{pages: redacted}}
+	p := pruner{writer: w, pages: map[int]bool{}, shown: shown, secrets: &secrets{all: true, pages: redacted}}
 	for page, ref := range f.pages {
 		p.pages[ref.ObjectNumber.Value()] = true
 		if pages[page].Redaction != nil {

@@ -232,7 +232,7 @@ type Field struct {
 // fields are those of the page in the order of the Tab key. There are none while the form is still being read.
 func (s *Session) fields(state *doc.State, page *doc.Page, geometry doc.Geometry) []Field {
 	fields := []Field{}
-	form := s.knownForm(page.Source)
+	form := state.Form(page.Source, s.knownForm(page.Source))
 	if form == nil || form.Kind == doc.XFAOnly || page.Index >= len(form.Pages) {
 		return fields
 	}
@@ -244,7 +244,7 @@ func (s *Session) fields(state *doc.State, page *doc.Page, geometry doc.Geometry
 	for _, spot := range form.Pages[page.Index] {
 		f := &form.Fields[spot.Field]
 		place := &f.Places[spot.Place]
-		if place.Hidden {
+		if place.Hidden || !page.Shows(place.Index) {
 			continue
 		}
 		out := Field{
@@ -327,12 +327,15 @@ func (s *Session) verifyForm(ctx context.Context, state *doc.State, data []byte,
 		if len(filled) == 0 {
 			continue
 		}
-		original, err := s.formOf(ctx, page.Source)
+		original, err := s.wholeForm(ctx, page.Source)
 		if err != nil {
 			return err
 		}
 		// Other annotations may have moved, but the fields keep their order.
-		before, after := placesOf(original, page.Index), placesOf(&written, i)
+		before := slices.DeleteFunc(placesOf(original, page.Index), func(spot doc.Spot) bool {
+			return !page.Shows(original.Fields[spot.Field].Places[spot.Place].Index)
+		})
+		after := placesOf(&written, i)
 		if len(before) != len(after) {
 			return newError(CodeIO, "page %d of the new file lacks fields", i+1)
 		}
@@ -351,5 +354,8 @@ func placesOf(form *doc.Form, page int) []doc.Spot {
 		return nil
 	}
 	index := func(spot doc.Spot) int { return form.Fields[spot.Field].Places[spot.Place].Index }
-	return slices.SortedFunc(slices.Values(form.Pages[page]), func(a, b doc.Spot) int { return index(a) - index(b) })
+	// The others can be there without their field when their page was copied.
+	spots := slices.DeleteFunc(slices.Clone(form.Pages[page]), func(spot doc.Spot) bool { return !form.Fields[spot.Field].Type.HoldsValue() })
+	slices.SortFunc(spots, func(a, b doc.Spot) int { return index(a) - index(b) })
+	return spots
 }

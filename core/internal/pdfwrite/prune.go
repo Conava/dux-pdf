@@ -10,6 +10,8 @@ import (
 	"slices"
 
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/types"
+
+	"github.com/Conava/dux-pdf/core/internal/doc"
 )
 
 // maxTags limits how deep the elements of a tagged file lie in each other.
@@ -24,7 +26,13 @@ type Preparation struct {
 	// Redactions are by the page's place in the file. With one the whole file loses its descriptions, and all copies of
 	// what was on the page. The caller has to have PDFium write the result anew, or the content stays in it unused.
 	Redactions map[int]Redaction
+	// Redacted is for the other files that go into the same result.
+	Redacted bool
+	// Fields are those of the form that lose their value or calculation with what was redacted.
+	Fields []doc.Settled
 }
+
+func (p Preparation) redacted() bool { return p.Redacted || len(p.Redactions) > 0 }
 
 // PDFium adds a missing identifier when it writes an encrypted file. The key depends on it, so no password would work
 // any more.
@@ -46,18 +54,21 @@ func Prepare(ctx context.Context, data *io.SectionReader, password string, p Pre
 			if p.Encrypted && w.E.R <= mixesID && len(w.ID) == 0 {
 				return nil, ErrNoID
 			}
-			err = w.withoutPages(p.Kept, p.Redactions)
+			err = w.withoutPages(p.Kept, p)
 		} else if err = w.emptyMissing(); err == nil {
-			err = w.withoutPages(slices.Repeat([]bool{true}, len(w.pages)), p.Redactions)
+			err = w.withoutPages(slices.Repeat([]bool{true}, len(w.pages)), p)
 		}
 		if err != nil {
 			return nil, err
 		}
-		if redacted := len(p.Redactions) > 0; redacted || p.TakeMetadata {
-			taken = w.takeMetadata(p.DropMetadata || redacted)
+		if p.redacted() || p.TakeMetadata {
+			taken = w.takeMetadata(p.DropMetadata || p.redacted())
+		}
+		if p.redacted() {
+			w.rewrite(*w.Root) // so that there is a new trailer in any case
 		}
 		tail, err := w.tail(ctx, data)
-		if err == nil && len(p.Redactions) > 0 {
+		if err == nil && p.redacted() {
 			tail, err = withoutTrailerEntries(ctx, data, tail)
 		}
 		if len(tail) == 0 || err != nil {
@@ -112,18 +123,19 @@ func (w *writer) dropEmpty(page int) error {
 	return w.relist(page, d, left)
 }
 
-func (w *writer) withoutPages(kept []bool, redactions map[int]Redaction) error {
+func (w *writer) withoutPages(kept []bool, preparation Preparation) error {
 	if len(w.pages) != len(kept) {
 		return fmt.Errorf("file has %d pages instead of %d", len(w.pages), len(kept))
 	}
+	redactions, redacted := preparation.Redactions, preparation.redacted()
 	pagesGo := slices.Contains(kept, false)
-	if !pagesGo && len(redactions) == 0 {
+	if !pagesGo && !redacted {
 		return nil
 	}
 	p := pruner{writer: w, pages: map[int]bool{}, shown: map[int]bool{}, removed: map[int]bool{}, seen: map[int]bool{}, secrets: &secrets{}}
 	stays := func(page int) bool { return kept[page] }
-	if len(redactions) > 0 {
-		err := errors.Join(checkRedactions(redactions, len(w.pages)), w.separate(redactions))
+	if redacted {
+		err := errors.Join(w.settle(preparation.Fields), checkRedactions(redactions, len(w.pages)), w.separate(redactions))
 		if err == nil {
 			p.secrets, err = w.secrets(redactions, stays)
 		}
@@ -153,7 +165,7 @@ func (w *writer) withoutPages(kept []bool, redactions map[int]Redaction) error {
 			return err
 		}
 	}
-	if err := p.structure(); err != nil || len(redactions) == 0 {
+	if err := p.structure(); err != nil || !redacted {
 		return err
 	}
 	return p.replaceContent(redactions, stays)
@@ -319,7 +331,7 @@ func (p *pruner) structure() error {
 	if _, err = p.tags(root["K"], nil, holder, 0); err != nil {
 		return err
 	}
-	if len(p.secrets.pages) > 0 && only(root, keptOfStructure) {
+	if p.secrets.all && only(root, keptOfStructure) {
 		p.rewrite(holder)
 	}
 	return nil
@@ -397,7 +409,7 @@ func (p *pruner) element(d types.Dict, holder types.IndirectRef, depth int) (pla
 			}
 		}
 		changed = only(d, keptOfElement) || dropped
-	case all.gone && !all.stays, unknown && len(p.secrets.pages) > 0:
+	case all.gone && !all.stays, unknown && p.secrets.all:
 		changed = without(d, textsOfElement)
 	}
 	if changed {

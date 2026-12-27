@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/jpeg"
 	"math"
+	"slices"
 )
 
 const (
@@ -217,6 +218,8 @@ func (s pixelSize) blacken(pixels []byte, first int, areas [][4]float64) {
 
 const (
 	checkedBlock = 24 // pixels a side that are compared by their average, since a JPEG has other single pixels
+	// A page that is no picture has the same lines and letters as before, so fewer pixels show it.
+	removalParts = 2
 
 	mostLeft      = 60 // how bright an area may be, since a JPEG isn't exact beside a bright edge
 	mostDifferent = 32
@@ -226,6 +229,16 @@ const (
 // CheckRedaction draws and reads both pages again. It fails when something is left in an area, and when the rest looks
 // different. Annotations don't count.
 func CheckRedaction(ctx context.Context, e Engine, original *Source, from int, result *Source, to int, areas [][4]float64) error {
+	return checkRedaction(ctx, e, original, from, result, to, areas, nil, false)
+}
+
+// CheckRemoval is CheckRedaction for a page that isn't a picture. It fails too when text outside of the areas is gone.
+// changed has places that may look different.
+func CheckRemoval(ctx context.Context, e Engine, original *Source, from int, result *Source, to int, areas, changed [][4]float64) error {
+	return checkRedaction(ctx, e, original, from, result, to, areas, changed, true)
+}
+
+func checkRedaction(ctx context.Context, e Engine, original *Source, from int, result *Source, to int, areas, changed [][4]float64, text bool) error {
 	areas, err := orderedAreas(areas)
 	if err != nil {
 		return err
@@ -235,11 +248,22 @@ func CheckRedaction(ctx context.Context, e Engine, original *Source, from int, r
 		if err != nil {
 			return look{}, err
 		}
-		size, err := pictureSize(box.Crop, bestDPI, MaxPicture)
+		parts := 1
+		if text {
+			parts = removalParts
+		}
+		size, err := pictureSize(box.Crop, float64(bestDPI/parts), MaxPicture)
 		if err != nil {
 			return look{}, err
 		}
-		l := look{pixelSize: size, covered: size.cover(areas)}
+		l := look{pixelSize: size, covered: size.cover(areas, changed), block: checkedBlock / parts}
+		if text {
+			page, err := g.Text(from)
+			if err != nil {
+				return look{}, err
+			}
+			l.count(page, slices.Concat(areas, changed))
+		}
 		err = l.draw(ctx, g, from, box.Rotation)
 		return l, err
 	})
@@ -266,7 +290,10 @@ func CheckRedaction(ctx context.Context, e Engine, original *Source, from int, r
 				return look{}, errors.New("a character is left in a redacted area")
 			}
 		}
-		l := look{pixelSize: before.pixelSize, covered: before.covered}
+		if before.lacks(text) {
+			return look{}, errors.New("a character outside of the redacted areas is gone")
+		}
+		l := look{pixelSize: before.pixelSize, covered: before.covered, block: before.block}
 		err = l.draw(ctx, g, to, box.Rotation)
 		return l, err
 	})
@@ -298,9 +325,17 @@ const (
 	covered
 )
 
-// cover says for each pixel whether it is in an area.
-func (s pixelSize) cover(areas [][4]float64) []coverage {
+// cover says for each pixel whether it is in an area. The pixels of changed places count as those at an edge.
+func (s pixelSize) cover(areas, changed [][4]float64) []coverage {
 	found := make([]coverage, s.w*s.h)
+	for _, place := range changed {
+		left, top, right, bottom := s.span(place)
+		for y := max(top-1, 0); y < min(bottom+1, s.h); y++ {
+			for x := max(left-1, 0); x < min(right+1, s.w); x++ {
+				found[y*s.w+x] = edge
+			}
+		}
+	}
 	for _, area := range areas {
 		left, top, right, bottom := s.span(area)
 		for y := max(top-1, 0); y < min(bottom+1, s.h); y++ {
@@ -319,15 +354,41 @@ func (s pixelSize) cover(areas [][4]float64) []coverage {
 // look has the sums of the colors in each block of a page, without its areas.
 type look struct {
 	pixelSize
+	block   int // pixels a side
 	covered []coverage
 	sums    [][3]int
 	counts  []int
 	bright  bool // somewhere in an area
+	outside map[rune]int
+}
+
+// count has the characters that don't touch any of the places.
+func (l *look) count(text PageText, places [][4]float64) {
+	l.outside = map[rune]int{}
+	for i, r := range text.Runes {
+		// How a hyphen is read depends on what follows it.
+		if b := text.Boxes[i]; r > ' ' && r != '-' && b != ([4]float64{}) && !touches(b, places) {
+			l.outside[r]++
+		}
+	}
+}
+
+func (l *look) lacks(text PageText) bool {
+	found := map[rune]int{}
+	for _, r := range text.Runes {
+		found[r]++
+	}
+	for r, count := range l.outside {
+		if found[r] < count {
+			return true
+		}
+	}
+	return false
 }
 
 func (l *look) draw(ctx context.Context, d Doc, page, turned int) error {
-	across := (l.w + checkedBlock - 1) / checkedBlock
-	blocks := across * ((l.h + checkedBlock - 1) / checkedBlock)
+	across := (l.w + l.block - 1) / l.block
+	blocks := across * ((l.h + l.block - 1) / l.block)
 	l.sums, l.counts = make([][3]int, blocks), make([]int, blocks)
 	return l.bands(ctx, d, page, turned, func(top int, pixels []byte) error {
 		for i := range len(pixels) / 4 {
@@ -337,7 +398,7 @@ func (l *look) draw(ctx context.Context, d Doc, page, turned int) error {
 			case covered:
 				l.bright = l.bright || max(r, g, b) > mostLeft
 			case uncovered:
-				block := y/checkedBlock*across + x/checkedBlock
+				block := y/l.block*across + x/l.block
 				l.counts[block]++
 				sum := &l.sums[block]
 				sum[0], sum[1], sum[2] = sum[0]+int(r), sum[1]+int(g), sum[2]+int(b)
@@ -350,7 +411,7 @@ func (l *look) draw(ctx context.Context, d Doc, page, turned int) error {
 func (l *look) like(other look) bool {
 	for block, sums := range l.sums {
 		// A few pixels between areas or at the end of the page say nothing.
-		if l.counts[block] < checkedBlock*checkedBlock/4 {
+		if l.counts[block] < l.block*l.block/4 {
 			continue
 		}
 		for color, sum := range sums {
