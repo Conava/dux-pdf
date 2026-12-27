@@ -24,7 +24,10 @@ func write(dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	for name, build := range pdftest.Fixtures() {
+	files := pdftest.Fixtures()
+	// not among the fixtures, which are about opening
+	files["unprintable.pdf"] = pdftest.Unprintable
+	for name, build := range files {
 		if err := os.WriteFile(filepath.Join(dir, name), build(), 0o644); err != nil {
 			return err
 		}

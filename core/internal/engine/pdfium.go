@@ -253,7 +253,7 @@ func (i *pdfiumInstance) open(src *Source) (document, error) {
 		i.dropFile(file)
 		return nil, i.check(err)
 	}
-	d := &pdfiumDoc{pdfiumInstance: i, src: src, file: file, ref: opened.Document, drawn: map[int]bool{}}
+	d := &pdfiumDoc{pdfiumInstance: i, src: src, file: file, ref: opened.Document, drawn: map[int]bool{}, fields: map[int][]int{}}
 	i.docs = append(i.docs, d)
 	return d, nil
 }
@@ -267,6 +267,9 @@ type pdfiumDoc struct {
 	layers layers
 	worn   *worn // nil when no page is dressed
 	drawn  map[int]bool
+	fields map[int][]int // the widgets of each page that was looked at
+	// A widget was drawn. The list it is on can belong to other pages too.
+	retyped bool
 }
 
 type loadedPage struct {
@@ -397,7 +400,7 @@ func (d *pdfiumDoc) Box(index int) (PageBox, error) {
 // PDFium asks in between whether to stop. Without these visits a slow page would freeze the whole app: Go stops every
 // goroutine for a garbage collection, and it can't stop one inside WebAssembly.
 func (d *pdfiumDoc) draw(r RenderRequest, stop func() bool) ([]byte, int, error) {
-	page, err := d.dressed(r)
+	page, err := d.dressed(r, stop)
 	if err != nil {
 		return nil, 0, err
 	}

@@ -251,6 +251,21 @@ QtObject {
         });
     }
 
+    // Prints the document with the edits made before the call. page is the id of the one looked at. Edits don't
+    // wait for the dialog.
+    function sendToPrinter(title: string, page: string, callback: var): void {
+        finishRequested();
+        enqueue({
+            "method": "doc.print",
+            "params": {
+                "title": title,
+                "page": page
+            },
+            "aside": true,
+            "callback": callback
+        });
+    }
+
     // as: "copy" or "same". A copy opens in a tab of its own at the same place, "same" stays in this one.
     function unlock(as: string, options: var, callback: var): void {
         finishRequested();
@@ -326,7 +341,7 @@ QtObject {
                 saves++;
             else if (entry.beside)
                 reloading = true;
-            else
+            else if (!entry.aside)
                 busy = true;
             send(entry, false, false);
         }
@@ -358,7 +373,7 @@ QtObject {
             saves--;
         else if (entry.beside)
             reloading = false;
-        else
+        else if (!entry.aside)
             busy = false;
         try {
             entry.callback?.(answer);

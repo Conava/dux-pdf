@@ -21,10 +21,21 @@ type assembler interface {
 }
 
 func (p *pool) Assemble(ctx context.Context, plan Assembly, w io.Writer) error {
+	return p.build(ctx, plan.Base, w, func(d document, out io.Writer, _ func() bool) error {
+		builder, ok := d.(assembler)
+		if !ok {
+			return errors.ErrUnsupported
+		}
+		return builder.assemble(plan, out)
+	})
+}
+
+// build runs fn, which makes a new file, on a worker of its own in the background. stop says when fn is out of time.
+func (p *pool) build(ctx context.Context, src *Source, w io.Writer, fn func(d document, out io.Writer, stop func() bool) error) error {
 	if err := p.takeSlot(ctx, Background); err != nil {
 		return err
 	}
-	worker, err := p.worker(plan.Base)
+	worker, err := p.worker(src)
 	if err != nil {
 		p.freeSlot(Background)
 		return err
@@ -32,18 +43,15 @@ func (p *pool) Assemble(ctx context.Context, plan Assembly, w io.Writer) error {
 	// Its memory has held a whole file and never shrinks, so the worker isn't kept.
 	worker.renders = maxRenders
 	built := make(chan []byte, 1)
-	err = p.run(worker, plan.Base, Background, func(d Doc) error {
+	err = p.run(worker, src, Background, func(d Doc) error {
 		g, ok := d.(guarded)
 		if !ok {
 			return errors.ErrUnsupported
 		}
+		dog := g.dog
 		data, err := ask(g, assembleLimit, func(d document) ([]byte, error) {
-			builder, ok := d.(assembler)
-			if !ok {
-				return nil, errors.ErrUnsupported
-			}
 			var out bytes.Buffer
-			err := builder.assemble(plan, &out)
+			err := fn(d, &out, func() bool { return dog.nearlyOver(stopBefore) })
 			return out.Bytes(), err
 		})
 		if err != nil {

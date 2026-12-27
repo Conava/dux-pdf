@@ -23,7 +23,7 @@ var Methods = spec.Methods{
 	{Name: "ping", Group: "core", Desc: "Liveness check"},
 	{Name: "version", Group: "core", Desc: "Backend and API version"},
 	{Name: "describe", Group: "core", Desc: "List all IPC methods and their params"},
-	{Name: "subscribe", Group: "core", Desc: "Subscribe to event topics", Params: []spec.Param{optList("topics", "ui, doc, annots, search, tiles, disk, recovery, original, colorScheme; default ui")}},
+	{Name: "subscribe", Group: "core", Desc: "Subscribe to event topics", Params: []spec.Param{optList("topics", "ui, doc, annots, search, tiles, disk, recovery, original, print, colorScheme; default ui")}},
 	{Name: "unsubscribe", Group: "core", Desc: "Unsubscribe from event topics", Params: []spec.Param{optList("topics", "topics to drop")}},
 
 	{Name: "ui.show", Group: "ui", Desc: "Bring the window to the front"},
@@ -44,6 +44,7 @@ var Methods = spec.Methods{
 	{Name: "doc.redo", Group: "doc", Desc: "Redo the change undone last", Params: []spec.Param{docID, baseRev}},
 	{Name: "doc.draft", Group: "doc", Desc: "Keep what the user hasn't finished yet for the case of a crash", Params: []spec.Param{docID, baseRev, optList("ops", "operations as in doc.edit, in place of those before; none when nothing is unfinished")}},
 	{Name: "doc.save", Group: "doc", Desc: "Save to the document's file", Params: []spec.Param{docID, opt("path", "absolute path or file:// address to save as, replacing a file that is there"), opt("overwrite", "although another program changed the document's file"), signed}},
+	{Name: "doc.print", Group: "doc", Desc: "Print the document as it is, through the desktop's print dialog; answers once that is done. The print topic says when the file is being made", Params: []spec.Param{docID, req("page", "id of the page looked at"), opt("title", "of the dialog")}},
 	{Name: "doc.unlock", Group: "doc", Desc: "Remove the file's restrictions, in a copy or in the file itself", Params: []spec.Param{docID, req("as", "copy or same"), opt("path", "absolute path or file:// address for the result"), signed}},
 	{Name: "doc.reload", Group: "doc", Desc: "Open the document's file again after a disk event, as another document; close the one that isn't shown. UNREADY while it isn't complete, SAME without other content", Params: []spec.Param{docID, baseRev, opt("discard", "ignore unsaved changes, else UNSAVED"), opt("repair", "take a damaged file, else REPAIR")}},
 

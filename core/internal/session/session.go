@@ -93,9 +93,10 @@ type Session struct {
 	targetPath string
 	identity   string // of the file at path at that time
 	// onFile is what that file holds. nil means what the opened source holds.
-	onFile  *engine.Checksum
-	writing place // the other file that is written at the moment, for this document or a copy of it
-	sources map[string]*source
+	onFile   *engine.Checksum
+	writing  place // the other file that is written at the moment, for this document or a copy of it
+	printing bool  // the print dialog is open, or what it chose is being made
+	sources  map[string]*source
 	// lastSource numbers the sources, since an id must not come back.
 	lastSource int
 	position   *desktop.Position

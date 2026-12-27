@@ -78,6 +78,7 @@ func (b *Backend) newModules() []module {
 	return []module{
 		ui,
 		left, // ends before the documents do
+		newPrintModule(store, b.bus),
 		newOriginalModule(store, b.bus),
 		&documentsModule{store: store, lines: texts.text.Lines},
 		texts,

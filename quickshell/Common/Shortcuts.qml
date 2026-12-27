@@ -34,6 +34,10 @@ Singleton {
             "keys": ["Ctrl+Shift+S"]
         },
         {
+            "id": "print",
+            "keys": ["Ctrl+P"]
+        },
+        {
             "id": "nextTab",
             "keys": ["Ctrl+Tab"]
         },

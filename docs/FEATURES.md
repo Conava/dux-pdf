@@ -8,6 +8,7 @@ The [README](../README.md) has the short version and how to install it, and the 
 - Tabs and several windows, with a start page that lists recent files.
 - Continuous scrolling, zoom, fit width, fit page and full screen.
 - Search, links, and selecting and copying text.
+- Forms that are filled in show their values. Filling them in is not possible yet.
 - A sidebar with page thumbnails, the table of contents and all annotations.
 - Each file opens where you stopped reading.
 - A file that another program changes is loaded again by itself. With unsaved changes, the app asks first.
@@ -30,6 +31,10 @@ A document opens in browse mode, for reading and quick highlights. Edit mode has
 - Insert blank pages, images and pages from other PDFs, or start a new document. Links and the table of contents come along, form fields don't yet.
 - Change title, author, subject and keywords.
 
+## Printing
+
+- Print through the desktop's print dialog, unsaved changes included.
+
 ## Saving
 
 - Nothing is written until you save, and closing with unsaved changes asks first.
@@ -48,6 +53,7 @@ A document opens in browse mode, for reading and quick highlights. Edit mode has
 |---|---|
 | Ctrl+O, Ctrl+N, Ctrl+W | Open, new document, close tab |
 | Ctrl+S, Ctrl+Shift+S | Save, save as |
+| Ctrl+P | Print |
 | Ctrl+Q, Ctrl+comma | Close the window, settings |
 | Ctrl+Tab, Ctrl+Shift+Tab, Alt+1 to Alt+9 | Next tab, previous tab, go to tab |
 | Ctrl+E | Switch between browse and edit mode |

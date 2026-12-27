@@ -489,8 +489,9 @@ func (d *pdfiumDoc) Annots(index int, stop func() bool) ([]RawAnnot, error) {
 	if count.Count == 0 {
 		return nil, nil
 	}
-	if d.drawn[index] {
-		// Drawing makes an appearance for annotations without one, and PDFium then hides their color.
+	if d.drawn[index] || d.retyped {
+		// Drawing makes an appearance for annotations without one, and PDFium then hides their color. It also
+		// leaves the kind of a widget as text, which PDFium doesn't read as a kind.
 		fresh, err := d.open(d.src)
 		if err != nil {
 			return nil, err

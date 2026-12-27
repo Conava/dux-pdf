@@ -7,7 +7,7 @@ Timer {
 
     property bool active: false
     property bool shown: false
-    readonly property string text: I18n.tr("Saving…", "toast while a file is written")
+    property string text: I18n.tr("Saving…", "toast while a file is written")
     // longer than the backend works on one file
     readonly property int longest: 300000
 

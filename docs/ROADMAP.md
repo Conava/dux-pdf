@@ -5,7 +5,6 @@ If one of them appeals to you, you are welcome to build it and open a pull reque
 [CONTRIBUTING.md](../CONTRIBUTING.md) explains how to start.
 What the app does today is in the [feature list](FEATURES.md).
 
-- Printing
 - Filling in forms
 - Replies to comments
 - Compressing files

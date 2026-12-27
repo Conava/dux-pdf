@@ -23,6 +23,9 @@ type Engine interface {
 	// must not write to anything the caller reads after an error.
 	With(ctx context.Context, src *Source, prio Priority, fn func(Doc) error) error
 	Assemble(ctx context.Context, plan Assembly, w io.Writer) error
+	// Print writes what a printer gets of src: annotations and filled fields become part of the pages, and the result
+	// has no protection.
+	Print(ctx context.Context, src *Source, sheet Sheet, w io.Writer) error
 	// While the window is hidden, idle workers are kept for a second only.
 	Trim(hidden bool)
 	Forget(src *Source)
@@ -70,4 +73,17 @@ type Assembly struct {
 type AssemblyPage struct {
 	Source          *Source
 	Index, Rotation int
+}
+
+// Sheet is what goes on the paper.
+type Sheet struct {
+	Pages    []int   // indexes in the order they are printed, repeated ones allowed; -1 leaves a place empty
+	Scale    float64 // of each page around its middle, the page size stays; 0 is 1
+	PerSheet int     // 0, 1, 2, 4, 6, 9 or 16
+	// Layout is the order of the places on a sheet: "lrtb" goes left to right and then down, "tblr" top to bottom
+	// and then right, and so on. Empty is "lrtb".
+	Layout string
+	// Paper is width and height in points, turned for 2 and 6 on a sheet. Without it the paper has the size of the
+	// first page. Only used with PerSheet above 1.
+	Paper [2]float64
 }

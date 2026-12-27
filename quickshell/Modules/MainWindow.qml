@@ -322,6 +322,9 @@ FloatingWindow {
         case "saveAs":
             saveFlow.saveAs(shownDocument);
             return;
+        case "print":
+            printFlow.start(shownDocument, pageView.currentPageId);
+            return;
         case "properties":
             propertiesDialog.openFor(shownDocument);
             return;
@@ -536,7 +539,7 @@ FloatingWindow {
             signatureDialog.ask(request);
         }
         function onRestrictionQuestion(document) {
-            restrictedDialog.openFor(document);
+            restrictedDialog.openFor(document, false);
         }
         function onOpened() {
             window.closeSettings();
@@ -1139,6 +1142,12 @@ FloatingWindow {
                 window.closeSettings();
                 window.gridOpen = true;
             }
+        }
+
+        PrintFlow {
+            id: printFlow
+
+            restricted: restrictedDialog
         }
 
         SignatureDialog {

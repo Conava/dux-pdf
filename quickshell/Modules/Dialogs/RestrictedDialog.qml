@@ -9,13 +9,16 @@ OverlayDialog {
 
     property PdfDocument document: null
     property bool working: false
+    // asked for by printing, not by editing
+    property bool printing: false
     // the answer of a failure that left the file damaged
     property var damage: null
 
-    function openFor(document: PdfDocument): void {
+    function openFor(document: PdfDocument, printing: bool): void {
         if (visible)
             return;
         root.document = document;
+        root.printing = printing;
         working = false;
         damage = null;
         open();
@@ -92,7 +95,7 @@ OverlayDialog {
     }
 
     title: damage ? I18n.tr("Couldn't remove the restrictions", "toast") : I18n.tr("This document is restricted", "title of a question")
-    supportingText: damage ? kept.reason(damage.code) : I18n.tr("It doesn't allow changes. A copy without restrictions can be edited right away.", "question about a restricted document")
+    supportingText: damage ? kept.reason(damage.code) : printing ? I18n.tr("It doesn't allow printing. A copy without restrictions can be printed.", "question about a restricted document") : I18n.tr("It doesn't allow changes. A copy without restrictions can be edited right away.", "question about a restricted document")
     covered: document !== null && document.signatureWaiters !== null
     closeEnabled: !working
     acceptEnabled: !working && !damage

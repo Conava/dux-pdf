@@ -67,6 +67,7 @@ DMenu {
 
         required property string command
 
+        objectName: "more-" + row.command
         shortcutText: Shortcuts.text(row.command)
         onClicked: {
             root.close();
@@ -150,6 +151,13 @@ DMenu {
         visible: root.ready
         iconName: "save_as"
         text: I18n.tr("Save as…", "action that asks for a file")
+    }
+
+    Action {
+        command: "print"
+        visible: root.ready
+        iconName: "print"
+        text: I18n.tr("Print…", "action that opens the print dialog")
     }
 
     DMenuDivider {}

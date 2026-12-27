@@ -101,6 +101,13 @@ func (l *lease) Assemble(ctx context.Context, plan engine.Assembly, w io.Writer)
 	return l.done(l.Engine.Assemble(ctx, plan, w))
 }
 
+func (l *lease) Print(ctx context.Context, src *engine.Source, sheet engine.Sheet, w io.Writer) error {
+	if !l.enter() {
+		return engine.ErrClosed
+	}
+	return l.done(l.Engine.Print(ctx, src, sheet, w))
+}
+
 func (l *lease) Close() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()

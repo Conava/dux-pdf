@@ -13,12 +13,13 @@ import (
 
 // worn is what a page has on while it is drawn. It stays on for the next tile.
 type worn struct {
-	index  int
-	page   requests.Page
-	hide   []int
-	layer  *byte // as in layers
-	hidden []hiddenAnnot
-	stamp  references.FPDF_ANNOTATION // holds the layer
+	index   int
+	page    requests.Page
+	hide    []int
+	layer   *byte // as in layers
+	hidden  []hiddenAnnot
+	widgets []references.FPDF_ANNOTATION
+	stamp   references.FPDF_ANNOTATION // holds the layer
 }
 
 type hiddenAnnot struct {
@@ -28,7 +29,7 @@ type hiddenAnnot struct {
 
 // dressed is the page as r wants it drawn. Only one page of a document is dressed at a time, because pages can share
 // their annotations.
-func (d *pdfiumDoc) dressed(r RenderRequest) (requests.Page, error) {
+func (d *pdfiumDoc) dressed(r RenderRequest, stop func() bool) (requests.Page, error) {
 	var layer *byte
 	if len(r.Layer) > 0 {
 		layer = &r.Layer[0]
@@ -37,11 +38,18 @@ func (d *pdfiumDoc) dressed(r RenderRequest) (requests.Page, error) {
 		return d.worn.page, nil
 	}
 	page, err := d.page(r.Page)
-	if err != nil || layer == nil && len(r.Hide) == 0 {
+	if err != nil {
+		return page, err
+	}
+	widgets, err := d.widgets(r.Page, page, stop)
+	if err != nil || layer == nil && len(r.Hide) == 0 && len(widgets) == 0 {
 		return page, err
 	}
 	d.worn = &worn{index: r.Page, page: page, hide: slices.Clone(r.Hide), layer: layer}
-	err = d.hide(d.worn)
+	err = d.dressWidgets(d.worn, widgets)
+	if err == nil {
+		err = d.hide(d.worn)
+	}
 	if err == nil && layer != nil {
 		err = d.layers.put(d, d.worn, r.Layer)
 	}
@@ -61,6 +69,9 @@ func (d *pdfiumDoc) undress() {
 	var failed error
 	if w.stamp != "" {
 		failed = d.removeLast(w.page, w.stamp)
+	}
+	if err := d.undressWidgets(w); err != nil {
+		failed = err
 	}
 	// Backwards, because a page can list an annotation twice, and only the first time its flags were its own.
 	for _, annot := range slices.Backward(w.hidden) {
