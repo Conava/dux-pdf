@@ -73,9 +73,13 @@ TEST_FLAGS = -timeout=30m
 test:
 	CGO_ENABLED=0 $(GO) test $(TEST_FLAGS) ./...
 
-# The race detector needs cgo, and with it a C compiler. PART=1 or 2 runs one of two parts that take about as long.
-RACE_PART_1 = ./internal/session ./internal/backend ./internal/engine ./internal/text
-RACE_PART_2 = $(filter-out $(RACE_PART_1),$(patsubst $(shell $(GO) list -m)/%,./%,$(shell $(GO) list ./...)))
+# The race detector needs cgo, and with it a C compiler. PART=1 to 5 runs one of five parts that take about as long.
+# The tests of session are split by name: those that start with TestA, and all others.
+RACE_PART_1 = -run '^TestA' ./internal/session
+RACE_PART_2 = -skip '^TestA' ./internal/session
+RACE_PART_3 = ./internal/backend ./internal/engine ./internal/redact
+RACE_PART_4 = ./internal/e2e ./internal/appearance
+RACE_PART_5 = $(filter-out ./internal/session $(RACE_PART_3) $(RACE_PART_4),$(patsubst $(shell $(GO) list -m)/%,./%,$(shell $(GO) list ./...)))
 RACE_PART_ = ./...
 
 test-race:

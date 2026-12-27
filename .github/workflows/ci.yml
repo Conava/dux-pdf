@@ -15,7 +15,7 @@ permissions:
 jobs:
   check:
     name: ${{ matrix.name }}
-    # Together these run what "make check" does. The race detector takes most of the time, so it runs in two parts.
+    # Together these run what "make check" does. The race detector takes most of the time, so it runs in five parts.
     strategy:
       fail-fast: false
       matrix:
@@ -26,6 +26,12 @@ jobs:
             targets: test-race PART=1
           - name: Race detector 2
             targets: test-race PART=2
+          - name: Race detector 3
+            targets: test-race PART=3
+          - name: Race detector 4
+            targets: test-race PART=4
+          - name: Race detector 5
+            targets: test-race PART=5
     runs-on: ubuntu-latest
     # Arch has current quickshell and Qt 6 packages, which lint-qml needs (qs builds the tooling VFS, qmllint reads it).
     container: archlinux:base
