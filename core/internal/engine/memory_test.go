@@ -2,10 +2,8 @@ package engine
 
 import (
 	"bytes"
-	"compress/zlib"
 	"context"
 	"fmt"
-	"io"
 	"strings"
 	"sync"
 	"testing"
@@ -211,13 +209,7 @@ func TestAnInstanceThatCannotStartIsAnError(t *testing.T) {
 }
 
 func deflated(part string, times int) string {
-	var out bytes.Buffer
-	packed := zlib.NewWriter(&out)
-	for range times {
-		_, _ = io.WriteString(packed, part)
-	}
-	_ = packed.Close()
-	return out.String()
+	return string(pdftest.Deflate([]byte(strings.Repeat(part, times))))
 }
 
 func TestALongCallStopsAndFreezesNothing(t *testing.T) {

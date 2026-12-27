@@ -492,10 +492,15 @@ func TestTheDocumentsOfTwoKilledWindowsComeBackInOne(t *testing.T) {
 
 // Wherever a save is cut off, the file is the old or the new one and no change is lost.
 func TestAKillInTheMiddleOfASave(t *testing.T) {
+	// The race detector makes a save about ten times as slow, so fewer pages take as long to write.
+	pages := 200
+	if pdftest.RaceDetector {
+		pages = 40
+	}
 	for _, wait := range []time.Duration{0, 40, 120} {
 		t.Run((wait * time.Millisecond).String(), func(t *testing.T) {
 			a := startApp(t)
-			original := pdftest.Text(200)
+			original := pdftest.Text(pages)
 			path := write(t, filepath.Join(a.root, "text.pdf"), original)
 			d := a.open(path)
 			a.must("doc.setMode", map[string]any{"docId": d.id, "mode": "edit"})

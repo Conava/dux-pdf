@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Conava/dux-pdf/core/internal/backend"
+	"github.com/Conava/dux-pdf/core/internal/pdftest"
 )
 
 const appEnv = "DPDF_E2E_APP"
@@ -36,6 +37,9 @@ func TestMain(m *testing.M) {
 	}
 	var err error
 	if cacheDir, err = os.MkdirTemp("/tmp", "dpe-cache"); err != nil {
+		panic(err)
+	}
+	if err := pdftest.LinkCompiled(cacheDir, filepath.Join(cacheDir, "compiled")); err != nil {
 		panic(err)
 	}
 	code := m.Run()
@@ -102,7 +106,7 @@ func startWindow(t *testing.T, root string) *app {
 	t.Helper()
 	runtimeDir := filepath.Join(root, "r")
 	env := []string{appEnv + "=1", "PATH=" + os.Getenv("PATH"), "HOME=" + root, "XDG_RUNTIME_DIR=" + runtimeDir,
-		"XDG_CACHE_HOME=" + cacheDir, "DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent", "LANG=C.UTF-8"}
+		"XDG_CACHE_HOME=" + cacheDir, "DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent", "LANG=C.UTF-8", pdftest.NoExitSleep}
 	for _, name := range []string{"CONFIG", "DATA", "STATE"} {
 		env = append(env, "XDG_"+name+"_HOME="+filepath.Join(root, strings.ToLower(name)))
 	}

@@ -526,6 +526,7 @@ func TestASearchForSignaturesEndsWithItsRequest(t *testing.T) {
 }
 
 func TestAShortFileCanNotListMoreThanTheBudget(t *testing.T) {
+	pdftest.TooSlowWithRace(t)
 	long := strings.Repeat("A", 1<<20)
 	many := func(ref string, n int) string { return strings.Repeat(ref+" ", n) }
 	page := func(annots string, more ...string) []byte {

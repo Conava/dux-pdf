@@ -18,6 +18,7 @@ import (
 	"github.com/Conava/dux-pdf/core/internal/doc"
 	"github.com/Conava/dux-pdf/core/internal/engine"
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
+	"github.com/Conava/dux-pdf/core/internal/pdftest/enginetest"
 	"github.com/Conava/dux-pdf/core/internal/session"
 )
 
@@ -25,9 +26,10 @@ import (
 var compiled string
 
 func TestMain(m *testing.M) {
-	compiled, _ = os.MkdirTemp("", "dpdf-text")
+	own, _ := os.MkdirTemp("", "dpdf-text")
+	compiled = pdftest.CompileCache(own)
 	code := m.Run()
-	os.RemoveAll(compiled)
+	os.RemoveAll(own)
 	os.Exit(code)
 }
 
@@ -70,8 +72,7 @@ func open(t *testing.T, data []byte, pages int) (*Service, *fakeDocs) {
 // through sees every use of the engine.
 func openThrough(t *testing.T, data []byte, pages int, through func(engine.Engine) engine.Engine) (*Service, *fakeDocs) {
 	t.Helper()
-	e := engine.New(compiled)
-	t.Cleanup(func() { assert.NoError(t, e.Close()) })
+	e := enginetest.Start(t, compiled)
 	src, err := engine.NewSource(bytes.NewReader(data), int64(len(data)), "")
 	require.NoError(t, err)
 	docs := &fakeDocs{src: src}
@@ -649,8 +650,7 @@ func TestClosingLeavesNoSearchThatCannotBeStopped(t *testing.T) {
 }
 
 func TestASourceTheDocumentLetsGoIsForgotten(t *testing.T) {
-	e := engine.New(compiled)
-	t.Cleanup(func() { assert.NoError(t, e.Close()) })
+	e := enginetest.Start(t, compiled)
 	var s *Service
 	store := session.NewStore(session.Config{
 		Engine: e, Publish: func(string, any) {}, Author: func() string { return "" },

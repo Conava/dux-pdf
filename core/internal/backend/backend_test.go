@@ -31,6 +31,9 @@ func TestMain(m *testing.M) {
 	_ = os.Symlink(fonts, filepath.Join(sharedCache, "fonts"))
 	os.Setenv("XDG_DATA_DIRS", sharedCache)
 	os.Unsetenv(OpenEnv)
+	if err := pdftest.LinkCompiled(sharedCache, filepath.Join(sharedCache, "compiled")); err != nil {
+		panic(err)
+	}
 	code := m.Run()
 	os.RemoveAll(sharedCache)
 	os.Exit(code)

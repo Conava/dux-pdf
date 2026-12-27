@@ -90,10 +90,12 @@ func TestTheSizeOfSoundFilesIsFine(t *testing.T) {
 }
 
 func TestARealFileWithOverAMillionObjectsIsOpened(t *testing.T) {
+	pdftest.TooSlowWithRace(t)
 	assert.NoError(t, CheckEntries(t.Context(), bytes.NewReader(pdftest.ManyObjects(1_100_000, true))))
 }
 
 func TestCountingObjectsTakesLittleMemory(t *testing.T) {
+	pdftest.TooSlowWithRace(t)
 	for name, c := range map[string]struct {
 		data    []byte
 		refused bool

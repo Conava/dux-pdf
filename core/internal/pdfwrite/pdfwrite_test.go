@@ -283,7 +283,7 @@ func TestAChangedLookGoesToTheTopAndKeepsWhatRefersToIt(t *testing.T) {
 
 func TestAHighlightKeepsItsColorHoweverOftenItIsSaved(t *testing.T) {
 	colors := []string{"#ffd54a", "#7bd88f", "#e5484d", "#4c8dff", "#ff9f43", "#ff7eb6"}
-	pdfium := engine.New(t.TempDir())
+	pdfium := engine.New(pdftest.CompileCache(t.TempDir()))
 	t.Cleanup(func() { assert.NoError(t, pdfium.Close()) })
 	page := Page{Page: &doc.Page{}}
 	for i, color := range colors {

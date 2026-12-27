@@ -33,6 +33,9 @@ import (
 
 const windowEnv = "DPDF_TEST_WINDOW"
 
+// Every desk has folders of its own, and all share what is compiled.
+var compiled string
+
 // Nothing in here may reach the app the developer has open.
 func TestMain(m *testing.M) {
 	if os.Getenv(windowEnv) != "" {
@@ -48,6 +51,7 @@ func inPrivate(run func() int) int {
 		panic(err)
 	}
 	defer os.RemoveAll(root)
+	compiled = filepath.Join(root, "compiled")
 	setFolders(os.Setenv, root)
 	return run()
 }
@@ -85,6 +89,7 @@ func newDesk(t *testing.T, openIn string) *desk {
 	require.NoError(t, err)
 	t.Cleanup(func() { os.RemoveAll(root) })
 	setFolders(func(name, value string) error { t.Setenv(name, value); return nil }, root)
+	require.NoError(t, pdftest.LinkCompiled(root, compiled))
 	require.NoError(t, settings.New().Set(map[string]any{"openIn": openIn}))
 	d := &desk{t: t}
 	usual := start

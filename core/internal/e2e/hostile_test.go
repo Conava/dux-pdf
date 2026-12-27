@@ -163,7 +163,7 @@ func openHostileSet(t *testing.T, set []hostile) {
 
 	peak := a.peakMemory()
 	t.Logf("peak memory of the app: %d MB", peak>>20)
-	if !raceDetector {
+	if !pdftest.RaceDetector {
 		assert.Less(t, peak, int64(memoryLimit))
 	}
 	a.quit()
@@ -364,13 +364,7 @@ func TestAStuckPageLeavesTheHealthyDocumentAnswering(t *testing.T) {
 }
 
 func zeros(megabytes int) string {
-	var packed bytes.Buffer
-	z, _ := zlib.NewWriterLevel(&packed, zlib.BestCompression)
-	for range megabytes {
-		_, _ = z.Write(make([]byte, 1<<20))
-	}
-	_ = z.Close()
-	return packed.String()
+	return string(pdftest.Deflate(make([]byte, megabytes<<20)))
 }
 
 // pinging asks for an answer that takes no work, again and again until stop, which returns the longest wait. On a busy
@@ -409,6 +403,11 @@ func pinging(a *app) (stop func() time.Duration) {
 }
 
 func TestNoCallIntoPDFiumFreezesTheApp(t *testing.T) {
+	// Under the race detector the waits aren't judged, so it only has to see the two kinds of calls side by side.
+	window := 4 * time.Second
+	if pdftest.RaceDetector {
+		window = time.Second
+	}
 	var lines strings.Builder
 	for i := range 400_000 {
 		fmt.Fprintf(&lines, " %d %d l", i*7919%595, i*104729%842)
@@ -432,13 +431,13 @@ func TestNoCallIntoPDFiumFreezesTheApp(t *testing.T) {
 			answer := a.must("doc.open", map[string]any{"path": write(t, filepath.Join(dir, "slow.pdf"), data)})
 			p.want(a, opened(answer), revsOf(answer), 2)
 			stop := pinging(a)
-			for start := time.Now(); time.Since(start) < 4*time.Second; {
+			for start := time.Now(); time.Since(start) < window; {
 				// Reading all the text allocates enough to start a garbage collection.
 				a.must("text.copy", map[string]any{"docId": healthy.id, "all": true})
 			}
 			longest := stop()
 			t.Logf("longest wait for an answer: %v", longest.Round(time.Millisecond))
-			if !raceDetector {
+			if !pdftest.RaceDetector {
 				assert.Less(t, longest, 2*time.Second)
 			}
 			a.quit()

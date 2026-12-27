@@ -1443,7 +1443,11 @@ func TestASmallFileThatUnfoldsInMemoryIsNotSaved(t *testing.T) {
 }
 
 func TestAFileWithManyObjectsIsSaved(t *testing.T) {
-	const count = 200_000
+	// Saving is as concurrent with few objects, and many make it minutes slower under the race detector.
+	count := 200_000
+	if pdftest.RaceDetector {
+		count = 20_000
+	}
 	for name, data := range map[string][]byte{"plain": pdftest.ManyObjects(count, false), "packed": pdftest.ManyObjects(count, true)} {
 		t.Run(name, func(t *testing.T) {
 			st := saveStore(t)

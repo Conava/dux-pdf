@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +20,7 @@ import (
 
 	"github.com/Conava/dux-pdf/core/internal/engine"
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
+	"github.com/Conava/dux-pdf/core/internal/pdftest/enginetest"
 	"github.com/Conava/dux-pdf/core/internal/typeset"
 )
 
@@ -40,24 +40,15 @@ func TestMain(m *testing.M) {
 		time.Sleep(time.Minute)
 		return
 	}
-	compiled, _ = os.MkdirTemp("", "dpdf-tiles")
-	compile()
-	code := m.Run()
-	os.RemoveAll(compiled)
-	os.Exit(code)
-}
-
-// Under the race detector compiling takes 20 s, and no test should have to wait for that.
-func compile() {
-	e := engine.New(compiled)
-	data := pdftest.Text(1)
-	src, err := engine.NewSource(bytes.NewReader(data), int64(len(data)), "")
-	if err == nil {
-		err = e.With(context.Background(), src, engine.Interactive, func(engine.Doc) error { return nil })
-	}
-	if err := errors.Join(err, e.Close()); err != nil {
+	own, _ := os.MkdirTemp("", "dpdf-tiles")
+	compiled = pdftest.CompileCache(own)
+	// Under the race detector starting takes 20 s, and no test should have to wait for that.
+	if err := enginetest.Warm(compiled); err != nil {
 		panic(err)
 	}
+	code := m.Run()
+	os.RemoveAll(own)
+	os.Exit(code)
 }
 
 func TestStartRemovesOnlyTileFoldersWithoutALivingProcess(t *testing.T) {
@@ -168,7 +159,7 @@ func newFixture(t *testing.T, data []byte, gated bool) *fixture {
 	require.NoError(t, err)
 	dir, err := OpenDir(t.TempDir())
 	require.NoError(t, err)
-	f := &fixture{engine: &countingEngine{Engine: engine.New(compiled)}, dir: dir, pictures: make(chan Picture, 1000)}
+	f := &fixture{engine: &countingEngine{Engine: enginetest.Start(t, compiled)}, dir: dir, pictures: make(chan Picture, 1000)}
 	if gated {
 		f.engine.gate = make(chan struct{})
 	}
@@ -177,10 +168,7 @@ func newFixture(t *testing.T, data []byte, gated bool) *fixture {
 			f.pictures <- p
 		}
 	})
-	t.Cleanup(func() {
-		assert.NoError(t, f.store.Close())
-		assert.NoError(t, f.engine.Close())
-	})
+	t.Cleanup(func() { assert.NoError(t, f.store.Close()) })
 	f.pages = func(id string) (Page, bool) {
 		index, err := strconv.Atoi(id)
 		return Page{Rev: 1, Source: src, Index: index, Width: 595.276, Height: 841.89}, err == nil

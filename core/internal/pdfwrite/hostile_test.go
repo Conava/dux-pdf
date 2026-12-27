@@ -181,7 +181,7 @@ func little(t *testing.T, most uint64, do func()) {
 	runtime.ReadMemStats(&before)
 	inTime(t, do)
 	runtime.ReadMemStats(&after)
-	if raceDetector {
+	if pdftest.RaceDetector {
 		return // the race detector allocates by itself
 	}
 	assert.LessOrEqual(t, (after.TotalAlloc-before.TotalAlloc)>>20, most, "megabytes")

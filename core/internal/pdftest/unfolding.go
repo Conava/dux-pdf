@@ -2,7 +2,6 @@ package pdftest
 
 import (
 	"bytes"
-	"compress/zlib"
 	"encoding/binary"
 	"fmt"
 	"strings"
@@ -40,11 +39,8 @@ func (c *compressed) object(content string) int {
 }
 
 func (c *compressed) stream(entries string, data []byte) int {
-	var packed bytes.Buffer
-	z := zlib.NewWriter(&packed)
-	_, _ = z.Write(data)
-	_ = z.Close()
-	return c.object(fmt.Sprintf("<<%s/Length %d/Filter/FlateDecode>>\nstream\n%s\nendstream", entries, packed.Len(), packed.Bytes()))
+	packed := Deflate(data)
+	return c.object(fmt.Sprintf("<<%s/Length %d/Filter/FlateDecode>>\nstream\n%s\nendstream", entries, len(packed), packed))
 }
 
 func (c *compressed) objects(first int, content []string) int {
@@ -202,21 +198,16 @@ func FreeEntries(count int) []byte {
 // WideRows is a file of pad bytes whose stream of cross-references unfolds into rows of 24 bytes for the numbers below
 // listed, all of them zero, repeats times.
 func WideRows(pad, listed, repeats int) []byte {
-	var f, packed bytes.Buffer
+	var f bytes.Buffer
 	f.WriteString("%PDF-1.7\n1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n2 0 obj\n<</Type/Pages/Count 0/Kids[]>>\nendobj\n")
 	for f.Len() < pad {
 		f.WriteString("%" + strings.Repeat("x", 1<<20) + "\n")
 	}
 	start := f.Len()
-	w := zlib.NewWriter(&packed)
-	block := make([]byte, 1<<20)
-	for left := 24 * listed * repeats; left > 0; left -= len(block) {
-		_, _ = w.Write(block[:min(left, len(block))])
-	}
-	_ = w.Close()
+	packed := Deflate(make([]byte, 24*listed*repeats))
 	fmt.Fprintf(&f, "3 0 obj\n<</Type/XRef/W[8 8 8]/Index[%s]/Size %d/Root 1 0 R/Length %d/Filter/FlateDecode>>\nstream\n",
-		strings.Repeat(fmt.Sprintf("0 %d ", listed), repeats), listed, packed.Len())
-	f.Write(packed.Bytes())
+		strings.Repeat(fmt.Sprintf("0 %d ", listed), repeats), listed, len(packed))
+	f.Write(packed)
 	fmt.Fprintf(&f, "\nendstream\nendobj\nstartxref\n%d\n%%%%EOF\n", start)
 	return f.Bytes()
 }

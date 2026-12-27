@@ -16,8 +16,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Conava/dux-pdf/core/internal/doc"
-	"github.com/Conava/dux-pdf/core/internal/engine"
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
+	"github.com/Conava/dux-pdf/core/internal/pdftest/enginetest"
 	"github.com/Conava/dux-pdf/core/internal/watch"
 )
 
@@ -29,13 +29,14 @@ func TestMain(m *testing.M) {
 	if compiled = os.Getenv(engineVariable); compiled != "" {
 		os.Exit(m.Run())
 	}
-	compiled, _ = os.MkdirTemp("", "dpdf-session")
-	os.Setenv("XDG_RUNTIME_DIR", filepath.Join(compiled, "runtime"))
+	own, _ := os.MkdirTemp("", "dpdf-session")
+	compiled = pdftest.CompileCache(own)
+	os.Setenv("XDG_RUNTIME_DIR", filepath.Join(own, "runtime"))
 	// Most tests change files as another program would, and some replace what looks at files.
 	addWatch = func(*watch.Watcher, func(), ...string) (func(), error) { return func() {}, nil }
 	watch.Quiet = 100 * time.Millisecond
 	code := m.Run()
-	os.RemoveAll(compiled)
+	os.RemoveAll(own)
 	os.Exit(code)
 }
 
@@ -61,11 +62,10 @@ func (e *events) all() []map[string]any {
 func testStore(t *testing.T) (*Store, *events) {
 	t.Helper()
 	sent := &events{}
-	e := engine.New(compiled)
+	e := enginetest.Start(t, compiled)
 	st := NewStore(Config{Engine: e, Publish: sent.publish, Author: func() string { return "Ada" }})
 	t.Cleanup(func() {
 		st.Shutdown()
-		assert.NoError(t, e.Close())
 	})
 	return st, sent
 }
@@ -483,6 +483,7 @@ func pages(count int, first, all string, more ...string) []byte {
 }
 
 func TestPagesReadBeforeAreNotKeptWithoutLimit(t *testing.T) {
+	pdftest.TooSlowWithRace(t)
 	st, _ := testStore(t)
 	s := openData(t, st, pages(6, "", "/Annots["+strings.Repeat("4 0 R ", 25)+"]",
 		"("+strings.Repeat("A", 1<<20)+")", "<</Subtype/Text/Contents 3 0 R/Rect[0 0 9 9]>>"))

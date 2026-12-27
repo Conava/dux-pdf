@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	goruntime "runtime"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -24,9 +25,10 @@ import (
 var compiled string
 
 func TestMain(m *testing.M) {
-	compiled, _ = os.MkdirTemp("", "dpdf-engine")
+	own, _ := os.MkdirTemp("", "dpdf-engine")
+	compiled = pdftest.CompileCache(own)
 	code := m.Run()
-	os.RemoveAll(compiled)
+	os.RemoveAll(own)
 	os.Exit(code)
 }
 
@@ -52,11 +54,24 @@ func (e testEngine) With(ctx context.Context, src *Source, prio Priority, fn fun
 	})
 }
 
+// Starting an engine takes over a second under the race detector, so the tests share one. A test that kills workers,
+// lets a call run into its time limit or needs limits of its own starts its own.
+var sharedPool = sync.OnceValue(func() *pool { return New(compiled).(*pool) })
+
+// startEngine also sees to it that a test leaves nothing running and no document open.
 func startEngine(t *testing.T) Engine {
 	t.Helper()
-	e := testEngine{New(compiled)}
-	t.Cleanup(func() { assert.NoError(t, e.Close()) })
-	return e
+	p := sharedPool()
+	t.Cleanup(func() {
+		p.Trim(true)
+		p.Trim(false)
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		assert.Zero(t, p.running(), "calls still running")
+		assert.Zero(t, p.stuck, "stuck calls")
+		assert.Zero(t, p.workers, "workers left")
+	})
+	return testEngine{p}
 }
 
 func openFixture(t *testing.T, data []byte) *Source {
