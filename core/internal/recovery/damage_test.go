@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
-	"time"
 
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
@@ -263,10 +263,13 @@ func TestHostileFolders(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
 			damage(t, leaveBehind(t, root, "", title("a")))
-			started := time.Now()
+			// What is huge is refused unread, and a pipe isn't waited for: that would never end.
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
 			_, err := readAgain(t, root, "")
+			runtime.ReadMemStats(&after)
 			require.ErrorIs(t, err, ErrDamaged)
-			require.Less(t, time.Since(started), 5*time.Second)
+			require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(maxLog/4))
 		})
 	}
 

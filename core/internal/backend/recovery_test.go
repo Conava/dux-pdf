@@ -18,6 +18,7 @@ import (
 
 	"github.com/Conava/dux-pdf/core/internal/filelock"
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
+	"github.com/Conava/dux-pdf/core/internal/pdftest/await"
 	"github.com/Conava/dux-pdf/core/internal/recovery"
 )
 
@@ -37,13 +38,13 @@ func again(t *testing.T, b *Backend) *Backend {
 	b.Close()
 	// On a slow machine Close gives up on a journal, which goes on.
 	for _, folder := range keptFolders(t) {
-		require.Eventually(t, func() bool {
+		await.Until(t, func() bool {
 			lock, err := filelock.Hold(filepath.Join(folder, "lock"))
 			if err == nil {
 				lock.Close()
 			}
 			return err == nil || os.IsNotExist(err)
-		}, time.Minute, 5*time.Millisecond)
+		}, "the folder to be free")
 	}
 	b, err := Start(context.Background(), "dpdf", "test")
 	require.NoError(t, err)
@@ -52,9 +53,9 @@ func again(t *testing.T, b *Backend) *Backend {
 }
 
 func shortSettleTime(t *testing.T, d time.Duration) {
-	old := settleTime
-	settleTime = d
-	t.Cleanup(func() { settleTime = old })
+	old := SettleTime
+	SettleTime = d
+	t.Cleanup(func() { SettleTime = old })
 }
 
 func ok(t *testing.T, b *Backend, method string, params map[string]any) map[string]any {
@@ -69,7 +70,7 @@ func leftBehindDocument(t *testing.T, b *Backend, data []byte, password string, 
 	t.Helper()
 	before := len(keptFolders(t))
 	path = changedDocument(t, b, data, password, ops...)
-	require.Eventually(t, func() bool { return len(keptFolders(t)) > before }, time.Minute, 5*time.Millisecond)
+	await.Until(t, func() bool { return len(keptFolders(t)) > before }, "the folder of the changes")
 	return path
 }
 
@@ -182,6 +183,7 @@ func TestChangesGivenUpLeaveNeitherAFolderNorADocument(t *testing.T) {
 	for _, folder := range keptFolders(t) {
 		require.NoError(t, os.WriteFile(filepath.Join(folder, "tries"), []byte("1"), 0o600))
 	}
+	shortSettleTime(t, time.Hour)
 	b := again(t, first)
 	ids := map[string]string{}
 	for _, item := range listed(t, b) {
@@ -201,15 +203,16 @@ func TestChangesGivenUpLeaveNeitherAFolderNorADocument(t *testing.T) {
 	opened := ok(t, b, "recovery.open", map[string]any{"id": ids["after"]})
 	answered := make(chan any, 1)
 	go func() { answered <- recoveryCode(t, b, "recovery.open", ids["during"]) }()
-	time.Sleep(100 * time.Millisecond)
+	await.Until(t, func() bool { return len(answered) > 0 || goroutine("(*recoveryModule).bringBack(", "[select") }, "it to wait")
 	assert.Empty(t, answered, "it waits")
 	ok(t, b, "recovery.discard", map[string]any{"id": ids["during"]})
-	assert.Equal(t, "NODOC", <-answered)
+	assert.Equal(t, "NODOC", await.Next(t, answered, "the answer to what was given up"))
 	assert.Len(t, keptFolders(t), 1)
 
 	ok(t, b, "recovery.discard", map[string]any{"id": ids["after"]})
 	assert.Equal(t, "NODOC", call(t, b, "doc.close", map[string]any{"docId": opened["docId"]})["code"])
-	assert.Empty(t, keptFolders(t))
+	// A journal that is slow to stop is left to finish by itself.
+	await.Until(t, func() bool { return len(keptFolders(t)) == 0 }, "the last folder to go")
 	ok(t, b, "recovery.discard", map[string]any{"id": ids["after"]})
 	assert.Equal(t, "NODOC", recoveryCode(t, b, "recovery.discard", "r99"))
 	assert.Empty(t, listed(t, b))
@@ -226,10 +229,10 @@ func TestChangesGivenUpWhileTheyAreBroughtBack(t *testing.T) {
 		id := list[0].(map[string]any)["id"].(string)
 		answered := make(chan map[string]any, 1)
 		go func() { answered <- call(t, b, "recovery.open", map[string]any{"id": id}) }()
-		time.Sleep(time.Duration(round*3) * time.Millisecond)
+		time.Sleep(time.Duration(round*3) * time.Millisecond) //nolint:forbidigo // picks a moment to give up, and each is right
 		ok(t, b, "recovery.discard", map[string]any{"id": id})
-		answer := <-answered
-		assert.Empty(t, keptFolders(t), "round %d", round)
+		answer := await.Next(t, answered, "the answer")
+		await.Until(t, func() bool { return len(keptFolders(t)) == 0 }, fmt.Sprintf("the folder of round %d to go", round))
 		if answer["ok"] == true {
 			assert.Equal(t, "NODOC", call(t, b, "doc.close", map[string]any{"docId": answer["docId"]})["code"])
 		} else {
@@ -246,6 +249,7 @@ func TestAWindowThatIsGoneTakesItsRequestBack(t *testing.T) {
 	for _, folder := range keptFolders(t) {
 		require.NoError(t, os.WriteFile(filepath.Join(folder, "tries"), []byte("1"), 0o600))
 	}
+	shortSettleTime(t, time.Hour)
 	b = again(t, b)
 	list := listed(t, b)
 	require.Len(t, list, 2)
@@ -255,8 +259,9 @@ func TestAWindowThatIsGoneTakesItsRequestBack(t *testing.T) {
 	id := list[1].(map[string]any)["id"]
 	_, err = fmt.Fprintf(conn, `{"id":1,"method":"recovery.open","params":{"id":%q}}`+"\n", id)
 	require.NoError(t, err)
-	time.Sleep(50 * time.Millisecond)
+	await.Until(t, func() bool { return goroutine("(*recoveryModule).bringBack(", "[select") }, "the request to wait")
 	conn.Close()
+	await.Until(t, func() bool { return !running("(*recoveryModule).bringBack(") }, "the request to be taken back")
 
 	assert.Equal(t, []any{list[1]}, listed(t, b), "it still waits")
 	b = again(t, b)
@@ -266,24 +271,23 @@ func TestAWindowThatIsGoneTakesItsRequestBack(t *testing.T) {
 func TestOneMessageWhenChangesCannotBeKept(t *testing.T) {
 	b := startBackend(t)
 	require.NoError(t, os.WriteFile(filepath.Join(os.Getenv("XDG_STATE_HOME"), "dpdf"), nil, 0o600))
-	told := events(t, b, "recovery")
+	told, heard := listen(t, b, "recovery")
 	for range 2 {
 		path := changedDocument(t, b, pdftest.Text(1), "")
 		d := ok(t, b, "doc.open", map[string]any{"path": path})
 		assert.Equal(t, true, d["dirty"])
 		ok(t, b, "doc.save", map[string]any{"docId": d["docId"]})
 	}
-	select {
-	case event := <-told:
-		assert.Equal(t, map[string]any{"code": "EIO"}, event)
-	case <-time.After(time.Minute):
-		t.Fatal("no message")
+	assert.Equal(t, map[string]any{"code": "EIO"}, next(t, told))
+	// Both documents are closed, and every journal has ended.
+	for _, s := range storeOf(t, b).Unsaved() {
+		require.NoError(t, storeOf(t, b).Close(s.ID, true))
 	}
-	select {
-	case event := <-told:
-		t.Fatalf("another message: %v", event)
-	case <-time.After(300 * time.Millisecond):
+	for _, id := range []string{"d1", "d2"} {
+		_ = storeOf(t, b).Close(id, true)
 	}
+	await.Until(t, func() bool { return !running("recovery.(*Journal).run(") }, "the journals to end")
+	assert.Empty(t, heard(), "another message")
 }
 
 func TestAFileChangedAfterTheCrashIsNotReplacedWithoutAQuestion(t *testing.T) {
@@ -346,21 +350,28 @@ func TestTheLastTryLeavesOutWhatWasUnfinished(t *testing.T) {
 }
 
 func TestTheTriesAreForgottenOnceADocumentHasBeenOpenForAWhile(t *testing.T) {
-	shortSettleTime(t, 2*time.Second)
-	b := startBackend(t)
-	leftBehindDocument(t, b, pdftest.Text(1), "")
-	b = again(t, b)
-	ok(t, b, "recovery.open", map[string]any{"id": listed(t, b)[0].(map[string]any)["id"]})
-	tries := filepath.Join(keptFolders(t)[0], "tries")
-	assert.FileExists(t, tries)
-	assert.Eventually(t, func() bool {
-		_, err := os.Stat(tries)
-		return os.IsNotExist(err)
-	}, time.Minute, 10*time.Millisecond)
+	for name, settle := range map[string]time.Duration{"not yet": time.Hour, "then": time.Millisecond} {
+		t.Run(name, func(t *testing.T) {
+			shortSettleTime(t, settle)
+			b := startBackend(t)
+			leftBehindDocument(t, b, pdftest.Text(1), "")
+			b = again(t, b)
+			ok(t, b, "recovery.open", map[string]any{"id": listed(t, b)[0].(map[string]any)["id"]})
+			tries := filepath.Join(keptFolders(t)[0], "tries")
+			if settle == time.Hour {
+				assert.FileExists(t, tries)
+				return
+			}
+			await.Until(t, func() bool {
+				_, err := os.Stat(tries)
+				return os.IsNotExist(err)
+			}, "the count to be forgotten")
+		})
+	}
 }
 
 func TestOnlyAnEndThatNobodyAskedForCountsAsACrash(t *testing.T) {
-	shortSettleTime(t, time.Minute)
+	shortSettleTime(t, time.Hour)
 	for name, test := range map[string]struct {
 		end  func(b *Backend)
 		back bool
@@ -439,11 +450,6 @@ func TestChangesComeBackFromAFullDisk(t *testing.T) {
 	assert.Equal(t, []any{2.0, true}, []any{d["rev"], d["dirty"]})
 	long := map[string]any{"type": "meta.set", "title": strings.Repeat("x", 10_000)}
 	ok(t, b, "doc.edit", map[string]any{"docId": d["docId"], "baseRev": 2, "op": long})
-	select {
-	case event := <-told:
-		assert.Equal(t, map[string]any{"code": "NOSPACE"}, event)
-	case <-time.After(time.Minute):
-		t.Fatal("no message")
-	}
+	assert.Equal(t, map[string]any{"code": "NOSPACE"}, next(t, told))
 	ok(t, b, "doc.save", map[string]any{"docId": d["docId"], "path": filepath.Join(t.TempDir(), "elsewhere.pdf")})
 }

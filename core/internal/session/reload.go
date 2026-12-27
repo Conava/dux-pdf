@@ -26,6 +26,9 @@ const (
 
 var addWatch = (*watch.Watcher).Add // tests replace it
 
+// lookAgain looks at the file once more when it had time to settle. Tests replace it.
+var lookAgain = func(s *Session) { time.AfterFunc(watch.Quiet, s.look) }
+
 // lookout is how a document learns that its file changed. The session's mu guards it.
 type lookout struct {
 	watched *watched
@@ -330,7 +333,7 @@ func (s *Session) tellAgain() {
 	s.mu.Lock()
 	s.lookout.told = content{}
 	s.mu.Unlock()
-	time.AfterFunc(watch.Quiet, s.look)
+	lookAgain(s)
 }
 
 func (s *Session) toldOf(identity string) bool {

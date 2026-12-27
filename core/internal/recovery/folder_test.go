@@ -162,25 +162,28 @@ func TestWhatNobodyNeedsIsDeletedAtAStart(t *testing.T) {
 		kept := setAside(t, root, day, 1100<<20)
 		require.Equal(t, []string{kept}, left(t, root))
 	})
+	// On the virtual clock, which stands still here, so each age is exact.
 	t.Run("unfinished", func(t *testing.T) {
-		root := t.TempDir()
-		unfinished := func(name string, age time.Duration) string {
-			path := filepath.Join(root, name)
-			require.NoError(t, os.Mkdir(path, 0o700))
-			require.NoError(t, os.WriteFile(filepath.Join(path, "s1.pdf"), nil, 0o600))
-			at := time.Now().Add(-age)
-			require.NoError(t, os.Chtimes(path, at, at))
-			return path
-		}
-		unfinished(newPrefix+"a", 2*time.Minute)
-		unfinished(gonePrefix+"b", 2*time.Minute)
-		young := unfinished(newPrefix+"c", 10*time.Second)
-		busy := unfinished(newPrefix+"d", time.Second)
-		lock, err := hold(busy)
-		require.NoError(t, err)
-		defer lock.Close()
-		at := time.Now().Add(-time.Hour)
-		require.NoError(t, os.Chtimes(busy, at, at))
-		require.Equal(t, sorted(young, busy), left(t, root))
+		synctest.Test(t, func(t *testing.T) {
+			root := t.TempDir()
+			unfinished := func(name string, age time.Duration) string {
+				path := filepath.Join(root, name)
+				require.NoError(t, os.Mkdir(path, 0o700))
+				require.NoError(t, os.WriteFile(filepath.Join(path, "s1.pdf"), nil, 0o600))
+				at := time.Now().Add(-age)
+				require.NoError(t, os.Chtimes(path, at, at))
+				return path
+			}
+			unfinished(newPrefix+"a", 2*time.Minute)
+			unfinished(gonePrefix+"b", 2*time.Minute)
+			young := unfinished(newPrefix+"c", unfinishedAge-time.Second)
+			busy := unfinished(newPrefix+"d", time.Second)
+			lock, err := hold(busy)
+			require.NoError(t, err)
+			defer lock.Close()
+			at := time.Now().Add(-time.Hour)
+			require.NoError(t, os.Chtimes(busy, at, at))
+			require.Equal(t, sorted(young, busy), left(t, root))
+		})
 	})
 }

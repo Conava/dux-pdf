@@ -1,10 +1,12 @@
 package desktop
 
 import (
+	"context"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
+	"github.com/Conava/dux-pdf/core/internal/pdftest/await"
 )
 
 type fakeFileManager struct {
@@ -56,13 +59,13 @@ func TestAFileIsShownInItsFolder(t *testing.T) {
 	m := startFileManager(t, privateBus(t)) // first, it needs the real PATH
 	opened := fakeOpener(t, "exit 0")
 	m.answer <- nil
-	require.NoError(t, ShowFile(ctxIn(t), path))
+	require.NoError(t, ShowFile(t.Context(), path))
 	uri := (<-m.shown)[0]
 	assert.True(t, strings.HasSuffix(uri, "/50%25%20of%20%FF%20%231.pdf"), uri)
 	assert.Empty(t, opened(), "once is enough")
 
 	m.answer <- dbus.MakeFailedError(os.ErrInvalid)
-	require.NoError(t, ShowFile(ctxIn(t), path))
+	require.NoError(t, ShowFile(t.Context(), path))
 	assert.Equal(t, filepath.Dir(path), opened(), "the folder alone, after the file manager refused")
 }
 
@@ -72,22 +75,22 @@ func TestWithoutAFileManagerOnTheBusTheFolderOpens(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("DBUS_SESSION_BUS_ADDRESS", address)
 			opened := fakeOpener(t, "exit 0")
-			require.NoError(t, ShowFile(ctxIn(t), path))
+			require.NoError(t, ShowFile(t.Context(), path))
 			assert.Equal(t, filepath.Dir(path), opened())
 
 			opened = fakeOpener(t, "exit 3")
-			assert.Equal(t, "NOAPP", code(ShowFile(ctxIn(t), path)))
+			assert.Equal(t, "NOAPP", code(ShowFile(t.Context(), path)))
 			assert.NotEmpty(t, opened())
 
 			t.Setenv("PATH", t.TempDir())
-			assert.Equal(t, "NOAPP", code(ShowFile(ctxIn(t), path)))
+			assert.Equal(t, "NOAPP", code(ShowFile(t.Context(), path)))
 		})
 	}
 }
 
 func TestShowingAFileDoesNotWaitForever(t *testing.T) {
 	limit := showLimit
-	showLimit = 100 * time.Millisecond
+	showLimit = 100 * time.Millisecond // nothing here ever answers, so how long this is changes nothing
 	t.Cleanup(func() { showLimit = limit })
 	path := filepath.Join(t.TempDir(), "report.pdf")
 
@@ -95,7 +98,7 @@ func TestShowingAFileDoesNotWaitForever(t *testing.T) {
 		m := startFileManager(t, privateBus(t))
 		opened := fakeOpener(t, "exit 0")
 		t.Cleanup(func() { m.answer <- nil })
-		assert.Equal(t, "NOAPP", code(ShowFile(ctxIn(t), path)))
+		assert.Equal(t, "NOAPP", code(ShowFile(t.Context(), path)))
 		assert.Empty(t, opened(), "it may still open the folder")
 	})
 	t.Run("for a bus that hangs", func(t *testing.T) {
@@ -106,20 +109,25 @@ func TestShowingAFileDoesNotWaitForever(t *testing.T) {
 		t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path="+socket)
 		opened := fakeOpener(t, "exit 0")
 		shown := make(chan error, 1)
-		go func() { shown <- ShowFile(ctxIn(t), path) }()
-		select {
-		case err := <-shown:
-			assert.Equal(t, "NOAPP", code(err))
-		case <-time.After(20 * time.Second):
-			t.Error("it doesn't end")
-		}
+		go func() { shown <- ShowFile(t.Context(), path) }()
+		assert.Equal(t, "NOAPP", code(await.Next(t, shown, "it to give up")))
 		assert.Empty(t, opened())
 	})
-	t.Run("for one that runs in the foreground", func(t *testing.T) {
-		t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
-		fakeOpener(t, "exec /bin/sleep 5")
-		began := time.Now()
-		require.NoError(t, ShowFile(ctxIn(t), path))
-		assert.Less(t, time.Since(began), 4*time.Second)
-	})
+}
+
+func TestAnOpenerThatRunsInTheForegroundIsNotWaitedFor(t *testing.T) {
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+	release := filepath.Join(t.TempDir(), "release")
+	require.NoError(t, syscall.Mkfifo(release, 0o600))
+	// It runs until the test writes to the pipe.
+	opened := fakeOpener(t, "read -r line <'"+release+"'")
+	ctx, cancel := context.WithCancel(t.Context())
+	shown := make(chan error, 1)
+	go func() { shown <- ShowFile(ctx, filepath.Join(t.TempDir(), "report.pdf")) }()
+	await.Until(t, func() bool { return opened() != "" }, "the opener to run")
+	t.Cleanup(func() { require.NoError(t, os.WriteFile(release, []byte("\n"), 0o600)) })
+
+	cancel()
+
+	require.NoError(t, await.Next(t, shown, "ShowFile to leave the opener running"))
 }

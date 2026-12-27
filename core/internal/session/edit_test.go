@@ -16,7 +16,6 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -24,6 +23,7 @@ import (
 	"github.com/Conava/dux-pdf/core/internal/doc"
 	"github.com/Conava/dux-pdf/core/internal/engine"
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
+	"github.com/Conava/dux-pdf/core/internal/pdftest/await"
 )
 
 func (s *Session) heldSources() int {
@@ -103,11 +103,11 @@ func TestLayersStayWithinTheirLimitAndGoWithTheirDocument(t *testing.T) {
 	cache.put(other, look{"p6", 1}, []byte{1})
 
 	closeIt()
-	assert.Eventually(t, func() bool {
+	await.Until(t, func() bool {
 		cache.mu.Lock()
 		defer cache.mu.Unlock()
 		return len(cache.list) == 1 && cache.size == 1
-	}, 5*time.Second, time.Millisecond)
+	}, "the layers of the closed document to go")
 }
 
 func TestAFileNoStepNeedsAnyMoreIsClosed(t *testing.T) {
@@ -251,18 +251,10 @@ func TestAnInsertThatWaitsCanBeCanceled(t *testing.T) {
 		_, err := s.Edit(ctx, Mutation{BaseRev: 1}, []byte(`{"type":"pages.insert","after":null,"from":{"kind":"blank"}}`))
 		failed <- err
 	}()
-	select {
-	case err := <-failed:
-		assert.Fail(t, "didn't wait", "%v", err)
-	case <-time.After(50 * time.Millisecond):
-	}
+	await.Until(t, func() bool { return len(failed) > 0 || goroutine("(*Session).insert(", "[select") }, "the insert to wait")
+	require.Empty(t, failed, "didn't wait")
 	cancel()
-	select {
-	case err := <-failed:
-		assert.ErrorIs(t, err, context.Canceled)
-	case <-time.After(5 * time.Second):
-		assert.Fail(t, "still waiting")
-	}
+	assert.ErrorIs(t, await.Next(t, failed, "the canceled insert"), context.Canceled)
 	<-inserting
 	_, err := s.Edit(t.Context(), Mutation{BaseRev: 1}, []byte(`{"type":"pages.insert","after":null,"from":{"kind":"blank"}}`))
 	assert.NoError(t, err)

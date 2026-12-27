@@ -7,10 +7,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/Conava/dux-pdf/core/internal/pdftest/await"
 )
 
 func positionsFile() string {
@@ -61,15 +64,16 @@ func TestPositionsKeepTheNewest500(t *testing.T) {
 // A window that is killed never closes its module.
 func TestPositionsAreWrittenLaterNotPerChange(t *testing.T) {
 	sandbox(t)
-	m := newModule(t)
+	synctest.Test(t, func(t *testing.T) {
+		m := newModule(t)
 
-	m.SetPosition("/a.pdf", Position{Page: 1, Zoom: 1})
-	assert.NoFileExists(t, positionsFile())
+		m.SetPosition("/a.pdf", Position{Page: 1, Zoom: 1})
+		await.Pass(writeInterval - time.Millisecond)
+		assert.NoFileExists(t, positionsFile())
 
-	assert.Eventually(t, func() bool {
-		_, err := os.Stat(positionsFile())
-		return err == nil
-	}, 5*writeInterval, 10*time.Millisecond)
+		await.Pass(time.Millisecond)
+		assert.FileExists(t, positionsFile())
+	})
 }
 
 func TestDamagedPositionsCountAsEmpty(t *testing.T) {
@@ -103,11 +107,7 @@ func stuckDisk(m *Module) (writing, release chan struct{}) {
 
 func awaitWrite(t *testing.T, writing chan struct{}) {
 	t.Helper()
-	select {
-	case <-writing:
-	case <-time.After(10 * time.Second):
-		t.Fatal("nothing was written")
-	}
+	await.Next(t, writing, "a write")
 }
 
 func TestASlowDiskDoesNotHoldUpPositions(t *testing.T) {
@@ -125,11 +125,7 @@ func TestASlowDiskDoesNotHoldUpPositions(t *testing.T) {
 		close(answered)
 	}()
 
-	select {
-	case <-answered:
-	case <-time.After(2 * time.Second):
-		t.Fatal("waited for the disk")
-	}
+	await.Next(t, answered, "answers that don't wait for the disk")
 }
 
 func TestAnOlderWriteNeverReplacesANewerOne(t *testing.T) {
@@ -145,12 +141,13 @@ func TestAnOlderWriteNeverReplacesANewerOne(t *testing.T) {
 		close(closed)
 	}()
 	// Close has to wait for the write under way; give a wrong one time to overtake it.
+	// Nothing shows that Close waits. A machine too slow for the pause lets a wrong Close pass, never a right one fail.
 	select {
 	case <-closed:
-	case <-time.After(200 * time.Millisecond):
+	case <-time.After(200 * time.Millisecond): //nolint:forbidigo // only lets a wrong Close overtake
 	}
 	close(release)
-	<-closed
+	await.Next(t, closed, "Close")
 
 	got, ok := newModule(t).Position("/a.pdf")
 	require.True(t, ok)

@@ -23,6 +23,7 @@ import (
 
 	"github.com/Conava/dux-pdf/core/internal/filelock"
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
+	"github.com/Conava/dux-pdf/core/internal/pdftest/await"
 )
 
 func foundOriginals(t *testing.T) (found []*Original) {
@@ -37,11 +38,7 @@ func foundOriginals(t *testing.T) (found []*Original) {
 			found = append(found, original)
 		})
 	}()
-	select {
-	case <-ended:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the search doesn't end")
-	}
+	await.Next(t, ended, "the search to end")
 	t.Cleanup(func() {
 		for _, original := range found {
 			original.Release()
@@ -242,6 +239,9 @@ func TestAFileOnASlowDriveIsToldOnlyWhenItIsKnownToBeDamaged(t *testing.T) {
 			leaveCopyAs(t, "1", path, "the good copy")
 			leaveCopyAs(t, "2", fine, "good")
 			require.NoError(t, os.WriteFile(path, []byte(c.content), 0o600))
+			warnings := filepath.Join(t.TempDir(), "log")
+			require.NoError(t, log.SetLogFile(warnings))
+			t.Cleanup(func() { _ = log.SetLogFile("") })
 			answer, limit := make(chan struct{}), answerLimit
 			answerLimit = 20 * time.Millisecond
 			statFile = func(name string) (os.FileInfo, error) {
@@ -258,25 +258,23 @@ func TestAFileOnASlowDriveIsToldOnlyWhenItIsKnownToBeDamaged(t *testing.T) {
 				defer close(ended)
 				FindOriginals(ctx, func(original *Original) { told <- original })
 			}()
-			other := <-told
+			other := await.Next(t, told, "the other file")
 			assert.Equal(t, fine, other.Path, "it doesn't hold up others")
 			other.Told()
-			select {
-			case original := <-told:
-				t.Errorf("nobody knows yet about %s", original.Path)
-			case <-time.After(200 * time.Millisecond):
-			}
+			// The drive has had its time, and the search still waits for it.
+			await.Until(t, func() bool {
+				logged, err := os.ReadFile(warnings)
+				require.NoError(t, err)
+				return len(told) > 0 || strings.Contains(string(logged), "takes long") && goroutine("session.compare(", "[select")
+			}, "the search to notice the slow drive")
+			assert.Empty(t, told, "nobody knows yet about the slow file")
 			if c.answers {
 				close(answer)
 			} else {
 				end()
 				defer close(answer)
 			}
-			select {
-			case <-ended:
-			case <-time.After(30 * time.Second):
-				t.Fatal("the search doesn't end")
-			}
+			await.Next(t, ended, "the search to end")
 			close(told)
 			var paths []string
 			for original := range told {
@@ -516,12 +514,7 @@ func TestAnOriginalGoesBackIntoItsFile(t *testing.T) {
 			before := look()
 			restored := make(chan error, 1)
 			go func() { restored <- NewStore(Config{}).Restore(t.Context(), original) }()
-			var err error
-			select {
-			case err = <-restored:
-			case <-time.After(30 * time.Second):
-				t.Fatal("it doesn't end")
-			}
+			err := await.Next(t, restored, "the restore to end")
 			syncFile, statFile = (*os.File).Sync, os.Stat
 
 			if c.code != "" {
@@ -697,12 +690,7 @@ func TestWhatAnotherProgramWritesDuringARestoreStays(t *testing.T) {
 			})
 			restored := make(chan error, 1)
 			go func() { restored <- NewStore(Config{}).Restore(t.Context(), original) }()
-			select {
-			case err := <-restored:
-				assert.Equal(t, cmp.Or(c.code, CodeChanged), code(err))
-			case <-time.After(30 * time.Second):
-				t.Fatal("it doesn't end")
-			}
+			assert.Equal(t, cmp.Or(c.code, CodeChanged), code(await.Next(t, restored, "the restore to end")))
 			original.Release()
 			require.True(t, done)
 			putBack := c.writing && !c.gone && c.fail != nil
@@ -947,11 +935,7 @@ func TestAnOpenDocumentKeepsItsChangesWhenItsFileGetsItsOriginalBack(t *testing.
 		edit(t, s, addHighlight)
 		openData(t, st, pdftest.Text(1))
 	}()
-	select {
-	case <-edited:
-	case <-time.After(10 * time.Second):
-		t.Error("editing waits for the restore")
-	}
+	await.Next(t, edited, "an edit while the original goes back")
 	close(goOn)
 	require.NoError(t, <-restored)
 	<-edited
@@ -976,9 +960,10 @@ func TestAnOriginalDoesNotGoBackWhileItsFileIsInUse(t *testing.T) {
 		assert.Equal(t, before, contents(t, path))
 	}
 
-	patience = 50 * time.Millisecond
-	t.Cleanup(func() { patience = filelock.Patience })
-	require.NoError(t, filelock.Do(lockName(path), patience, func() error {
+	usual := patience
+	patience = func() time.Duration { return 50 * time.Millisecond }
+	t.Cleanup(func() { patience = usual })
+	require.NoError(t, filelock.Do(lockName(path), patience(), func() error {
 		refused(CodeChanged)
 		return nil
 	}))

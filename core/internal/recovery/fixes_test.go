@@ -17,6 +17,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/Conava/dux-pdf/core/internal/doc"
+	"github.com/Conava/dux-pdf/core/internal/pdftest/await"
 )
 
 func TestNothingPlantedInTheFolderIsWrittenTo(t *testing.T) {
@@ -223,7 +224,7 @@ type slowReader struct {
 
 func (r slowReader) ReadAt([]byte, int64) (int, error) {
 	r.tries.Add(1)
-	time.Sleep(r.takes)
+	time.Sleep(r.takes) //nolint:forbidigo // the virtual clock of synctest, on a goroutine that must not wait for the others
 	return 0, errors.New("the drive is gone")
 }
 
@@ -232,12 +233,12 @@ func TestASlowFailureStopsTheRecordingForAMinuteAtMost(t *testing.T) {
 		var tries atomic.Int64
 		j := Open(t.TempDir()).Begin(testStart(), Source{Reader: slowReader{2 * time.Minute, &tries}, Size: 10}, "", func(error) {})
 		defer j.Close()
-		time.Sleep(2*time.Minute + time.Second)
+		await.Pass(2*time.Minute + time.Second)
 		require.Equal(t, int64(1), tries.Load())
 		j.Append(title("a"), nil)
-		time.Sleep(50 * time.Second)
+		await.Pass(50 * time.Second)
 		require.Equal(t, int64(1), tries.Load(), "it isn't tried all the time either")
-		time.Sleep(10 * time.Second)
+		await.Pass(10 * time.Second)
 		require.Equal(t, int64(2), tries.Load())
 		j.Remove()
 		<-j.done

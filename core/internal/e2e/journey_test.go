@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -12,12 +13,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
+	"github.com/Conava/dux-pdf/core/internal/pdftest/await"
 )
 
 type document struct {
@@ -60,16 +61,11 @@ func (a *app) edit(d *document, op map[string]any) map[string]any {
 // No request returns the page list, so it comes from the "doc" event.
 func (a *app) pagesOf(d *document, events <-chan map[string]any) {
 	a.t.Helper()
-	deadline := time.After(time.Minute)
 	for {
-		select {
-		case event := <-events:
-			if event["docId"] == d.id && event["rev"] == d.rev && event["pages"] != nil {
-				d.setPages(event["pages"])
-				return
-			}
-		case <-deadline:
-			a.t.Fatalf("no doc event with the pages of revision %v", d.rev)
+		event := await.Next(a.t, events, fmt.Sprintf("the pages of revision %v", d.rev))
+		if event["docId"] == d.id && event["rev"] == d.rev && event["pages"] != nil {
+			d.setPages(event["pages"])
+			return
 		}
 	}
 }

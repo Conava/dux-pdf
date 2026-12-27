@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"bytes"
+	"fmt"
 	"io/fs"
 	"maps"
 	"os"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/Conava/dux-pdf/core/internal/doc"
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
+	"github.com/Conava/dux-pdf/core/internal/pdftest/await"
 	"github.com/Conava/dux-pdf/core/internal/pdfwrite"
 	"github.com/Conava/dux-pdf/core/internal/recovery"
 )
@@ -43,21 +45,17 @@ type onDisk struct {
 // kept waits until the folder of the document that was opened from path has everything on disk.
 func (a *app) kept(path, password string, want onDisk) string {
 	a.t.Helper()
-	var got onDisk
-	deadline := time.Now().Add(20 * time.Second)
-	for time.Now().Before(deadline) {
+	var found string
+	await.Until(a.t, func() bool {
 		for _, folder := range a.keptFolders() {
-			now, start, ok := readCopy(a.t, folder, password)
-			if ok && start == path {
-				if got = now; got == want {
-					return folder
-				}
+			if now, start, ok := readCopy(a.t, folder, password); ok && start == path && now == want {
+				found = folder
+				return true
 			}
 		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	a.t.Fatalf("on disk is %+v, not %+v", got, want)
-	return ""
+		return false
+	}, fmt.Sprintf("%+v of %s on disk", want, path))
+	return found
 }
 
 // readCopy leaves the folder itself alone, since the app has its lock.
@@ -510,7 +508,7 @@ func TestAKillInTheMiddleOfASave(t *testing.T) {
 			a.kept(path, "", onDisk{changes: 2})
 			_, err := a.conn.Write([]byte(`{"id":99,"method":"doc.save","params":{"docId":"` + d.id + `"}}` + "\n"))
 			require.NoError(t, err)
-			time.Sleep(wait * time.Millisecond)
+			time.Sleep(wait * time.Millisecond) //nolint:forbidigo // picks a moment to kill, and each is right
 			a.kill()
 
 			now, err := os.ReadFile(path)

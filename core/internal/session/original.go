@@ -214,7 +214,7 @@ func FindOriginals(ctx context.Context, found func(*Original)) {
 		return nil
 	}
 	// Two windows that start together must not each get one of two notes about the same file.
-	if err := filelock.Do("originals", patience, take); err != nil {
+	if err := filelock.Do("originals", patience(), take); err != nil {
 		_ = take()
 	}
 	for _, name := range others {

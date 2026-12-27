@@ -10,7 +10,6 @@ import (
 	"sync"
 	"testing"
 	"testing/synctest"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,6 +18,7 @@ import (
 	"github.com/Conava/dux-pdf/core/internal/engine"
 	"github.com/Conava/dux-pdf/core/internal/pathname"
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
+	"github.com/Conava/dux-pdf/core/internal/pdftest/await"
 	"github.com/Conava/dux-pdf/core/internal/recovery"
 )
 
@@ -34,16 +34,16 @@ func keepingStore(t *testing.T, root string) *Store {
 // that isn't there yet, and a journal goes on after it.
 func leftBy(t *testing.T, st, next *Store, root string) *recovery.Folder {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	await.Until(t, func() bool {
 		folders, err := filepath.Glob(filepath.Join(root, "[^.]*"))
 		return err == nil && len(folders) > 0
-	}, time.Minute, 5*time.Millisecond)
+	}, "the folder of the changes")
 	st.Shutdown()
 	var folders []*recovery.Folder
-	require.Eventually(t, func() bool {
+	await.Until(t, func() bool {
 		folders = next.Recovery.Claim(10)
 		return len(folders) > 0
-	}, time.Minute, 5*time.Millisecond)
+	}, "the folder to be free")
 	require.Len(t, folders, 1)
 	return folders[0]
 }
@@ -131,11 +131,15 @@ func TestTheAppDoesNotEndBetweenAWriteAndTheEntryAboutIt(t *testing.T) {
 	go func() { _, err := s.Save(t.Context(), SaveOptions{}); saved <- err }()
 	<-written
 	go func() { defer close(ended); st.Shutdown() }()
-	select {
-	case <-ended:
-		t.Error("the app has ended")
-	case <-time.After(300 * time.Millisecond):
-	}
+	await.Until(t, func() bool {
+		select {
+		case <-ended:
+			return true
+		default:
+			return goroutine("(*Store).Shutdown(")
+		}
+	}, "the shutdown to wait or to end")
+	assert.True(t, goroutine("(*Store).Shutdown(", "sync.(*WaitGroup).Wait"), "the app has ended, or doesn't wait for the save")
 	s.mu.Unlock()
 	require.NoError(t, <-saved)
 	<-ended

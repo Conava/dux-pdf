@@ -2,16 +2,33 @@ package engine
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
-const (
+// Unhurried changes these.
+var (
 	renderLimit   = 10 * time.Second
 	textLimit     = 30 * time.Second
 	assembleLimit = 120 * time.Second
-	stopBefore    = time.Second // how long before its limit a drawing is told to stop
 	widthLimit    = 2 * time.Second
+	startWait     = time.Minute // for a worker to start
 )
+
+// Unhurried makes the time limits of calls so long that only a call that hangs reaches one. It is for tests, whose
+// results must not depend on how fast the machine is, and has to be called before an engine is used.
+func Unhurried() {
+	renderLimit, textLimit, assembleLimit = time.Hour, time.Hour, time.Hour
+	signatureLimit, memoryWait, widthLimit, startWait = time.Hour, time.Hour, time.Hour, time.Hour
+}
+
+const stopBefore = time.Second // how long before its limit a drawing is told to stop
+
+var hurry atomic.Int64
+
+// Hurry cuts the time limit of every call to at most this, until it is called with 0. It is for tests of the limits in
+// an app that is otherwise Unhurried, and safe while calls run.
+func Hurry(most time.Duration) { hurry.Store(int64(most)) }
 
 // guarded adds time limits to it and makes it a Doc.
 type document interface {
@@ -108,6 +125,9 @@ func (w *watchdog) hasExpired() bool {
 
 func limited[T any](w *watchdog, limit time.Duration, call func() (T, error)) (T, error) {
 	var none T
+	if most := time.Duration(hurry.Load()); most > 0 {
+		limit = min(limit, most)
+	}
 	if !w.begin(limit) {
 		return none, errTimeout
 	}

@@ -2,16 +2,18 @@ package desktop
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"net"
 	"testing"
-	"time"
 
 	"github.com/duxlabs-dev/dux-go/ipc"
 	"github.com/godbus/dbus/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/Conava/dux-pdf/core/internal/pdftest/await"
 )
 
 type fakeSettings struct{}
@@ -34,24 +36,29 @@ func TestColorSchemeReachesEverySubscriberThatAsks(t *testing.T) {
 	t.Cleanup(m.Close)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	subscribe := func() *bufio.Scanner {
+	subscribe := func() <-chan []byte {
 		near, far := net.Pipe()
 		t.Cleanup(func() { near.Close(); far.Close() })
-		require.NoError(t, far.SetReadDeadline(time.Now().Add(5*time.Second)))
 		sub := bus.NewSubscriber(ctx, ipc.NewConnWriter(near))
 		sub.Subscribe("colorScheme")
 		go m.Subscribed([]string{"colorScheme"})
-		return bufio.NewScanner(far)
+		lines := make(chan []byte, 100)
+		go func() {
+			for scanner := bufio.NewScanner(far); scanner.Scan(); {
+				lines <- bytes.Clone(scanner.Bytes())
+			}
+		}()
+		return lines
 	}
-	scheme := func(lines *bufio.Scanner) string {
-		require.True(t, lines.Scan(), "no colorScheme event")
+	scheme := func(lines <-chan []byte) string {
+		line := await.Next(t, lines, "a colorScheme event")
 		var event struct {
 			Event string `json:"event"`
 			Data  struct {
 				Scheme string `json:"scheme"`
 			} `json:"data"`
 		}
-		require.NoError(t, json.Unmarshal(lines.Bytes(), &event))
+		require.NoError(t, json.Unmarshal(line, &event))
 		require.Equal(t, "colorScheme", event.Event)
 		return event.Data.Scheme
 	}
@@ -60,9 +67,5 @@ func TestColorSchemeReachesEverySubscriberThatAsks(t *testing.T) {
 	assert.Equal(t, "dark", scheme(first), "the first answer of the portal")
 
 	second := subscribe()
-	go func() {
-		for first.Scan() {
-		}
-	}()
 	assert.Equal(t, "dark", scheme(second), "the known preference")
 }

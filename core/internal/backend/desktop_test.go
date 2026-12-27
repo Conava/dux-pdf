@@ -12,16 +12,21 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Conava/dux-pdf/core/internal/desktop"
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
+	"github.com/Conava/dux-pdf/core/internal/pdftest/await"
 	"github.com/Conava/dux-pdf/core/internal/windows"
 	"github.com/duxlabs-dev/dux-go/ipc"
 	"github.com/godbus/dbus/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// Only a socket that never answers takes this long.
+const socketLimit = 5 * time.Minute
 
 // desktopOf is the way to the two things a test can't do to its own process: end it, and hang a drive.
 func desktopOf(t *testing.T, b *Backend) *desktopModule {
@@ -46,7 +51,7 @@ func TestUIRequestsWaitForTheWindowAndArriveInOrder(t *testing.T) {
 	conn, err := net.Dial("unix", socket)
 	require.NoError(t, err)
 	defer conn.Close()
-	require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
+	require.NoError(t, conn.SetDeadline(time.Now().Add(socketLimit)))
 	lines := bufio.NewScanner(conn)
 	require.True(t, lines.Scan(), "capabilities")
 	_, err = conn.Write([]byte(`{"id":1,"method":"subscribe","params":{"topics":["ui"]}}` + "\n"))
@@ -123,7 +128,7 @@ func TestPositionSetWithoutAnIdIsStoredSilently(t *testing.T) {
 	conn, err := net.Dial("unix", b.SocketPath())
 	require.NoError(t, err)
 	defer conn.Close()
-	require.NoError(t, conn.SetDeadline(time.Now().Add(30*time.Second)))
+	require.NoError(t, conn.SetDeadline(time.Now().Add(socketLimit)))
 	lines := bufio.NewScanner(conn)
 	require.True(t, lines.Scan(), "capabilities")
 
@@ -134,10 +139,10 @@ func TestPositionSetWithoutAnIdIsStoredSilently(t *testing.T) {
 	_, err = conn.Write(append(raw, '\n'))
 	require.NoError(t, err)
 
-	require.Eventually(t, func() bool {
+	await.Until(t, func() bool {
 		at, ok := storedPosition(path)
 		return ok && at == desktop.Position{Page: 4, Y: 12, Zoom: 1.25}
-	}, 10*time.Second, 50*time.Millisecond)
+	}, "the position on disk")
 	_, err = conn.Write([]byte(`{"id":7,"method":"ping"}` + "\n"))
 	require.NoError(t, err)
 	require.True(t, lines.Scan())
@@ -158,12 +163,7 @@ func TestQuitSavesWhatIsWaitingFirst(t *testing.T) {
 
 	assert.Equal(t, true, call(t, b, "ui.quit", map[string]any{"confirmed": true})["ok"])
 
-	select {
-	case written := <-saved:
-		assert.True(t, written)
-	case <-time.After(5 * time.Second):
-		t.Fatal("not terminated")
-	}
+	assert.True(t, await.Next(t, saved, "the end of the app"))
 }
 
 func TestAWindowStartsWithTheFilesItWasStartedFor(t *testing.T) {
@@ -171,12 +171,8 @@ func TestAWindowStartsWithTheFilesItWasStartedFor(t *testing.T) {
 	b := startBackend(t)
 	assert.Empty(t, os.Getenv(OpenEnv), "the next window would open them too")
 
-	select {
-	case event := <-events(t, b, "ui"):
-		assert.Equal(t, map[string]any{"action": "open", "paths": []any{"/a.pdf"}, "new": false, "n": float64(1)}, event)
-	case <-time.After(5 * time.Second):
-		t.Fatal("no request")
-	}
+	assert.Equal(t, map[string]any{"action": "open", "paths": []any{"/a.pdf"}, "new": false, "n": float64(1)},
+		await.Next(t, events(t, b, "ui"), "the request"))
 }
 
 func TestEveryMethodIsDescribedAndNoOtherServed(t *testing.T) {
@@ -197,22 +193,27 @@ func TestEveryMethodIsDescribedAndNoOtherServed(t *testing.T) {
 	assert.Contains(t, resp.Error, "unknown method")
 }
 
+// On the virtual clock, so the file that answers is in time on every machine.
 func TestADriveThatHangsDoesNotHideWhatIsOpen(t *testing.T) {
-	b := startBackend(t)
-	hangs := make(chan struct{})
-	t.Cleanup(func() { close(hangs) })
-	desktopOf(t, b).file = func(path string) string {
-		if path == "/drive/a.pdf" {
-			<-hangs
-		}
-		return path
-	}
-	began := time.Now()
+	synctest.Test(t, func(t *testing.T) {
+		hangs := make(chan struct{})
+		defer close(hangs)
+		usual := windows.Patience
+		windows.Patience = func(string) time.Duration { return windows.AnswerLimit }
+		defer func() { windows.Patience = usual }()
+		m := &desktopModule{socket: func() string { return "" }, file: func(path string) string {
+			if path == "/drive/a.pdf" {
+				<-hangs
+			}
+			return path
+		}}
+		began := time.Now()
 
-	answer := call(t, b, "ui.reveal", map[string]any{"paths": []string{"/drive/a.pdf", "/b.pdf"}})
+		open := m.openFiles([]string{"/drive/a.pdf", "/b.pdf"})
 
-	assert.Equal(t, []any{"/b.pdf"}, answer["revealed"])
-	assert.Less(t, time.Since(began), windows.AnswerLimit)
+		assert.Equal(t, map[string]string{"/b.pdf": "/b.pdf"}, open)
+		assert.Less(t, time.Since(began), windows.AnswerLimit, "the caller has not given up yet") //nolint:forbidigo // the virtual clock of synctest
+	})
 }
 
 type lookAlike struct {
@@ -260,6 +261,7 @@ func contents(t *testing.T, dir string) map[string]string {
 
 func TestFilesWithLookAlikeNamesAreToldApart(t *testing.T) {
 	t.Setenv(OpenEnv, `{"paths":["file:///d/a%20b.pdf"]}`)
+	// The files are looked up in time, however slow the machine is.
 	b := startBackend(t)
 	shown := events(t, b, "ui")
 	opening := func(n float64, paths ...any) map[string]any {
@@ -295,7 +297,7 @@ func TestFilesWithLookAlikeNamesAreToldApart(t *testing.T) {
 		}
 		return paths
 	}
-	require.Eventually(t, func() bool { return len(recent()) == 3 }, 20*time.Second, 20*time.Millisecond)
+	await.Until(t, func() bool { return len(recent()) == 3 }, "the three recent files")
 	assert.ElementsMatch(t, []any{files[0].text, files[1].text, files[2].text}, recent())
 	ok(t, b, "recent.remove", map[string]any{"path": files[0].text})
 	assert.ElementsMatch(t, []any{files[1].text, files[2].text}, recent())
@@ -415,13 +417,7 @@ func uiEvents(t *testing.T, b *Backend) func() map[string]any {
 	ch := events(t, b, "ui")
 	return func() map[string]any {
 		t.Helper()
-		select {
-		case event := <-ch:
-			return event
-		case <-time.After(5 * time.Second):
-			t.Fatal("no ui event")
-			return nil
-		}
+		return await.Next(t, ch, "a ui event")
 	}
 }
 
@@ -444,21 +440,13 @@ func TestAQuitIsRefusedWhenTheWindowHasNotSeenTheLastRequest(t *testing.T) {
 	assert.Equal(t, "open", opened["action"])
 	assert.Equal(t, opened["n"], refused["n"])
 	assert.Greater(t, opened["n"].(float64), first)
-	select {
-	case answer := <-waiting:
-		assert.Equal(t, "CANCELED", answer["code"], "whoever waits for the quit hears that it won't come")
-	case <-time.After(5 * time.Second):
-		t.Fatal("the quit that waits got no answer")
-	}
+	answer := await.Next(t, waiting, "the answer to the quit that waits")
+	assert.Equal(t, "CANCELED", answer["code"], "whoever waits for the quit hears that it won't come")
 	assert.Empty(t, ended)
 	require.FileExists(t, b.SocketPath())
 
 	assert.Equal(t, true, call(t, b, "ui.quit", map[string]any{"confirmed": true, "seen": opened["n"]})["ok"])
-	select {
-	case <-ended:
-	case <-time.After(5 * time.Second):
-		t.Fatal("not terminated")
-	}
+	await.Next(t, ended, "the end of the app")
 }
 
 func TestAWindowThatAgreedToQuitTakesNothingMore(t *testing.T) {

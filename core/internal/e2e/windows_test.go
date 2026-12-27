@@ -4,12 +4,12 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
+	"github.com/Conava/dux-pdf/core/internal/pdftest/await"
 )
 
 func twoWindows(t *testing.T) (one, two *app, path string) {
@@ -23,24 +23,14 @@ func twoWindows(t *testing.T) (one, two *app, path string) {
 
 func next(t *testing.T, events <-chan map[string]any) map[string]any {
 	t.Helper()
-	select {
-	case event := <-events:
-		return event
-	case <-time.After(10 * time.Second):
-		t.Fatal("no event")
-		return nil
-	}
+	return await.Next(t, events, "an event")
 }
 
 // It ends by a signal here, because nothing supervises it.
 func (a *app) hasEnded() {
 	a.t.Helper()
-	select {
-	case <-a.exited:
-		a.done = true
-	case <-time.After(10 * time.Second):
-		a.t.Fatal("the app is still there")
-	}
+	await.Next(a.t, a.exited, "the app to end")
+	a.done = true
 }
 
 func (a *app) rotate(doc map[string]any) {

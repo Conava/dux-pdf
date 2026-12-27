@@ -12,13 +12,13 @@ import (
 	"sync"
 	"syscall"
 	"testing"
-	"time"
 	"weak"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
+	"github.com/Conava/dux-pdf/core/internal/pdftest/await"
 )
 
 // Compiling PDFium takes 2 s, so the tests share the result.
@@ -27,6 +27,7 @@ var compiled string
 func TestMain(m *testing.M) {
 	own, _ := os.MkdirTemp("", "dpdf-engine")
 	compiled = pdftest.CompileCache(own)
+	Unhurried()
 	code := m.Run()
 	os.RemoveAll(own)
 	os.Exit(code)
@@ -290,7 +291,7 @@ func TestAWorkerThatEndedDoesNotKeepTheFile(t *testing.T) {
 			end(inst, d)
 			return weak.Make(reader), inst
 		}()
-		assert.Eventually(t, func() bool { goruntime.GC(); return file.Value() == nil }, 5*time.Second, 10*time.Millisecond, name)
+		await.Until(t, func() bool { goruntime.GC(); return file.Value() == nil }, "the file to be let go: "+name)
 		goruntime.KeepAlive(inst)
 	}
 
@@ -304,15 +305,19 @@ func TestAWorkerThatEndedDoesNotKeepTheFile(t *testing.T) {
 		d, err := inst.open(src)
 		require.NoError(t, err)
 		page := guarded{open: func() (document, error) { return d, nil }, dog: newWatchdog()}
-		time.AfterFunc(300*time.Millisecond, inst.interrupt)
+		end := onCheckpoint(t, inst, func(n int) {
+			if n == 1000 {
+				inst.interrupt()
+			}
+		})
 		err = page.Render(RenderRequest{W: 595, H: 842, Width: 595, Height: 842}, make([]byte, 595*842*4))
+		end()
 		require.Error(t, err)
 		require.True(t, inst.broken())
 		inst.kill()
 		return weak.Make(reader)
 	}()
-	assert.Eventually(t, func() bool { goruntime.GC(); return file.Value() == nil }, 5*time.Second, 10*time.Millisecond,
-		"drawing cut off")
+	await.Until(t, func() bool { goruntime.GC(); return file.Value() == nil }, "the file of the drawing cut off to be let go")
 }
 
 func TestOnlyTheExpectedModuleGetsCheckpoints(t *testing.T) {

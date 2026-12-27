@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
+	"github.com/Conava/dux-pdf/core/internal/pdftest/await"
 )
 
 func TestAStartSaysWhereTheOriginalOfAnInterruptedSaveIsUntilThatWasRead(t *testing.T) {
@@ -28,13 +29,7 @@ func TestAStartSaysWhereTheOriginalOfAnInterruptedSaveIsUntilThatWasRead(t *test
 
 	told := func(b *Backend) map[string]any {
 		t.Helper()
-		select {
-		case event := <-events(t, b, "original"):
-			return event
-		case <-time.After(time.Minute):
-			t.Fatal("no message")
-		}
-		return nil
+		return next(t, events(t, b, "original"))
 	}
 	event := told(b)
 	assert.Equal(t, []any{path, kept}, []any{event["path"], event["kept"]})
@@ -46,16 +41,22 @@ func TestAStartSaysWhereTheOriginalOfAnInterruptedSaveIsUntilThatWasRead(t *test
 	ok(t, b, "original.told", map[string]any{"id": event["id"]})
 	assert.Equal(t, "NOTFOUND", call(t, b, "original.told", map[string]any{"id": event["id"]})["code"])
 	for range 2 {
-		select {
-		case event := <-events(t, b, "original"):
-			t.Fatalf("another message: %v", event)
-		case <-time.After(300 * time.Millisecond):
-		}
+		assert.Empty(t, messages(t, b), "another message")
 		b = again(t, b)
 	}
 	data, err := os.ReadFile(kept)
 	require.NoError(t, err)
 	assert.Equal(t, "the original", string(data))
+}
+
+// messages subscribes as an interface does and returns what it is told until the search for originals has ended.
+func messages(t *testing.T, b *Backend) []map[string]any {
+	t.Helper()
+	_, heard := listen(t, b, "original")
+	await.Until(t, func() bool {
+		return !running("handleSubscribe") && !running("originalModule).Subscribed")
+	}, "the search for originals to end")
+	return heard()
 }
 
 // leaveOriginal is what a save of path leaves when a crash cuts it off.
@@ -100,12 +101,7 @@ func TestAnOriginalIsPutBackOverTheSocket(t *testing.T) {
 	assert.Equal(t, "the original", string(data))
 	assert.Equal(t, "NOTFOUND", call(t, b, "original.restore", map[string]any{"id": event["id"]})["code"])
 	b = again(t, b)
-	told = events(t, b, "original")
-	select {
-	case event := <-told:
-		t.Fatalf("another message: %v", event)
-	case <-time.After(300 * time.Millisecond):
-	}
+	assert.Empty(t, messages(t, b), "another message")
 	b.Close()
 
 	require.NoError(t, os.Remove(path))
@@ -134,11 +130,7 @@ func TestAFileWhoseSavingWasCutOffTwiceHasOneMessage(t *testing.T) {
 	assert.Equal(t, "the original", read(t, path))
 	assert.Equal(t, "cut", read(t, second))
 	b = again(t, b)
-	select {
-	case event := <-events(t, b, "original"):
-		t.Fatalf("another message: %v", event)
-	case <-time.After(300 * time.Millisecond):
-	}
+	assert.Empty(t, messages(t, b), "another message")
 }
 
 func TestAStartDeletesWhatTheUserHasKnownOfForAMonth(t *testing.T) {
@@ -149,8 +141,7 @@ func TestAStartDeletesWhatTheUserHasKnownOfForAMonth(t *testing.T) {
 	event := next(t, events(t, b, "original"))
 	ok(t, b, "original.told", map[string]any{"id": event["id"]})
 	b = again(t, b)
-	events(t, b, "original")
-	time.Sleep(300 * time.Millisecond)
+	assert.Empty(t, messages(t, b))
 	assert.FileExists(t, kept)
 
 	long := time.Now().Add(-31 * 24 * time.Hour)
@@ -158,11 +149,8 @@ func TestAStartDeletesWhatTheUserHasKnownOfForAMonth(t *testing.T) {
 		require.NoError(t, os.Chtimes(file, long, long))
 	}
 	b = again(t, b)
-	events(t, b, "original")
-	require.Eventually(t, func() bool {
-		_, err := os.Lstat(filepath.Dir(kept))
-		return os.IsNotExist(err)
-	}, time.Minute, 10*time.Millisecond)
+	assert.Empty(t, messages(t, b))
+	assert.NoDirExists(t, filepath.Dir(kept))
 }
 
 func read(t *testing.T, path string) string {

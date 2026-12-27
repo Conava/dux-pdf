@@ -43,9 +43,17 @@ type name struct {
 	base   string
 }
 
+type timer interface {
+	Stop() bool
+	Reset(time.Duration) bool
+}
+
+// Only tests change it.
+var afterFunc = func(d time.Duration, f func()) timer { return time.AfterFunc(d, f) }
+
 type file struct {
 	names []name
-	timer *time.Timer // nil until Add is done
+	timer timer // nil until Add is done
 }
 
 // Add calls changed each time one of the paths, which are names of one file, was written or replaced. The first call
@@ -70,7 +78,7 @@ func (w *Watcher) Add(changed func(), paths ...string) (stop func(), err error) 
 	if w.closed {
 		return nil, errClosed
 	}
-	f.timer = time.AfterFunc(Quiet, changed)
+	f.timer = afterFunc(Quiet, changed)
 	return func() { w.remove(f) }, nil
 }
 

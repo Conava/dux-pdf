@@ -8,8 +8,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
-	"time"
 
 	"github.com/pdfcpu/pdfcpu/pkg/filter"
 	"github.com/stretchr/testify/assert"
@@ -17,6 +17,7 @@ import (
 
 	"github.com/Conava/dux-pdf/core/internal/doc"
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
+	"github.com/Conava/dux-pdf/core/internal/pdftest/await"
 )
 
 func TestAFileThatUnfoldsIsRefusedBeforeItTakesMemory(t *testing.T) {
@@ -35,23 +36,50 @@ func TestAFileThatUnfoldsIsRefusedBeforeItTakesMemory(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var before, after runtime.MemStats
+			runtime.GC() // what others left would raise what the watch over the heap allows
 			runtime.ReadMemStats(&before)
-			start := time.Now()
 			_, err := Inspect(t.Context(), bytes.NewReader(data), "")
 			runtime.ReadMemStats(&after)
 			allocated := (after.TotalAlloc - before.TotalAlloc) >> 20
-			t.Logf("%d KB, %v, %d MB allocated in total: %v", len(data)>>10, time.Since(start), allocated, err)
+			t.Logf("%d KB, %d MB allocated in total: %v", len(data)>>10, allocated, err)
 			assert.ErrorIs(t, err, ErrTooLarge)
 			assert.Less(t, allocated, uint64(900))
 		})
 	}
 }
 
+// endsOnDemand is a request that says when somebody starts to watch for its end.
+type endsOnDemand struct {
+	context.Context
+	once          sync.Once
+	watched, done chan struct{}
+}
+
+func (c *endsOnDemand) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.watched) })
+	return c.done
+}
+
+func (c *endsOnDemand) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
 func TestOneFileAtATimeIsParsed(t *testing.T) {
 	parsing <- struct{}{}
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
-	defer cancel()
-	_, err := Inspect(ctx, section(pdftest.Text(1)), "")
+	ctx := &endsOnDemand{Context: t.Context(), watched: make(chan struct{}), done: make(chan struct{})}
+	refused := make(chan error, 1)
+	go func() {
+		_, err := Inspect(ctx, section(pdftest.Text(1)), "")
+		refused <- err
+	}()
+	await.Next(t, ctx.watched, "it to wait for its turn")
+	close(ctx.done)
+	err := await.Next(t, refused, "it to give up")
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.NotErrorIs(t, err, ErrTooLarge)
 	<-parsing

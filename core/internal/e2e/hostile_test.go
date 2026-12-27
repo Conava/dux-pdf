@@ -16,11 +16,18 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
+	"github.com/Conava/dux-pdf/core/internal/pdftest/await"
 )
 
 const memoryLimit = 1500 << 20
 
 const anyOutcome = "any"
+
+// A collection gets no more than this part of the work that a slow page takes.
+const shareOfOneCollection = 4
+
+// This much of a slow page is enough to see that; drawing all of it takes until the time limit.
+const enoughWork = 3 * time.Second
 
 var refusals = []string{"DAMAGED", "NOTPDF", "PASSWORD", "TOOLARGE", "TOOMANY", "TIMEOUT"}
 
@@ -64,22 +71,19 @@ func (p *pictures) want(a *app, d *document, revs []float64, scale float64) int 
 	return len(pages)
 }
 
-func (p *pictures) wait(t *testing.T, docID string, count int, limit time.Duration) []map[string]any {
+func (p *pictures) wait(t *testing.T, docID string, count int) []map[string]any {
 	t.Helper()
-	deadline := time.After(limit)
 	for len(p.got[docID]) < count {
-		select {
-		case event := <-p.events:
-			id := event["docId"].(string)
-			for _, image := range event["images"].([]any) {
-				p.got[id] = append(p.got[id], image.(map[string]any))
-			}
-		case <-deadline:
-			t.Errorf("%s: %d of %d pictures or errors after %v", docID, len(p.got[docID]), count, limit)
-			return p.got[docID]
-		}
+		p.take(await.Next(t, p.events, fmt.Sprintf("%d pictures or errors of %s", count, docID)))
 	}
 	return p.got[docID]
+}
+
+func (p *pictures) take(event map[string]any) {
+	id := event["docId"].(string)
+	for _, image := range event["images"].([]any) {
+		p.got[id] = append(p.got[id], image.(map[string]any))
+	}
 }
 
 func revsOf(result map[string]any) []float64 {
@@ -101,12 +105,10 @@ func openHostileSet(t *testing.T, set []hostile) {
 		t.Helper()
 		// A new scale every time, so that nothing comes from the cache.
 		scale += 0.03
-		start := time.Now()
 		n := p.want(a, healthy, healthyRevs, scale)
-		for _, image := range p.wait(t, healthy.id, n, 30*time.Second) {
+		for _, image := range p.wait(t, healthy.id, n) {
 			require.Nil(t, image["error"], "the healthy document: %v", image["error"])
 		}
-		t.Logf("healthy document rendered in %v", time.Since(start).Round(time.Millisecond))
 	}
 	stillRenders(t)
 
@@ -114,13 +116,17 @@ func openHostileSet(t *testing.T, set []hostile) {
 		t.Run(file.name, func(t *testing.T) {
 			a.t = t
 			path := write(t, filepath.Join(dir, fmt.Sprintf("%d.pdf", i)), file.data)
-			start := time.Now()
+			// A file that may be refused may also take longer than any limit, so it gets a short one. What must
+			// succeed, like the healthy document, is only asked for with the long one.
+			if file.want == anyOutcome {
+				a.hurry()
+			}
 			result := a.call("doc.open", map[string]any{"path": path})
 			outcome := "ok"
 			if result["ok"] != true {
 				outcome = result["code"].(string)
 			}
-			t.Logf("open: %s after %v", outcome, time.Since(start).Round(time.Millisecond))
+			t.Logf("open: %s", outcome)
 			switch file.want {
 			case anyOutcome:
 				if outcome != "ok" {
@@ -135,26 +141,30 @@ func openHostileSet(t *testing.T, set []hostile) {
 				outcome = "ok"
 			}
 			if outcome != "ok" {
+				a.unhurry()
 				stillRenders(t)
 				return
 			}
 			d := opened(result)
+			a.hurry()
 			n := 0
 			if len(d.pages) > 0 {
 				n = p.want(a, d, revsOf(result), 2)
 			}
-			stillRenders(t)
 			var drawn, failed []string
-			for _, image := range p.wait(t, d.id, n, 2*time.Minute) {
+			for _, image := range p.wait(t, d.id, n) {
 				if image["error"] != nil {
 					failed = append(failed, fmt.Sprint(image["error"]))
 				} else {
 					drawn = append(drawn, image["page"].(string))
 				}
 			}
-			t.Logf("%d pages, %d pictures, errors %v, after %v",
-				len(d.pages), len(drawn), failed, time.Since(start).Round(time.Millisecond))
+			t.Logf("%d pages, %d pictures, errors %v", len(d.pages), len(drawn), failed)
+			a.unhurry()
+			stillRenders(t)
+			a.hurry()
 			use(a, d)
+			a.unhurry()
 			stillRenders(t)
 			t.Logf("peak memory %d MB", a.peakMemory()>>20)
 		})
@@ -344,19 +354,20 @@ func TestAStuckPageLeavesTheHealthyDocumentAnswering(t *testing.T) {
 	healthy, healthyRevs := opened(answer), revsOf(answer)
 	answer = a.must("doc.open", map[string]any{"path": write(t, filepath.Join(dir, "slow.pdf"), slowPage())})
 	stuck := opened(answer)
+	a.hurry()
 	n := p.want(a, stuck, revsOf(answer), 2)
-	for _, image := range p.wait(t, stuck.id, n, 30*time.Second) {
+	for _, image := range p.wait(t, stuck.id, n) {
 		require.Equal(t, "TIMEOUT", image["error"])
 	}
+	a.unhurry()
 
 	// The calls that hang stay on their workers. Reading all the text allocates enough to start a garbage
 	// collection, which has to stop every goroutine.
-	a.limit = 30 * time.Second
 	for range 3 {
 		a.must("text.copy", map[string]any{"docId": healthy.id, "all": true})
 	}
 	n = p.want(a, healthy, healthyRevs, 1.5)
-	for _, image := range p.wait(t, healthy.id, n, 30*time.Second) {
+	for _, image := range p.wait(t, healthy.id, n) {
 		require.Nil(t, image["error"])
 	}
 	a.call("page.info", map[string]any{"docId": stuck.id, "page": stuck.pages[0]})
@@ -367,47 +378,9 @@ func zeros(megabytes int) string {
 	return string(pdftest.Deflate(make([]byte, megabytes<<20)))
 }
 
-// pinging asks for an answer that takes no work, again and again until stop, which returns the longest wait. On a busy
-// machine only a frozen app makes it wait for long.
-func pinging(a *app) (stop func() time.Duration) {
-	a.t.Helper()
-	conn, lines := a.dial()
-	done, ended := make(chan struct{}), make(chan error, 1)
-	var longest time.Duration
-	go func() {
-		for {
-			select {
-			case <-done:
-				ended <- nil
-				return
-			case <-time.After(5 * time.Millisecond):
-			}
-			asked := time.Now()
-			_, err := conn.Write([]byte(`{"id":1,"method":"ping"}` + "\n"))
-			if err == nil {
-				_, err = lines.ReadBytes('\n')
-			}
-			if err != nil {
-				ended <- err
-				return
-			}
-			longest = max(longest, time.Since(asked))
-		}
-	}()
-	return func() time.Duration {
-		a.t.Helper()
-		close(done)
-		require.NoError(a.t, <-ended)
-		return longest
-	}
-}
-
+// A garbage collection stops every goroutine, and it can't stop one inside WebAssembly. So without checkpoints in there
+// a collection that comes during a long call ends only when that call does, and the whole app waits for it.
 func TestNoCallIntoPDFiumFreezesTheApp(t *testing.T) {
-	// Under the race detector the waits aren't judged, so it only has to see the two kinds of calls side by side.
-	window := 4 * time.Second
-	if pdftest.RaceDetector {
-		window = time.Second
-	}
 	var lines strings.Builder
 	for i := range 400_000 {
 		fmt.Fprintf(&lines, " %d %d l", i*7919%595, i*104729%842)
@@ -429,17 +402,24 @@ func TestNoCallIntoPDFiumFreezesTheApp(t *testing.T) {
 			dir := t.TempDir()
 			healthy := opened(a.must("doc.open", map[string]any{"path": write(t, filepath.Join(dir, "healthy.pdf"), pdftest.Text(100))}))
 			answer := a.must("doc.open", map[string]any{"path": write(t, filepath.Join(dir, "slow.pdf"), data)})
-			p.want(a, opened(answer), revsOf(answer), 2)
-			stop := pinging(a)
-			for start := time.Now(); time.Since(start) < window; {
-				// Reading all the text allocates enough to start a garbage collection.
-				a.must("text.copy", map[string]any{"docId": healthy.id, "all": true})
+			slow := opened(answer)
+			p.want(a, slow, revsOf(answer), 2)
+			// Measured in work done and not in time, which a busy machine stretches. A collection that waits for a call
+			// to end has nearly all of that call's work done during it.
+			var first, last, longest time.Duration
+			for first == 0 || len(p.events) == 0 && last-first < enoughWork {
+				before, after := a.collect()
+				a.call("ping", nil)
+				if first == 0 {
+					first = before
+				}
+				last, longest = after, max(longest, after-before)
+				// Leaves the processor to the drawing. A slower or faster machine only changes the number of rounds.
+				time.Sleep(20 * time.Millisecond) //nolint:forbidigo // the result is the same at any length
 			}
-			longest := stop()
-			t.Logf("longest wait for an answer: %v", longest.Round(time.Millisecond))
-			if !pdftest.RaceDetector {
-				assert.Less(t, longest, 2*time.Second)
-			}
+			t.Logf("of %v of work on the slow page, the longest collection took %v", last-first, longest)
+			assert.Less(t, longest, (last-first)/shareOfOneCollection)
+			a.must("text.copy", map[string]any{"docId": healthy.id, "all": true})
 			a.quit()
 		})
 	}

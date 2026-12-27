@@ -2,6 +2,7 @@ package backend
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"fmt"
@@ -10,19 +11,21 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/duxlabs-dev/dux-go/log"
 	"github.com/hhrutter/tiff"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Conava/dux-pdf/core/internal/engine"
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
 )
 
@@ -802,26 +805,36 @@ func TestAsianTextWithoutItsFontIsDrawn(t *testing.T) {
 	}
 }
 
+// What would make it slow is assembling the file anew, reading other pages or drawing more than the one that is asked for.
 func TestAnEditIsOnScreenAtOnce(t *testing.T) {
 	e := edited(t, startBackend(t), pdftest.Text(500))
 	e.draw(1.5, 200)
-	var took []time.Duration
+	store := storeOf(t, e.b)
+	read, assembled := &atomic.Int64{}, &atomic.Int64{}
+	store.Engine = assembling{boxes{store.Engine, read}, assembled}
 	for i := range 15 {
-		start := time.Now()
 		e.edit(map[string]any{"type": "annot.add", "annots": []any{map[string]any{
 			"page": e.page(200), "kind": "ink", "color": "#ff0000", "width": 2,
 			"strokes": []any{[]any{100, 100 + i*20, 300, 110 + i*20}},
 		}}})
 		page := e.pages[200].([]any)
 		e.look(1.5, []any{map[string]any{"page": page[0], "rev": page[3], "tiles": [][2]int{{0, 0}}}})
-		next(t, e.images)
-		took = append(took, time.Since(start))
+		images := next(t, e.images)["images"].([]any)
+		require.Len(t, images, 1)
+		assert.Equal(t, page[0], images[0].(map[string]any)["page"])
 	}
-	slices.Sort(took)
-	median := took[len(took)/2]
-	t.Logf("from edit to tile: median %v, longest %v", median, took[len(took)-1])
-	// 60 ms on an idle machine; the rest is for a busy one.
-	assert.Less(t, median, 300*time.Millisecond)
+	assert.Zero(t, assembled.Load(), "the file is not put together for an edit")
+	assert.LessOrEqual(t, read.Load(), int64(15), "pages read for 15 edits")
+}
+
+type assembling struct {
+	engine.Engine
+	count *atomic.Int64
+}
+
+func (e assembling) Assemble(ctx context.Context, plan engine.Assembly, w io.Writer) error {
+	e.count.Add(1)
+	return e.Engine.Assemble(ctx, plan, w)
 }
 
 func TestClearingADocumentIsOneStepAndCounts(t *testing.T) {

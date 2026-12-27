@@ -8,7 +8,6 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -383,16 +382,28 @@ func TestTheLastStepsStayHoweverLargeTheyAre(t *testing.T) {
 
 func TestAReplayEndsInTime(t *testing.T) {
 	base := testState(5000)
-	records := make([]Record, 90_000)
+	records := make([]Record, 200)
 	for i := range records {
 		records[i] = Record{Action: ActionApply, Op: &PagesRotate{Pages: []string{base.Pages[i%5000].ID}, By: 90}}
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-	defer cancel()
-	started := time.Now()
-	_, err := Replay(ctx, base, records)
+	ctx := &expiring{Context: t.Context(), left: 100}
+	h, err := Replay(ctx, base, records)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
-	require.Less(t, time.Since(started), 2*time.Second)
+	require.Equal(t, 100, h.Position(), "it went on after the time was over")
+}
+
+// expiring is a request whose time is over once it was asked often enough.
+type expiring struct {
+	context.Context
+	left int
+}
+
+func (c *expiring) Err() error {
+	if c.left == 0 {
+		return context.DeadlineExceeded
+	}
+	c.left--
+	return nil
 }
 
 func TestAChangeThatChangesNothingIsNoStep(t *testing.T) {

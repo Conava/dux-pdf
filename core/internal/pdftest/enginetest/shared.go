@@ -9,11 +9,13 @@ import (
 	"io"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/Conava/dux-pdf/core/internal/engine"
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
+	"github.com/Conava/dux-pdf/core/internal/pdftest/await"
 )
+
+func init() { engine.Unhurried() }
 
 var (
 	mu      sync.Mutex
@@ -51,11 +53,7 @@ func Start(t testing.TB, cache string) engine.Engine {
 		_ = l.Close()
 		done := make(chan struct{})
 		go func() { l.calls.Wait(); close(done) }()
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Error("a call into the shared engine is still running")
-		}
+		await.Next(t, done, "a call into the shared engine to end")
 		// Hiding the window closes every idle worker with its documents.
 		l.Trim(true)
 		l.Trim(false)

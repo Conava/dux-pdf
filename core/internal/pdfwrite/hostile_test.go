@@ -5,6 +5,7 @@ import (
 	"compress/zlib"
 	"context"
 	"fmt"
+	"os"
 	"runtime"
 	"slices"
 	"strings"
@@ -17,21 +18,25 @@ import (
 
 	"github.com/Conava/dux-pdf/core/internal/doc"
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
+	"github.com/Conava/dux-pdf/core/internal/pdftest/await"
 )
 
-// What these tests write is small, and takes less than a second.
-func inTime(t *testing.T, do func()) {
+// Longer than any test runs, however slow the machine is.
+func TestMain(m *testing.M) {
+	parseLimit = time.Hour
+	os.Exit(m.Run())
+}
+
+// ends fails when do never returns. How long it takes depends on the machine, so tests limit what it allocates.
+func ends(t *testing.T, do func()) {
 	t.Helper()
+	runtime.GC() // garbage of other tests would raise what the watch over the heap allows
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		do()
 	}()
-	select {
-	case <-done:
-	case <-time.After(20 * time.Second):
-		t.Fatal("takes too long")
-	}
+	await.Next(t, done, "it to end")
 }
 
 func TestRepetitiveXMPDoesNotHoldUpASave(t *testing.T) {
@@ -53,7 +58,8 @@ func TestRepetitiveXMPDoesNotHoldUpASave(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			data := withXMP(packet)
 			var out []byte
-			inTime(t, func() {
+			// A copy of the packet for each change would take gigabytes.
+			little(t, 200, func() {
 				var err error
 				out, _, err = Append(t.Context(), section(data), "", Changes{Pages: pagesOf(1, Page{Page: &doc.Page{}}), Info: Info{Modified: now}})
 				assert.NoError(t, err)
@@ -99,7 +105,7 @@ func TestRepetitiveLayersDoNotHoldUpASave(t *testing.T) {
 
 	var out []byte
 	from := layered(layers, "/OFF"+repeated(1_000_000)+"/AS[<</Event/View/OCGs"+repeated(1000)+">>]")
-	inTime(t, func() {
+	little(t, 1500, func() {
 		var err error
 		out, err = insert(from)
 		assert.NoError(t, err)
@@ -113,7 +119,7 @@ func TestRepetitiveLayersDoNotHoldUpASave(t *testing.T) {
 	assert.Equal(t, once, config["OFF"])
 	assert.Equal(t, once, config["AS"].(types.Array)[0].(types.Dict)["OCGs"])
 	uses := "/AS[" + strings.Repeat(fmt.Sprintf("<</Event/View/OCGs %d 0 R>>", 4+layers), 100) + "]"
-	inTime(t, func() {
+	little(t, 1500, func() {
 		_, err := insert(layered(layers, uses, repeated(200_000)))
 		assert.ErrorIs(t, err, ErrTooLarge)
 	})
@@ -179,7 +185,7 @@ func little(t *testing.T, most uint64, do func()) {
 	t.Helper()
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	inTime(t, do)
+	ends(t, do)
 	runtime.ReadMemStats(&after)
 	if pdftest.RaceDetector {
 		return // the race detector allocates by itself
@@ -255,7 +261,7 @@ func TestWhatIsReferredToTwiceIsWrittenOnlySoOften(t *testing.T) {
 		heapGrowth = 32 << 20
 		t.Cleanup(func() { heapGrowth = usual })
 		// How much it allocates until then depends on the load.
-		inTime(t, func() {
+		ends(t, func() {
 			_, err := Inspect(t.Context(), section(data), "")
 			assert.ErrorIs(t, err, ErrTooLarge)
 		})
@@ -403,9 +409,7 @@ func TestAnOddTableIsAccepted(t *testing.T) {
 }
 
 func TestMemoryThatRunsOutAtTheLastMomentIsStillAnError(t *testing.T) {
-	inTime(t, func() {
-		// Garbage of other tests would count as taken already, and freeing it would hide what is taken here.
-		runtime.GC()
+	ends(t, func() {
 		var taken []byte
 		_, err := watchHeap(t.Context(), 0, func(ctx context.Context) (*int, error) {
 			taken = make([]byte, 64<<20)

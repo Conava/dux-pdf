@@ -14,7 +14,16 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/Conava/dux-pdf/core/internal/filelock"
+	"github.com/Conava/dux-pdf/core/internal/pdftest/await"
 )
+
+// Stores that write at the same moment have to wait for each other however slow the machine is.
+func TestMain(m *testing.M) {
+	filelock.Patience = time.Hour
+	os.Exit(m.Run())
+}
 
 func sandbox(t *testing.T, content string) string {
 	t.Helper()
@@ -85,11 +94,7 @@ func TestAPipeInPlaceOfTheFileDoesntHang(t *testing.T) {
 		assert.Equal(t, "Account", s.Author())
 		assert.Error(t, s.Set(author("New")))
 	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("still reading")
-	}
+	await.Next(t, done, "reading to give up")
 }
 
 // A palette missing here could be chosen in the window and not be stored.

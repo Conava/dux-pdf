@@ -20,6 +20,7 @@ import (
 
 	"github.com/Conava/dux-pdf/core/internal/filelock"
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
+	"github.com/Conava/dux-pdf/core/internal/pdftest/await"
 )
 
 func TestOnlyAFileThatNeedsItsPasswordIsProtected(t *testing.T) {
@@ -161,11 +162,8 @@ func TestTwoWindowsNeverSaveOneFileAtOnce(t *testing.T) {
 		_, err := b.Save(t.Context(), SaveOptions{})
 		other <- err
 	}()
-	select {
-	case err := <-other:
-		other <- err
-	case <-time.After(500 * time.Millisecond):
-	}
+	// Until the other save waits for the lock, or did not have to.
+	await.Until(t, func() bool { return len(other) > 0 || goroutine("filelock.hold(", "[sleep") }, "the other save")
 	close(move)
 	assert.NoError(t, <-results)
 	assert.Equal(t, CodeChanged, code(<-other))
@@ -174,8 +172,9 @@ func TestTwoWindowsNeverSaveOneFileAtOnce(t *testing.T) {
 }
 
 func TestAFileAnotherWindowKeepsSavingIsNotWritten(t *testing.T) {
-	patience = 50 * time.Millisecond
-	t.Cleanup(func() { patience = filelock.Patience })
+	usual := patience
+	patience = func() time.Duration { return 50 * time.Millisecond }
+	t.Cleanup(func() { patience = usual })
 	st := saveStore(t)
 	s := openEditing(t, st, pdftest.Text(1), "")
 	path := s.Snapshot().Path
@@ -186,7 +185,7 @@ func TestAFileAnotherWindowKeepsSavingIsNotWritten(t *testing.T) {
 			require.NoError(t, os.Link(path, twin))
 		}
 		before := contents(t, path)
-		require.NoError(t, filelock.Do(lockName(path), patience, func() error {
+		require.NoError(t, filelock.Do(lockName(path), patience(), func() error {
 			_, err := s.Save(t.Context(), SaveOptions{Overwrite: true})
 			assert.Equal(t, CodeChanged, code(err))
 			return nil
@@ -207,12 +206,7 @@ func TestAnOpenThatHangsDoesNotHoldUpASave(t *testing.T) {
 		_, err := s.Save(t.Context(), SaveOptions{})
 		saved <- err
 	}()
-	select {
-	case err := <-saved:
-		assert.NoError(t, err)
-	case <-time.After(10 * time.Second):
-		t.Error("the save waits for the open")
-	}
+	assert.NoError(t, await.Next(t, saved, "a save that doesn't wait for the open"))
 	st.adding.Unlock()
 }
 
@@ -531,11 +525,7 @@ func TestAWriteThatHangsOnlyHoldsUpItsOwnFile(t *testing.T) {
 				_, err = other.Save(t.Context(), SaveOptions{Path: path})
 				assert.Equal(t, CodeInvalid, code(err))
 			}()
-			select {
-			case <-meanwhile:
-			case <-time.After(10 * time.Second):
-				t.Error("another file waits for the write")
-			}
+			await.Next(t, meanwhile, "another file while this one is written")
 			close(answer)
 			assert.NoError(t, <-written)
 			<-meanwhile

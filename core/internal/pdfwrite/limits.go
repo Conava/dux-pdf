@@ -25,8 +25,6 @@ import (
 var ErrTooLarge = errors.New("the file unfolds into too much")
 
 const (
-	parseLimit = time.Minute
-
 	// What a file may contain, on top of a share of its size. objectLimit allows an object for every 4 bytes, and real
 	// files have at least 88 bytes for each.
 	fewObjects  = 20_000
@@ -67,6 +65,9 @@ type source interface {
 	io.ReaderAt
 	Size() int64
 }
+
+// Only tests change it.
+var parseLimit = time.Minute
 
 // pdfcpu needs many times the size of a file, so this package runs one operation at a time.
 var parsing = make(chan struct{}, 1)

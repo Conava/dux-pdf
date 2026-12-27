@@ -520,7 +520,7 @@ func TestDamagedContentsNamesAndLabelsKeepNoDocumentFromBeingSaved(t *testing.T)
 		"names of names":         paged(3, "/Names<</Dests<</Names[(a)(a)(b)<</D(b)>>]>>>>", map[int]string{1: linksTo("/Dest(a)", "/A<</S/GoTo/D(b)>>")}),
 	} {
 		t.Run(name, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) //nolint:forbidigo // only a loop that never ends takes this long
 			defer cancel()
 			st := saveStore(t)
 			s := openEditing(t, st, data, "")

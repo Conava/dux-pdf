@@ -12,7 +12,8 @@ import (
 	"github.com/duxlabs-dev/dux-go/paths"
 )
 
-const Patience = 5 * time.Second
+// Patience is how long the usual caller waits for another. Only tests change it.
+var Patience = 5 * time.Second
 
 const retryPeriod = 5 * time.Millisecond
 

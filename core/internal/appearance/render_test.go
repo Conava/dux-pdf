@@ -124,6 +124,8 @@ func inPDFium(t testing.TB, p page, data, layer []byte) image.Image {
 	document := openPDF(t, data)
 	loaded, err := viewer.FPDF_LoadPage(&requests.FPDF_LoadPage{Document: document})
 	require.NoError(t, err)
+	// The viewer lives as long as the tests, so what stays open adds up until it has no memory left.
+	defer func() { _, _ = viewer.FPDF_ClosePage(&requests.FPDF_ClosePage{Page: loaded.Page}) }()
 	sheet := requests.Page{ByReference: &loaded.Page}
 	if layer != nil {
 		made, err := viewer.FPDF_NewXObjectFromPage(&requests.FPDF_NewXObjectFromPage{Destination: document, Source: openPDF(t, layer)})
@@ -141,6 +143,7 @@ func inPDFium(t testing.TB, p page, data, layer []byte) image.Image {
 	w, h := int(width*pixelsPerPoint), int(height*pixelsPerPoint)
 	bitmap, err := viewer.FPDFBitmap_Create(&requests.FPDFBitmap_Create{Width: w, Height: h})
 	require.NoError(t, err)
+	defer func() { _, _ = viewer.FPDFBitmap_Destroy(&requests.FPDFBitmap_Destroy{Bitmap: bitmap.Bitmap}) }()
 	_, err = viewer.FPDFBitmap_FillRect(&requests.FPDFBitmap_FillRect{Bitmap: bitmap.Bitmap, Width: w, Height: h, Color: 0xffffffff})
 	require.NoError(t, err)
 	_, err = viewer.FPDF_RenderPageBitmap(&requests.FPDF_RenderPageBitmap{
@@ -149,6 +152,8 @@ func inPDFium(t testing.TB, p page, data, layer []byte) image.Image {
 	require.NoError(t, err)
 	pixels, err := viewer.FPDFBitmap_GetBuffer(&requests.FPDFBitmap_GetBuffer{Bitmap: bitmap.Bitmap})
 	require.NoError(t, err)
+	// PDFium out of memory reports no error and gives no bitmap.
+	require.Len(t, pixels.Buffer, 4*w*h)
 	picture := image.NewRGBA(image.Rect(0, 0, w, h))
 	for i := 0; i < len(picture.Pix); i += 4 {
 		picture.Pix[i], picture.Pix[i+1], picture.Pix[i+2], picture.Pix[i+3] = pixels.Buffer[i+2], pixels.Buffer[i+1], pixels.Buffer[i], 0xff

@@ -17,8 +17,9 @@ const (
 	sharedMemory = 640 << 20
 	maxMemory    = freeMemory + sharedMemory
 	emptyMemory  = 18 << 20
-	memoryWait   = 30 * time.Second
 )
+
+var memoryWait = 30 * time.Second
 
 // memory reserves the largest size, so growing never copies, and hands everything back to the system when an instance
 // ends.

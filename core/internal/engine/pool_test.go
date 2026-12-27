@@ -13,7 +13,18 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/Conava/dux-pdf/core/internal/pdftest/await"
 )
+
+// takes is work of a fake that takes this long on the virtual clock of synctest.
+func takes(d time.Duration) {
+	time.Sleep(d) //nolint:forbidigo // virtual time, inside synctest only
+}
+
+func virtualSince(start time.Time) time.Duration {
+	return time.Since(start) //nolint:forbidigo // virtual time, inside synctest only
+}
 
 var errNoInstance = errors.New("no memory for an instance")
 
@@ -162,12 +173,12 @@ func TestHungCallTimesOutWithoutHoldingUpOtherDocuments(t *testing.T) {
 			for range 20 {
 				require.NoError(t, renderOnce(p, other, Interactive))
 			}
-			assert.LessOrEqual(t, time.Since(start), 200*time.Millisecond, "the other document waited")
+			assert.LessOrEqual(t, virtualSince(start), 200*time.Millisecond, "the other document waited")
 
 			for range renderSlots {
 				assert.Equal(t, CodeTimeout, CodeOf(<-results))
 			}
-			assert.Equal(t, gone, time.Since(start))
+			assert.Equal(t, gone, virtualSince(start))
 			if !deaf {
 				assert.EqualValues(t, renderSlots, rt.killed.Load(), "an interrupted worker is not used again")
 			}
@@ -188,7 +199,7 @@ func TestHungCallTimesOutWithoutHoldingUpOtherDocuments(t *testing.T) {
 			synctest.Wait()
 			start = time.Now()
 			require.NoError(t, renderOnce(p, other, Interactive))
-			assert.Zero(t, time.Since(start), "the other document waited")
+			assert.Zero(t, virtualSince(start), "the other document waited")
 			assert.EqualValues(t, 1, rt.rendersOf(hung).Load()-before)
 			for range renderSlots {
 				assert.Equal(t, CodeTimeout, CodeOf(<-results))
@@ -210,13 +221,13 @@ func TestTheTimeLimitOfACall(t *testing.T) {
 		src := &Source{}
 
 		rt.drawing = func(paused func(bool), stop func() bool) {
-			time.Sleep(6 * time.Second)
+			takes(renderLimit - 4*time.Second)
 			paused(true)
-			time.Sleep(time.Hour)
+			takes(3 * renderLimit)
 			paused(false)
-			time.Sleep(2 * time.Second)
+			takes(2 * time.Second)
 			assert.False(t, stop(), "told to stop too early")
-			time.Sleep(1500 * time.Millisecond)
+			takes(1500 * time.Millisecond)
 			assert.True(t, stop(), "not told to stop before the limit")
 		}
 		require.NoError(t, renderOnce(p, src, Interactive), "waiting counted against the limit")
@@ -245,7 +256,7 @@ func TestALateDrawingIsNotHandedOut(t *testing.T) {
 		p, rt, release := fakePool(nil)
 		defer release()
 		defer p.Close()
-		rt.drawing = func(func(bool), func() bool) { time.Sleep(renderLimit + time.Second) }
+		rt.drawing = func(func(bool), func() bool) { takes(renderLimit + time.Second) }
 		dst, drawn := []byte{1, 2, 3, 4}, make(chan error, 1)
 		err := p.With(t.Context(), &Source{}, Interactive, func(d Doc) error {
 			err := d.Render(RenderRequest{Width: 1, Height: 1}, dst)
@@ -308,11 +319,10 @@ func TestIdleWorkersGoWhenMemoryIsShortOrNobodyLooks(t *testing.T) {
 		require.NoError(t, renderOnce(p, src, Interactive))
 		rt.short()
 		assert.EqualValues(t, 1, rt.live.Load(), "a small one stays")
-		time.Sleep(idleAfter - time.Second)
+		await.Pass(idleAfter - time.Second)
 		require.NoError(t, renderOnce(p, src, Interactive))
 		assert.EqualValues(t, 1, rt.started.Load(), "the idle worker is used again")
-		time.Sleep(idleAfter)
-		synctest.Wait()
+		await.Pass(idleAfter)
 		assert.Zero(t, rt.live.Load())
 
 		rt.swollen.Store(true)
@@ -320,8 +330,7 @@ func TestIdleWorkersGoWhenMemoryIsShortOrNobodyLooks(t *testing.T) {
 		rt.short()
 		assert.Zero(t, rt.live.Load(), "a large one makes room")
 		require.NoError(t, renderOnce(p, src, Interactive))
-		time.Sleep(idleSwollen)
-		synctest.Wait()
+		await.Pass(idleSwollen)
 		assert.Zero(t, rt.live.Load(), "a large one rests shorter")
 		rt.swollen.Store(false)
 
@@ -333,11 +342,10 @@ func TestIdleWorkersGoWhenMemoryIsShortOrNobodyLooks(t *testing.T) {
 		before := rt.started.Load()
 		for range 10 {
 			require.NoError(t, renderOnce(p, src, Background))
-			time.Sleep(idleHidden / 2)
+			await.Pass(idleHidden / 2)
 		}
 		assert.EqualValues(t, 1, rt.started.Load()-before, "work goes on with one worker while hidden")
-		time.Sleep(idleHidden)
-		synctest.Wait()
+		await.Pass(idleHidden)
 		assert.Zero(t, rt.live.Load())
 
 		forced := func() uint32 {
@@ -375,7 +383,7 @@ func TestWaitingRequestsRunByPriorityAndCanGiveUp(t *testing.T) {
 
 		order := make(chan Priority, 2)
 		for _, prio := range []Priority{Prefetch, Interactive} {
-			go p.With(context.Background(), src, prio, func(Doc) error { order <- prio; time.Sleep(time.Second); return nil })
+			go p.With(context.Background(), src, prio, func(Doc) error { order <- prio; takes(time.Second); return nil })
 			synctest.Wait()
 		}
 		busy <- struct{}{}

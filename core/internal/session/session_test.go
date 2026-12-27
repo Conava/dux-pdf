@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Conava/dux-pdf/core/internal/doc"
+	"github.com/Conava/dux-pdf/core/internal/filelock"
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
 	"github.com/Conava/dux-pdf/core/internal/pdftest/enginetest"
 	"github.com/Conava/dux-pdf/core/internal/watch"
@@ -25,6 +27,8 @@ import (
 var compiled string
 
 func TestMain(m *testing.M) {
+	Unhurried()
+	filelock.Patience = time.Hour
 	// A child of a test shares its parent's folder, and may not be able to remove one of its own.
 	if compiled = os.Getenv(engineVariable); compiled != "" {
 		os.Exit(m.Run())
@@ -68,6 +72,22 @@ func testStore(t *testing.T) (*Store, *events) {
 		st.Shutdown()
 	})
 	return st, sent
+}
+
+// goroutine says whether there is one whose stack has all of parts, and that waits for something.
+func goroutine(parts ...string) bool {
+	stacks := make([]byte, 4<<20)
+	for one := range strings.SplitSeq(string(stacks[:runtime.Stack(stacks, true)]), "\n\n") {
+		header, _, _ := strings.Cut(one, "\n")
+		found := !strings.Contains(header, "[running") && !strings.Contains(header, "[runnable")
+		for _, part := range parts {
+			found = found && strings.Contains(one, part)
+		}
+		if found {
+			return true
+		}
+	}
+	return false
 }
 
 func openData(t *testing.T, st *Store, data []byte) *Session {

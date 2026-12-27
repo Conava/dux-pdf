@@ -167,7 +167,7 @@ func (m *desktopModule) openFiles(paths []string) map[string]string {
 		go func() { answers <- found{path, m.file(path)} }()
 	}
 	open := map[string]string{}
-	late := time.After(windows.AnswerLimit / 2)
+	late := time.After(windows.Patience(m.socket()) / 2) // the caller still waits for the answer
 	for range paths {
 		select {
 		case f := <-answers:

@@ -12,6 +12,7 @@ import (
 	goruntime "runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
+	"github.com/Conava/dux-pdf/core/internal/pdftest/await"
 )
 
 func readDoc(t *testing.T, data []byte, password string, read func(Doc) error) {
@@ -504,14 +506,33 @@ func TestASmallFileDoesNotUnfoldInMemory(t *testing.T) {
 	require.NoError(t, err)
 	var before, after goruntime.MemStats
 	goruntime.ReadMemStats(&before)
-	start := time.Now()
 	info := WithSignatures(t.Context(), src, DocInfo{})
-	took := time.Since(start)
 	goruntime.ReadMemStats(&after)
 	assert.Equal(t, 1, info.Signatures)
 	allocated := (after.TotalAlloc - before.TotalAlloc) >> 20
-	t.Logf("%d KB, %v, %d MB allocated", len(file)>>10, took, allocated)
+	t.Logf("%d KB, %d MB allocated", len(file)>>10, allocated)
 	assert.Less(t, allocated, uint64(200))
+}
+
+// endsOnDemand is a request that says when somebody starts to watch for its end.
+type endsOnDemand struct {
+	context.Context
+	once          sync.Once
+	watched, done chan struct{}
+}
+
+func (c *endsOnDemand) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.watched) })
+	return c.done
+}
+
+func (c *endsOnDemand) Err() error {
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
 }
 
 func TestASearchForSignaturesEndsWithItsRequest(t *testing.T) {
@@ -520,9 +541,12 @@ func TestASearchForSignaturesEndsWithItsRequest(t *testing.T) {
 	require.NoError(t, err)
 	parsing <- struct{}{} // another file is being read
 	defer func() { <-parsing }()
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
-	defer cancel()
-	assert.Equal(t, noChanges, WithSignatures(ctx, src, DocInfo{}).Certification, "a guess that breaks nothing")
+	ctx := &endsOnDemand{Context: t.Context(), watched: make(chan struct{}), done: make(chan struct{})}
+	info := make(chan DocInfo, 1)
+	go func() { info <- WithSignatures(ctx, src, DocInfo{}) }()
+	await.Next(t, ctx.watched, "it to wait for its turn")
+	close(ctx.done)
+	assert.Equal(t, noChanges, await.Next(t, info, "it to give up").Certification, "a guess that breaks nothing")
 }
 
 func TestAShortFileCanNotListMoreThanTheBudget(t *testing.T) {
@@ -562,10 +586,8 @@ func TestAShortFileCanNotListMoreThanTheBudget(t *testing.T) {
 		},
 	} {
 		readDoc(t, test.file, "", func(d Doc) error {
-			start := time.Now()
-			// Not through the guard: on a busy machine its time limit can come first.
+			// Not through the guard, which has a time limit.
 			assert.Equal(t, CodeTooLarge, CodeOf(test.read(must(d.(guarded).open()))), name)
-			t.Logf("%s: file of %d KB refused after %v", name, len(test.file)>>10, time.Since(start))
 			return nil
 		})
 	}
@@ -579,11 +601,11 @@ func TestReadingStopsWithItsTimeLimit(t *testing.T) {
 		ended := make(chan struct{})
 		rt.listing = func(stop func() bool) {
 			defer close(ended)
-			for range 60 {
+			for range 2 * renderLimit / time.Second {
 				if stop() {
 					return
 				}
-				time.Sleep(time.Second)
+				takes(time.Second)
 			}
 		}
 		start := time.Now()
@@ -593,7 +615,7 @@ func TestReadingStopsWithItsTimeLimit(t *testing.T) {
 		})
 		assert.Equal(t, CodeTimeout, CodeOf(err))
 		<-ended
-		assert.LessOrEqual(t, time.Since(start), renderLimit+time.Second, "the loop was not told to stop")
+		assert.LessOrEqual(t, virtualSince(start), renderLimit+time.Second, "the loop was not told to stop")
 	})
 
 	// Every loop over what a file lists asks whether to go on.

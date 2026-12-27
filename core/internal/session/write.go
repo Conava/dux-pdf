@@ -30,7 +30,7 @@ var (
 	identityOf = atomicfile.Stat // tells files and their contents apart
 	statFile   = os.Stat
 	syncFile   = (*os.File).Sync
-	patience   = filelock.Patience // with another window that saves the same file
+	patience   = func() time.Duration { return filelock.Patience } // with another window that saves the same file
 	renameNew  = unix.Renameat2
 	linkNew    = os.Link
 	lockFile   = unix.Flock
@@ -162,7 +162,7 @@ func (s *Session) write(path string, data []byte, original string, allowed func(
 
 // Two windows must not both pass the last look at a file before either of them writes.
 func whileLocked(path string, write func(alone bool) error) error {
-	err := filelock.Do(lockName(path), patience, func() error { return write(true) })
+	err := filelock.Do(lockName(path), patience(), func() error { return write(true) })
 	switch {
 	case errors.Is(err, filelock.ErrBusy):
 		return newError(CodeChanged, "another window is saving the file")

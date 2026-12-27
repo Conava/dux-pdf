@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,10 +24,18 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Conava/dux-pdf/core/internal/backend"
+	"github.com/Conava/dux-pdf/core/internal/engine"
+	"github.com/Conava/dux-pdf/core/internal/filelock"
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
+	"github.com/Conava/dux-pdf/core/internal/pdftest/await"
+	"github.com/Conava/dux-pdf/core/internal/session"
+	"github.com/Conava/dux-pdf/core/internal/windows"
 )
 
 const appEnv = "DPDF_E2E_APP"
+
+// Only an app or a program that never answers takes this long.
+const limit = 5 * time.Minute
 
 // Compiling PDFium takes seconds, so the apps share the result.
 var cacheDir string
@@ -47,22 +56,53 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// What a call may take at most while a test is about the limits.
+const hurried = 10 * time.Second
+
 func serve() int {
+	// No test is about what an app gives up on or forgets after a while, and a slow machine must not get there.
+	engine.Unhurried()
+	session.Unhurried()
+	windows.Patience = func(string) time.Duration { return time.Hour }
+	filelock.Patience, backend.SettleTime = time.Hour, time.Hour
 	b, err := backend.Start(context.Background(), "dpdf", "e2e")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "start:", err)
 		return 1
 	}
 	fmt.Println(b.SocketPath())
-	_, _ = io.Copy(io.Discard, os.Stdin)
+	for lines := bufio.NewScanner(os.Stdin); lines.Scan(); {
+		switch lines.Text() {
+		case "hurry":
+			engine.Hurry(hurried)
+			fmt.Println("ok")
+		case "unhurry":
+			engine.Hurry(0)
+			fmt.Println("ok")
+		default: // a garbage collection, which has to stop every goroutine
+			before := cpuTime()
+			runtime.GC()
+			fmt.Println(int64(before), int64(cpuTime()))
+		}
+	}
 	b.Close()
 	return 0
+}
+
+// cpuTime is what the process has worked so far. It stands still while the machine keeps it waiting.
+func cpuTime() time.Duration {
+	var used syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &used); err != nil {
+		panic(err)
+	}
+	return time.Duration(used.Utime.Nano() + used.Stime.Nano())
 }
 
 type app struct {
 	t       *testing.T
 	cmd     *exec.Cmd
 	stdin   io.WriteCloser
+	stdout  *bufio.Reader
 	stderr  *syncBuffer
 	root    string
 	runtime string
@@ -70,7 +110,6 @@ type app struct {
 	conn    net.Conn
 	lines   *bufio.Reader
 	lastID  int
-	limit   time.Duration
 	exited  chan error
 	done    bool
 }
@@ -113,7 +152,7 @@ func startWindow(t *testing.T, root string) *app {
 
 	self, err := os.Executable()
 	require.NoError(t, err)
-	a := &app{t: t, cmd: exec.Command(self), stderr: &syncBuffer{}, root: root, runtime: runtimeDir, limit: 90 * time.Second, exited: make(chan error, 1)}
+	a := &app{t: t, cmd: exec.Command(self), stderr: &syncBuffer{}, root: root, runtime: runtimeDir, exited: make(chan error, 1)}
 	a.cmd.Env, a.cmd.Stderr = env, a.stderr
 	// The app must not outlive a test run that is killed.
 	a.cmd.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}
@@ -123,7 +162,8 @@ func startWindow(t *testing.T, root string) *app {
 	require.NoError(t, err)
 	require.NoError(t, a.cmd.Start())
 
-	socket, err := bufio.NewReader(stdout).ReadString('\n')
+	a.stdout = bufio.NewReader(stdout)
+	socket, err := a.stdout.ReadString('\n')
 	require.NoError(t, err, a.stderr.String())
 	a.socket = strings.TrimSpace(socket)
 	go func() { a.exited <- a.cmd.Wait() }()
@@ -153,7 +193,7 @@ func (a *app) dial() (net.Conn, *bufio.Reader) {
 	require.NoError(a.t, err)
 	a.t.Cleanup(func() { conn.Close() })
 	lines := bufio.NewReaderSize(conn, 1<<20)
-	require.NoError(a.t, conn.SetReadDeadline(time.Now().Add(time.Minute)))
+	require.NoError(a.t, conn.SetReadDeadline(time.Now().Add(limit)))
 	_, err = lines.ReadBytes('\n') // capabilities
 	require.NoError(a.t, err)
 	require.NoError(a.t, conn.SetReadDeadline(time.Time{}))
@@ -165,7 +205,7 @@ func (a *app) call(method string, params map[string]any) map[string]any {
 	a.lastID++
 	raw, err := json.Marshal(map[string]any{"id": a.lastID, "method": method, "params": params})
 	require.NoError(a.t, err)
-	require.NoError(a.t, a.conn.SetDeadline(time.Now().Add(a.limit)))
+	require.NoError(a.t, a.conn.SetDeadline(time.Now().Add(limit)))
 	_, err = a.conn.Write(append(raw, '\n'))
 	require.NoError(a.t, err, "%s: the app is gone", method)
 	line, err := a.lines.ReadBytes('\n')
@@ -228,6 +268,38 @@ func (a *app) peakMemory() int64 {
 	return 0
 }
 
+// tell sends the app a line on its input and returns the line it answers with.
+func (a *app) tell(line, what string) string {
+	a.t.Helper()
+	_, err := io.WriteString(a.stdin, line+"\n")
+	require.NoError(a.t, err)
+	answered := make(chan string, 1)
+	go func() {
+		answer, _ := a.stdout.ReadString('\n')
+		answered <- answer
+	}()
+	return await.Next(a.t, answered, what)
+}
+
+// hurry gives the calls into PDFium that start from now on a short limit, unhurry a long one again.
+func (a *app) hurry() {
+	a.t.Helper()
+	require.Equal(a.t, "ok\n", a.tell("hurry", "short limits"))
+}
+
+func (a *app) unhurry() {
+	a.t.Helper()
+	require.Equal(a.t, "ok\n", a.tell("unhurry", "long limits"))
+}
+
+// collect forces a garbage collection in the app, waits for its end and returns the app's CPU time before and after.
+func (a *app) collect() (before, after time.Duration) {
+	a.t.Helper()
+	_, err := fmt.Sscan(a.tell("gc", "the end of a garbage collection"), &before, &after)
+	require.NoError(a.t, err)
+	return before, after
+}
+
 // kill ends the app like a crash does.
 func (a *app) kill() {
 	a.t.Helper()
@@ -239,13 +311,9 @@ func (a *app) kill() {
 func (a *app) quit() {
 	a.t.Helper()
 	require.NoError(a.t, a.stdin.Close())
-	select {
-	case err := <-a.exited:
-		a.done = true
-		require.NoError(a.t, err, "%s", tail(a.stderr.String(), 4000))
-	case <-time.After(30 * time.Second):
-		a.t.Fatal("the app did not quit within 30 s")
-	}
+	err := await.Next(a.t, a.exited, "the app to quit")
+	a.done = true
+	require.NoError(a.t, err, "%s", tail(a.stderr.String(), 4000))
 	log := a.stderr.String()
 	assert.NotContains(a.t, log, "panic:")
 	assert.NotContains(a.t, log, "fatal error:")

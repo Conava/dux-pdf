@@ -10,7 +10,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -18,6 +17,7 @@ import (
 	"github.com/Conava/dux-pdf/core/internal/doc"
 	"github.com/Conava/dux-pdf/core/internal/engine"
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
+	"github.com/Conava/dux-pdf/core/internal/pdftest/await"
 	"github.com/Conava/dux-pdf/core/internal/pdftest/enginetest"
 	"github.com/Conava/dux-pdf/core/internal/session"
 )
@@ -285,7 +285,7 @@ func (c *collector) all() []Results {
 
 func (c *collector) wait(t *testing.T, id any) (matches []Match, last Results) {
 	t.Helper()
-	require.Eventually(t, func() bool {
+	await.Until(t, func() bool {
 		matches = nil
 		for _, e := range c.all() {
 			if e.SearchID == id {
@@ -294,7 +294,7 @@ func (c *collector) wait(t *testing.T, id any) (matches []Match, last Results) {
 			}
 		}
 		return last.Done
-	}, 30*time.Second, time.Millisecond)
+	}, fmt.Sprintf("search %v to end", id))
 	return matches, last
 }
 
@@ -348,17 +348,23 @@ func TestSearchStopsAtTheLimit(t *testing.T) {
 }
 
 func TestANewSearchStopsThePreviousOne(t *testing.T) {
-	s, _ := open(t, pdftest.Text(200), 200)
+	counting := &countingEngine{held: make(chan struct{})}
+	s, _ := openThrough(t, pdftest.Text(200), 200, func(e engine.Engine) engine.Engine {
+		counting.Engine = e
+		return counting
+	})
 	var events collector
+	counting.hold.Store(true)
 	require.NoError(t, s.Search("d1", "page", "old", "p1", events.add))
-	require.Eventually(t, func() bool { return len(events.all()) > 0 }, 30*time.Second, time.Millisecond)
+	await.Until(t, func() bool { return counting.calls.Load() == 1 }, "the old search to read")
 
 	require.NoError(t, s.Search("d1", "chapter", "new", "p1", events.add))
-	before := len(events.all())
 	_, last := events.wait(t, "new")
+	close(counting.held)
+	s.searches.Wait()
 
 	assert.Equal(t, 200, last.Total)
-	for _, e := range events.all()[before:] {
+	for _, e := range events.all() {
 		assert.Equal(t, "new", e.SearchID)
 	}
 }
@@ -367,7 +373,7 @@ func TestStopAndCloseEndASearchAndDropTheText(t *testing.T) {
 	s, _ := open(t, pdftest.Text(200), 200)
 	var events collector
 	require.NoError(t, s.Search("d1", "page", 1, "p1", events.add))
-	require.Eventually(t, func() bool { return len(events.all()) > 0 }, 30*time.Second, time.Millisecond)
+	await.Until(t, func() bool { return len(events.all()) > 0 }, "the first matches")
 
 	s.Stop("d1")
 	stopped := len(events.all())
@@ -557,24 +563,19 @@ func TestANewerSelectionReplacesTheOneStillWaiting(t *testing.T) {
 	}
 
 	running := selectTo("p2")
-	require.Eventually(t, func() bool { return counting.calls.Load() == before+1 }, 10*time.Second, time.Millisecond)
+	await.Until(t, func() bool { return counting.calls.Load() == before+1 }, "the first selection to read")
 	waiting := selectTo("p3")
-	require.Eventually(t, func() bool { return s.waiting("d1") }, 10*time.Second, time.Millisecond)
+	await.Until(t, func() bool { return s.waiting("d1") }, "the second selection to wait")
 
 	// One page is answered at once, whatever else is going on.
 	_, err = s.Select(context.Background(), "d1", Point{"p3", 0, 0}, Point{"p3", 500, 800}, Char)
 	require.NoError(t, err)
 
 	newest := selectTo("p3")
-	select {
-	case err := <-waiting:
-		assert.ErrorIs(t, err, context.Canceled)
-	case <-time.After(10 * time.Second):
-		t.Fatal("the waiting selection was not replaced")
-	}
+	assert.ErrorIs(t, await.Next(t, waiting, "the waiting selection to be replaced"), context.Canceled)
 	close(counting.held)
-	assert.NoError(t, <-running)
-	assert.NoError(t, <-newest)
+	assert.NoError(t, await.Next(t, running, "the first selection"))
+	assert.NoError(t, await.Next(t, newest, "the newest selection"))
 }
 
 func TestKeptTextAndBoxesStayWithinTheirLimits(t *testing.T) {
@@ -610,8 +611,13 @@ func TestAnOlderSearchThatArrivesLateDoesNotEndTheNewerOne(t *testing.T) {
 	s, _ := open(t, pdftest.Text(100), 100)
 	var events collector
 
-	require.NoError(t, s.Search("d1", "chapter", 2.0, "p1", events.add))
+	late := make(chan struct{})
+	require.NoError(t, s.Search("d1", "chapter", 2.0, "p1", func(r Results) {
+		<-late // the search is not done before the older one has arrived
+		events.add(r)
+	}))
 	require.NoError(t, s.Search("d1", "chapte", 1.0, "p1", events.add))
+	close(late)
 
 	_, last := events.wait(t, 2.0)
 	assert.Equal(t, 100, last.Total)
@@ -625,27 +631,41 @@ func TestAnOlderSearchThatArrivesLateDoesNotEndTheNewerOne(t *testing.T) {
 }
 
 func TestClosingLeavesNoSearchThatCannotBeStopped(t *testing.T) {
-	s, _ := open(t, pdftest.Text(200), 200)
-	blocked, release := make(chan struct{}), make(chan struct{})
+	counting := &countingEngine{held: make(chan struct{})}
+	s, _ := openThrough(t, pdftest.Text(200), 200, func(e engine.Engine) engine.Engine {
+		counting.Engine = e
+		return counting
+	})
+	blocked, held := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(held) })
+	t.Cleanup(release) // a failure must not leave closing to wait for the publish
 	var once sync.Once
 	require.NoError(t, s.Search("d1", "page", 1.0, "p1", func(Results) {
 		once.Do(func() { close(blocked) })
-		<-release
+		<-held
 	}))
-	<-blocked
+	await.Next(t, blocked, "the first matches")
 
 	// Closing now waits for that publish, and another search comes in between.
 	closed := make(chan struct{})
 	go func() { s.CloseDocument("d1"); close(closed) }()
-	time.Sleep(50 * time.Millisecond)
+	await.Until(t, func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.open["d1"] == nil
+	}, "the document to be taken off")
 	var events collector
+	calls := counting.calls.Load()
+	counting.hold.Store(true)
 	require.NoError(t, s.Search("d1", "chapter", 2.0, "p1", events.add))
-	close(release)
-	<-closed
+	await.Until(t, func() bool { return counting.calls.Load() > calls }, "the second search to read")
+	release()
+	await.Next(t, closed, "the document to close")
 
 	s.Stop("d1")
 	after := len(events.all())
-	time.Sleep(300 * time.Millisecond)
+	close(counting.held)
+	s.searches.Wait()
 	assert.Len(t, events.all(), after)
 }
 

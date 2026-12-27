@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/Conava/dux-pdf/core/internal/engine"
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
+	"github.com/Conava/dux-pdf/core/internal/pdftest/await"
 	"github.com/Conava/dux-pdf/core/internal/watch"
 )
 
@@ -29,27 +31,115 @@ func watching(t *testing.T, add func(*watch.Watcher, func(), ...string) (func(),
 	t.Cleanup(func() { addWatch = before })
 }
 
+// reports stands between the watcher and the documents, so a test knows when a report has been made, and can hold the
+// reports about a file back. Files are told apart by their path.
+var reports = struct {
+	sync.Mutex
+	held    map[string][]func()
+	first   map[string]int // watches whose first report is still to come
+	arrived map[string]int
+}{held: map[string][]func(){}, first: map[string]int{}, arrived: map[string]int{}}
+
+func report(path string, look func()) {
+	reports.Lock()
+	if held, ok := reports.held[path]; ok {
+		reports.held[path] = append(held, look)
+		reports.Unlock()
+		return
+	}
+	reports.Unlock()
+	look()
+}
+
+func hold(path string) {
+	reports.Lock()
+	defer reports.Unlock()
+	reports.held[path] = []func(){}
+}
+
+func release(path string) {
+	reports.Lock()
+	held := reports.held[path]
+	delete(reports.held, path)
+	reports.Unlock()
+	for _, look := range held {
+		look()
+	}
+}
+
+func reportsOf(path string) int {
+	reports.Lock()
+	defer reports.Unlock()
+	return reports.arrived[path]
+}
+
+// watchReported has the real watcher look at files, by way of reports.
+func watchReported(t *testing.T) {
+	t.Helper()
+	watching(t, func(w *watch.Watcher, changed func(), paths ...string) (func(), error) {
+		path := paths[0]
+		count := func(n int) {
+			reports.Lock()
+			defer reports.Unlock()
+			reports.first[path] += n
+		}
+		var once sync.Once
+		reported := func() { once.Do(func() { count(-1) }) }
+		count(1)
+		stop, err := w.Add(func() {
+			report(path, changed)
+			reports.Lock()
+			reports.arrived[path]++
+			reports.Unlock()
+			reported()
+		}, paths...)
+		if err != nil {
+			reported()
+			return nil, err
+		}
+		return func() { stop(); reported() }, nil
+	})
+	before := lookAgain
+	lookAgain = func(s *Session) {
+		time.AfterFunc(watch.Quiet, func() { report(s.Snapshot().Path, s.look) }) //nolint:forbidigo // as the app does, and a test can hold it back
+	}
+	t.Cleanup(func() { lookAgain = before })
+}
+
 func watchedStore(t *testing.T) (*Store, *events) {
 	t.Helper()
-	watching(t, (*watch.Watcher).Add)
+	watchReported(t)
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	return testStore(t)
 }
 
-// settled waits until nothing is left to be noticed of what happened to the file so far.
+// quiet waits until the file of the document is watched, the watch has made its first report and nothing is being looked
+// at.
+func quiet(t *testing.T, s *Session) {
+	t.Helper()
+	await.Until(t, func() bool {
+		if goroutine("(*Session).watch.func") {
+			return false
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		watched := s.lookout.watched
+		if watched == nil || watched.path != s.path || watched.stop == nil || s.lookout.looking != nil {
+			return false
+		}
+		reports.Lock()
+		defer reports.Unlock()
+		return reports.first[s.path] == 0
+	}, "the watch of the document to be quiet")
+}
+
+// settled returns once all that happened to the file so far has been told, if it is to be told. It looks itself, so it
+// doesn't matter how long the watcher takes. A second look at the same content tells nothing.
 func settled(t *testing.T, s *Session) {
 	t.Helper()
-	require.Eventually(t, func() bool {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return s.lookout.watched != nil && s.lookout.watched.stop != nil
-	}, time.Minute, time.Millisecond)
-	time.Sleep(watch.Quiet * 2)
-	require.Eventually(t, func() bool {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return s.lookout.looking == nil
-	}, time.Minute, time.Millisecond)
+	quiet(t, s)
+	s.look()
+	quiet(t, s)
 }
 
 func (e *events) told(s *Session) (count int) {
@@ -63,7 +153,7 @@ func (e *events) told(s *Session) (count int) {
 
 func toldTimes(t *testing.T, sent *events, s *Session, count int) {
 	t.Helper()
-	require.Eventually(t, func() bool { return sent.told(s) >= count }, time.Minute, time.Millisecond, "no event")
+	await.Until(t, func() bool { return sent.told(s) >= count }, "the event about the file")
 	settled(t, s)
 	require.Equal(t, count, sent.told(s))
 }
@@ -84,9 +174,9 @@ func replaceFile(t *testing.T, path string, data []byte) {
 	require.NoError(t, os.Rename(path+".new", path))
 }
 
-// Most of the time goes into waiting, so these wait side by side.
+// These wait side by side.
 func TestReloading(t *testing.T) {
-	watching(t, (*watch.Watcher).Add)
+	watchReported(t)
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	for name, test := range map[string]func(*testing.T){
 		"aRebuiltFileIsToldOnceAndReloaded":            aRebuiltFileIsToldOnceAndReloaded,
@@ -113,7 +203,8 @@ func aRebuiltFileIsToldOnceAndReloaded(t *testing.T) {
 		for part := range 3 {
 			_, err := file.Write(data[len(data)*part/3 : len(data)*(part+1)/3])
 			require.NoError(t, err)
-			time.Sleep(watch.Quiet * 3 / 2)
+			// The file stays open. A watcher that reports that too has its time to; a slow machine only makes this pass.
+			time.Sleep(watch.Quiet * 3 / 2) //nolint:forbidigo // nothing happens here that could be waited for
 		}
 		require.NoError(t, file.Close())
 	}
@@ -169,9 +260,11 @@ func aHalfWrittenFileIsNotShown(t *testing.T) {
 	before := pictureOf(t, st, s.Source(s.base), 0, 0)
 	whole := pdftest.Text(5)
 	for i, part := range [][]byte{whole[:len(whole)/2], {}, whole[:len(whole)-10]} {
+		hold(path)
 		require.NoError(t, os.WriteFile(path, part, 0o600))
 		_, err := st.Reload(t.Context(), s.ID, 1, ReloadOptions{Discard: true})
 		require.Equal(t, CodeUnready, code(err), "it may still be written")
+		release(path)
 		toldTimes(t, sent, s, i+1)
 		_, err = st.Reload(t.Context(), s.ID, 1, ReloadOptions{Discard: true})
 		require.Equal(t, []string{CodeUnready, CodeUnready, CodeRepair}[i], code(err))
@@ -236,7 +329,7 @@ func aDamagedFileIsReloadedWhenItWasDamagedBefore(t *testing.T) {
 }
 
 func TestAReloadNeverDropsWhatIsUnsavedWithoutAnAnswer(t *testing.T) {
-	watching(t, (*watch.Watcher).Add)
+	watchReported(t)
 	root := t.TempDir()
 	st := keepingStore(t, root)
 	folders := func() []string {
@@ -254,7 +347,7 @@ func TestAReloadNeverDropsWhatIsUnsavedWithoutAnAnswer(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := openEditing(t, st, pdftest.Text(3), "")
 			change(t, s)
-			require.Eventually(t, func() bool { return len(folders()) == 1 }, time.Minute, time.Millisecond)
+			await.Until(t, func() bool { return len(folders()) == 1 }, "the folder of the changes")
 			snap := s.Snapshot()
 			replaceFile(t, snap.Path, pdftest.Text(5))
 
@@ -268,7 +361,7 @@ func TestAReloadNeverDropsWhatIsUnsavedWithoutAnAnswer(t *testing.T) {
 			next := reload(t, st, s, true)
 			assert.Equal(t, 5, pageCount(next))
 			assert.Equal(t, false, next.Document()["dirty"])
-			assert.Eventually(t, func() bool { return len(folders()) == 0 }, time.Minute, time.Millisecond)
+			await.Until(t, func() bool { return len(folders()) == 0 }, "the folder of the changes to go")
 		})
 	}
 }
@@ -329,11 +422,14 @@ func whatHappensDuringAReloadIsNotLost(t *testing.T) {
 				_, err := st.Reload(t.Context(), s.ID, 2, ReloadOptions{Discard: true})
 				answer <- err
 			}()
-			time.Sleep(300 * time.Millisecond) // the reload has read their file by then
+			// The reload has read their file once it waits for the save to end.
+			await.Until(t, func() bool {
+				return len(answer) > 0 || goroutine("(*Store).Reload(", "whatHappensDuringAReloadIsNotLost", "[sync.Mutex.Lock")
+			}, "the reload to wait for the save")
 			return real.Assemble(ctx, plan, w)
 		}}
 		save(t, s, SaveOptions{Overwrite: true})
-		assert.Contains(t, []string{CodeStale, CodeUnready}, code(<-answer))
+		assert.Contains(t, []string{CodeStale, CodeUnready}, code(await.Next(t, answer, "the reload")))
 		assert.Equal(t, 3, pageCount(s))
 		assert.Equal(t, false, s.Document()["dirty"])
 	})
@@ -458,16 +554,18 @@ func TestWithoutAWatchTheFocusFindsTheChange(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	st, sent := testStore(t)
 	s := openData(t, st, pdftest.Text(3))
+	quiet(t, s)
 	replaceFile(t, s.Snapshot().Path, pdftest.Text(5))
-	settled(t, s)
 	require.Zero(t, sent.told(s))
 	for range 3 {
 		st.LookAtFiles()
-		toldTimes(t, sent, s, 1)
+		await.Until(t, func() bool { return sent.told(s) > 0 }, "the event about the file")
+		quiet(t, s)
+		require.Equal(t, 1, sent.told(s))
 	}
 	next := reload(t, st, s, false)
 	assert.Equal(t, 5, pageCount(next))
-	settled(t, next)
+	quiet(t, next)
 }
 
 // Some build tools delete their folder and make it again.
@@ -479,7 +577,6 @@ func aNewFolderIsWatchedAfterTheFocus(t *testing.T) {
 	require.NoError(t, os.RemoveAll(filepath.Dir(path)))
 	require.NoError(t, os.Mkdir(filepath.Dir(path), 0o700))
 	require.NoError(t, os.WriteFile(path, pdftest.Text(5), 0o600))
-	settled(t, s)
 	require.Zero(t, sent.told(s))
 	st.LookAtFiles()
 	toldTimes(t, sent, s, 1)
@@ -488,7 +585,7 @@ func aNewFolderIsWatchedAfterTheFocus(t *testing.T) {
 }
 
 func TestADriveThatHangsHoldsUpNothing(t *testing.T) {
-	watching(t, (*watch.Watcher).Add)
+	watchReported(t)
 	stuck, answer := filepath.Join(t.TempDir(), "stuck.pdf"), make(chan struct{})
 	var hangs atomic.Bool
 	var hung atomic.Int32
@@ -523,7 +620,7 @@ func TestADriveThatHangsHoldsUpNothing(t *testing.T) {
 	require.NoError(t, st.Close(s.ID, false))
 	hangs.Store(false)
 	close(answer)
-	require.Eventually(t, func() bool { return hung.Load() == 0 }, time.Minute, time.Millisecond)
+	await.Until(t, func() bool { return hung.Load() == 0 }, "the looks that hung")
 	settled(t, other)
 	assert.Equal(t, 1, sent.told(s))
 }
@@ -558,7 +655,7 @@ func TestClosedDocumentsAreNotWatchedAnyMore(t *testing.T) {
 		closed = append(closed, s)
 	}
 	require.NoError(t, st.Close(inSameFolder.ID, false))
-	assert.Eventually(t, func() bool { return watches(t) == 1 }, time.Minute, time.Millisecond)
+	await.Until(t, func() bool { return watches(t) == 1 }, "the watches of the closed documents to end")
 	replaceFile(t, closed[0].Snapshot().Path, pdftest.Text(2))
 	replaceFile(t, kept.Snapshot().Path, pdftest.Text(2))
 	toldTimes(t, sent, kept, 1)
@@ -572,8 +669,17 @@ func TestTheDocumentsOwnSaveIsNoChangeHoweverItEnds(t *testing.T) {
 	s, path := linkedDocument(t, st)
 	settled(t, s)
 	saveInPlace = func(path string, data []byte, o atomicfile.Options) (string, error) {
+		before := reportsOf(path)
 		require.NoError(t, os.WriteFile(path, data[:len(data)/2], 0o600))
-		time.Sleep(watch.Quiet * 3)
+		// The half file is looked at while the save still runs.
+		await.Until(t, func() bool {
+			if reportsOf(path) == before {
+				return false
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			return s.lookout.looking == nil || goroutine("(*Session).lookOnce(", "[sync.Mutex.Lock")
+		}, "the report about the half file")
 		return atomicfile.Save(path, data, o)
 	}
 	t.Cleanup(func() { saveInPlace = atomicfile.Save })

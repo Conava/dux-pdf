@@ -2,20 +2,25 @@ package backend
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/duxlabs-dev/dux-go/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/Conava/dux-pdf/core/internal/engine"
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
+	"github.com/Conava/dux-pdf/core/internal/pdftest/await"
+	"github.com/Conava/dux-pdf/core/internal/session"
 )
 
 func writeFixture(t *testing.T, name string, data []byte) string {
@@ -38,14 +43,58 @@ func pageID(answer map[string]any, index int) string {
 
 func next(t *testing.T, from <-chan map[string]any) map[string]any {
 	t.Helper()
-	select {
-	case event := <-from:
-		return event
-	case <-time.After(20 * time.Second):
-		t.Fatal("no event")
-		return nil
-	}
+	return await.Next(t, from, "an event")
 }
+
+// held lets no scan get on before release is closed, unless it is stopped.
+type held struct {
+	engine.Engine
+	release chan struct{}
+}
+
+func (h held) With(ctx context.Context, src *engine.Source, prio engine.Priority, fn func(engine.Doc) error) error {
+	if prio == engine.Background {
+		select {
+		case <-h.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return h.Engine.With(ctx, src, prio, fn)
+}
+
+// holdScans is for a test that must know that a scan has not finished.
+func holdScans(t *testing.T, b *Backend) (release func()) {
+	t.Helper()
+	store := storeOf(t, b)
+	real, open := store.Engine, make(chan struct{})
+	store.Engine = held{real, open}
+	release = sync.OnceFunc(func() { close(open) })
+	t.Cleanup(func() {
+		release()
+		await.Until(t, func() bool { return !scanning() }, "the scans to end")
+		store.Engine = real
+	})
+	return release
+}
+
+func storeOf(t *testing.T, b *Backend) *session.Store {
+	t.Helper()
+	for _, m := range b.modules {
+		if d, ok := m.(*documentsModule); ok {
+			return d.store
+		}
+	}
+	t.Fatal("no documents module")
+	return nil
+}
+
+func running(function string) bool {
+	stacks := make([]byte, 4<<20)
+	return strings.Contains(string(stacks[:runtime.Stack(stacks, true)]), function)
+}
+
+func scanning() bool { return running("session.(*Session).scan") }
 
 // Every backend compiles PDFium anew, so these share one.
 func TestDocuments(t *testing.T) {
@@ -208,24 +257,23 @@ func aScanCountsThePagesItCanNotRead(t *testing.T, b *Backend) {
 func aStoppedScanSendsNothingMore(t *testing.T, b *Backend) {
 	found := events(t, b, "annots")
 	// Without annotations the only event is the one at the end.
-	opened := openFixture(t, b, pdftest.Text(500))
+	opened := openFixture(t, b, pdftest.Text(3))
+	release := holdScans(t, b)
 	send := func(method string, scan any) {
 		t.Helper()
 		require.Equal(t, true, call(t, b, method, map[string]any{"docId": opened["docId"], "scanId": scan})["ok"])
 	}
 	assert.Equal(t, "INVALID", call(t, b, "annots.stop", map[string]any{"docId": opened["docId"]})["code"])
 	send("annots.stop", 1)
-	stacks := make([]byte, 1<<20)
 	for _, id := range []any{1, []any{1}, map[string]any{"a": 1}} {
 		send("annots.scan", id)
 		send("annots.stop", id)
-		require.Eventually(t, func() bool {
-			return !strings.Contains(string(stacks[:runtime.Stack(stacks, true)]), "session.(*Session).scan")
-		}, 20*time.Second, 10*time.Millisecond)
+		await.Until(t, func() bool { return !scanning() }, "the stopped scan to end")
 	}
 	send("annots.scan", 2)
 	send("annots.stop", 1)
 	send("annots.stop", []any{2})
+	release()
 	assert.Equal(t, 2.0, next(t, found)["scanId"], "stopping another scan leaves this one alone")
 }
 
@@ -254,14 +302,14 @@ func readingGoesOnWhereItStopped(t *testing.T, b *Backend) {
 	again := call(t, b, "doc.open", map[string]any{"path": path})
 	assert.NotEqual(t, opened["docId"], again["docId"])
 	assert.Equal(t, map[string]any{"page": pageID(again, 3), "y": 120.5, "zoom": 1.25}, again["position"])
-	assert.Eventually(t, func() bool {
+	await.Until(t, func() bool {
 		for _, item := range call(t, b, "recent.list", nil)["items"].([]any) {
 			if item.(map[string]any)["path"] == path {
 				return true
 			}
 		}
 		return false
-	}, 5*time.Second, 20*time.Millisecond)
+	}, "the file in the recent list")
 }
 
 func aNewDocumentIsEmptyAndCanBeClosedAtOnce(t *testing.T, b *Backend) {
@@ -277,55 +325,70 @@ func aNewDocumentIsEmptyAndCanBeClosedAtOnce(t *testing.T, b *Backend) {
 }
 
 func closingEndsScanAndDrawing(t *testing.T, b *Backend) {
-	scanned, drawn := events(t, b, "annots"), events(t, b, "tiles")
+	found, heard := listen(t, b, "annots")
+	drawn := events(t, b, "tiles")
 	path := writeFixture(t, "long.pdf", pdftest.Text(500))
-	// The first round starts what stays for the life of the process.
-	round := func() {
-		opened := call(t, b, "doc.open", map[string]any{"path": path})
-		call(t, b, "annots.scan", map[string]any{"docId": opened["docId"], "scanId": "s"})
-		pages := make([]any, 40)
-		for i := range pages {
-			pages[i] = map[string]any{"page": pageID(opened, i), "rev": 1, "fit": 320, "tiles": [][]int{{0, 0}}}
+	after := openFixture(t, b, pdftest.Text(1))
+	release := holdScans(t, b)
+	opened := call(t, b, "doc.open", map[string]any{"path": path})
+	call(t, b, "annots.scan", map[string]any{"docId": opened["docId"], "scanId": "closed"})
+	pages := make([]any, 40)
+	for i := range pages {
+		pages[i] = map[string]any{"page": pageID(opened, i), "rev": 1, "fit": 320, "tiles": [][]int{{0, 0}}}
+	}
+	call(t, b, "view.set", map[string]any{"docId": opened["docId"], "channel": "pages", "seq": 1, "scale": 2.0, "pages": pages})
+	next(t, drawn)
+	require.Equal(t, true, call(t, b, "doc.close", map[string]any{"docId": opened["docId"]})["ok"])
+
+	// A scan that goes on now would reach its end and say so.
+	release()
+	pictures := filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "dpdf-tiles-*", "*")
+	await.Until(t, func() bool {
+		left, err := filepath.Glob(pictures)
+		require.NoError(t, err)
+		// The tiles store has its runners for good, so only their calls into the engine count.
+		return len(left) == 0 && !scanning() && !running("engine.(*pool).run")
+	}, "scan and drawing to end and their pictures to go")
+	call(t, b, "annots.scan", map[string]any{"docId": after["docId"], "scanId": "after"})
+	for event := next(t, found); ; event = next(t, found) {
+		assert.Equal(t, "after", event["scanId"], "an event after the close")
+		if event["done"] == true {
+			break
 		}
-		call(t, b, "view.set", map[string]any{"docId": opened["docId"], "channel": "pages", "seq": 1, "scale": 2.0, "pages": pages})
-		next(t, drawn)
-		require.Equal(t, true, call(t, b, "doc.close", map[string]any{"docId": opened["docId"]})["ok"])
 	}
-	round()
-	settled := func() string {
-		stacks := make([]byte, 1<<20)
-		return string(stacks[:runtime.Stack(stacks, true)])
-	}
-	busy := func() bool {
-		now := settled()
-		return strings.Contains(now, "session.(*Session).scan") || strings.Contains(now, "engine.(*pool).run")
-	}
-	for range 3 {
-		round()
-		// Sending an event and answering use different connections here, so what was on its way may arrive.
-		time.Sleep(50 * time.Millisecond)
-		for len(scanned)+len(drawn) > 0 {
-			select {
-			case <-scanned:
-			case <-drawn:
-			}
-		}
-		assert.Eventually(t, func() bool { return !busy() }, 10*time.Second, 10*time.Millisecond)
-		time.Sleep(200 * time.Millisecond)
-		assert.Zero(t, len(scanned)+len(drawn), "an event after the close")
-	}
+	assert.Empty(t, heard())
 }
 
+// boxes counts the pages that are read for their size.
+type boxes struct {
+	engine.Engine
+	read *atomic.Int64
+}
+
+type boxesDoc struct {
+	engine.Doc
+	read *atomic.Int64
+}
+
+func (d boxesDoc) Box(page int) (engine.PageBox, error) {
+	d.read.Add(1)
+	return d.Doc.Box(page)
+}
+
+func (e boxes) With(ctx context.Context, src *engine.Source, prio engine.Priority, fn func(engine.Doc) error) error {
+	return e.Engine.With(ctx, src, prio, func(d engine.Doc) error { return fn(boxesDoc{d, e.read}) })
+}
+
+// Reading each page for its box and rotation takes seconds for a long document, so opening reads none.
 func aLongDocumentOpensAtOnce(t *testing.T, b *Backend) {
-	openFixture(t, b, pdftest.Text(1)) // so PDFium has started
 	path := writeFixture(t, "long.pdf", pdftest.Text(500))
-	start := time.Now()
+	store := storeOf(t, b)
+	real, read := store.Engine, &atomic.Int64{}
+	store.Engine = boxes{real, read}
+	t.Cleanup(func() { store.Engine = real })
 	opened := call(t, b, "doc.open", map[string]any{"path": path})
-	took := time.Since(start)
 	require.Len(t, opened["pages"], 500)
-	t.Logf("opened 500 pages in %v", took)
-	// 100 ms on an idle machine; the rest is for a busy one.
-	assert.Less(t, took, 500*time.Millisecond)
+	assert.Less(t, read.Load(), int64(5), "pages read while opening")
 }
 
 func selectingCopyingAndSearching(t *testing.T, b *Backend) {
@@ -373,15 +436,11 @@ func selectingCopyingAndSearching(t *testing.T, b *Backend) {
 	assert.Equal(t, true, started["ok"])
 	var items []any
 	for done := false; !done; {
-		select {
-		case event := <-found:
-			assert.Equal(t, id, event["docId"])
-			assert.EqualValues(t, 3, event["searchId"])
-			items = append(items, event["items"].([]any)...)
-			done = event["done"].(bool)
-		case <-time.After(30 * time.Second):
-			t.Fatal("search never finished")
-		}
+		event := await.Next(t, found, "the search to finish")
+		assert.Equal(t, id, event["docId"])
+		assert.EqualValues(t, 3, event["searchId"])
+		items = append(items, event["items"].([]any)...)
+		done = event["done"].(bool)
 	}
 	assert.Len(t, items, 1)
 	assert.Equal(t, true, call(t, b, "search.stop", map[string]any{"docId": id})["ok"])

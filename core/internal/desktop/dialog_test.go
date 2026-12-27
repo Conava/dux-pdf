@@ -14,13 +14,13 @@ import (
 	"sync"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/godbus/dbus/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
+	"github.com/Conava/dux-pdf/core/internal/pdftest/await"
 )
 
 // Without a service directory the bus cannot start a real portal on demand.
@@ -74,6 +74,7 @@ type fakePortal struct {
 	silent bool
 	calls  chan chooserCall
 	closed chan struct{}
+	hold   chan struct{} // the answer to the call waits for it
 }
 
 func (p *fakePortal) OpenFile(sender dbus.Sender, parent, title string, options map[string]dbus.Variant) (dbus.ObjectPath, *dbus.Error) {
@@ -97,6 +98,9 @@ func (p *fakePortal) answer(method string, sender dbus.Sender, title string, opt
 		return "", dbus.MakeFailedError(err)
 	}
 	p.calls <- chooserCall{method, title, options}
+	if p.hold != nil {
+		<-p.hold
+	}
 	if !p.silent {
 		results := map[string]dbus.Variant{"uris": dbus.MakeVariant(p.uris)}
 		if err := p.conn.Emit(handle, "org.freedesktop.portal.Request.Response", p.code, results); err != nil {
@@ -121,12 +125,6 @@ func startPortal(t *testing.T, p *fakePortal) *fakePortal {
 
 func uriOf(path string) string { return (&url.URL{Scheme: "file", Path: path}).String() }
 
-func ctxIn(t *testing.T) context.Context {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	t.Cleanup(cancel)
-	return ctx
-}
-
 func code(err error) string {
 	var coded interface{ Code() string }
 	if !errors.As(err, &coded) {
@@ -146,7 +144,7 @@ func TestOpenDialogOffersWhatItsKindTakesAndReturnsTheChosenFiles(t *testing.T) 
 			sandbox(t)
 			p := startPortal(t, &fakePortal{uris: []string{uriOf("/d/a b ü.pdf"), uriOf("/d/c.pdf")}})
 
-			paths, err := newModule(t).OpenDialog(ctxIn(t), "Open", kind, true)
+			paths, err := newModule(t).OpenDialog(t.Context(), "Open", kind, true)
 
 			require.NoError(t, err)
 			assert.Equal(t, []string{"/d/a b ü.pdf", "/d/c.pdf"}, paths)
@@ -169,7 +167,7 @@ func TestSaveDialogSuggestsNameAndFolder(t *testing.T) {
 	sandbox(t)
 	p := startPortal(t, &fakePortal{uris: []string{uriOf("/d/out.pdf")}})
 
-	path, err := newModule(t).SaveDialog(ctxIn(t), "Save as", "out.pdf", "/d")
+	path, err := newModule(t).SaveDialog(t.Context(), "Save as", "out.pdf", "/d")
 
 	require.NoError(t, err)
 	assert.Equal(t, "/d/out.pdf", path)
@@ -200,7 +198,7 @@ func TestDialogOutcomes(t *testing.T) {
 				startPortal(t, tc.portal)
 			}
 
-			_, err := newModule(t).OpenDialog(ctxIn(t), "Open", KindPDF, false)
+			_, err := newModule(t).OpenDialog(t.Context(), "Open", KindPDF, false)
 
 			require.Error(t, err)
 			got := code(err)
@@ -214,28 +212,36 @@ func TestDialogOutcomes(t *testing.T) {
 
 func TestGivingUpClosesTheDialog(t *testing.T) {
 	// The portal's answer to the call may or may not have arrived yet; both ways must close the dialog.
-	for name, wait := range map[string]time.Duration{"during the call": 0, "while the user decides": 200 * time.Millisecond} {
+	for name, answered := range map[string]bool{"during the call": false, "while the user decides": true} {
 		t.Run(name, func(t *testing.T) {
 			sandbox(t)
-			p := startPortal(t, &fakePortal{silent: true})
-			ctx, cancel := context.WithCancel(ctxIn(t))
+			p := &fakePortal{silent: true}
+			if !answered {
+				p.hold = make(chan struct{})
+				defer close(p.hold)
+			}
+			startPortal(t, p)
+			pending := make(chan struct{}, 1)
+			usual := requestPending
+			requestPending = func() { pending <- struct{}{} }
+			t.Cleanup(func() { requestPending = usual })
+			ctx, cancel := context.WithCancel(t.Context())
 			done := make(chan error, 1)
 			m := newModule(t)
 			go func() {
 				_, err := m.OpenDialog(ctx, "Open", KindPDF, false)
 				done <- err
 			}()
-			<-p.calls
-			time.Sleep(wait)
+			await.Next(t, p.calls, "the call to the portal")
+			if answered {
+				await.Next(t, pending, "the answer of the portal")
+			}
 
 			cancel()
 
-			assert.ErrorIs(t, <-done, context.Canceled)
-			select {
-			case <-p.closed:
-			case <-time.After(5 * time.Second):
-				t.Fatal("the dialog stayed open")
-			}
+			assert.ErrorIs(t, await.Next(t, done, "the dialog to give up"), context.Canceled)
+			assert.Empty(t, pending, "the portal had not answered yet")
+			await.Next(t, p.closed, "the dialog to be closed")
 		})
 	}
 }

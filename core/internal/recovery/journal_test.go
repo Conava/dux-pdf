@@ -18,6 +18,7 @@ import (
 
 	"github.com/Conava/dux-pdf/core/internal/doc"
 	"github.com/Conava/dux-pdf/core/internal/pathname"
+	"github.com/Conava/dux-pdf/core/internal/pdftest/await"
 )
 
 // stuckReader is a disk that doesn't answer.
@@ -54,7 +55,7 @@ func TestClosingGivesUpOnAStuckDisk(t *testing.T) {
 		j := Open(t.TempDir()).Begin(testStart(), Source{Reader: stuck, Size: 10}, "", unexpected(t))
 		started := time.Now()
 		j.Close()
-		require.Equal(t, endPatience, time.Since(started))
+		require.Equal(t, endPatience, time.Since(started)) //nolint:forbidigo // the virtual clock of synctest
 		close(stuck.answer)
 		<-j.done
 	})
@@ -71,8 +72,7 @@ func TestAFolderThatCannotBeWritten(t *testing.T) {
 		sum := sumOf([]byte(secretPDF))
 		for _, entry := range want {
 			j.Append(entry, &source)
-			time.Sleep(retryPeriod)
-			synctest.Wait()
+			await.Pass(retryPeriod)
 		}
 		want[1].Source = &sum
 		require.Len(t, failures, 1)
@@ -80,7 +80,7 @@ func TestAFolderThatCannotBeWritten(t *testing.T) {
 
 		require.NoError(t, os.Remove(root))
 		want = append(want, title("d"), title("e"))
-		time.Sleep(time.Hour)
+		await.Pass(time.Hour)
 		require.NoDirExists(t, root, "nothing is tried until something changes")
 		require.NoError(t, os.WriteFile(root, nil, 0o600))
 		j.Append(want[4], nil)
@@ -89,8 +89,7 @@ func TestAFolderThatCannotBeWritten(t *testing.T) {
 		j.Append(want[5], nil)
 		synctest.Wait()
 		require.NoDirExists(t, root, "the last try was a moment ago")
-		time.Sleep(retryPeriod)
-		synctest.Wait()
+		await.Pass(retryPeriod)
 		// The process ends here without closing anything.
 		folders, err := os.ReadDir(root)
 		require.NoError(t, err)
@@ -147,8 +146,7 @@ func TestAnOlderStateThanTheLastSaveDoesNotComeBackFromAFullDisk(t *testing.T) {
 		require.Equal(t, 1, failures)
 		j.Append(saved, nil)
 		j.Clean(true)
-		time.Sleep(retryMost)
-		synctest.Wait()
+		await.Pass(retryMost)
 		marks := func() []string {
 			found, err := filepath.Glob(filepath.Join(folder, "*", cleanFile))
 			require.NoError(t, err)
@@ -156,8 +154,7 @@ func TestAnOlderStateThanTheLastSaveDoesNotComeBackFromAFullDisk(t *testing.T) {
 		}
 		require.Len(t, marks(), 1)
 		j.Append(title("c"), nil)
-		time.Sleep(retryMost)
-		synctest.Wait()
+		await.Pass(retryMost)
 		require.Len(t, marks(), 1, "the change before the save isn't unsaved")
 
 		require.NoError(t, os.Remove(filler))
@@ -253,13 +250,13 @@ func tryOnAFullDisk(t *testing.T, root, password string) {
 		require.NotZero(t, once)
 		for range 3 {
 			require.GreaterOrEqual(t, freeSpace(t, root), before-16<<10, "what was copied is gone again")
-			time.Sleep(retryMost)
+			await.Pass(retryMost)
 			j.Append(title("a"), nil)
 			synctest.Wait()
 			require.Equal(t, once, source.reads)
 		}
 		require.NoError(t, os.Remove(filler))
-		time.Sleep(retryMost)
+		await.Pass(retryMost)
 		j.Append(title("b"), nil)
 		synctest.Wait()
 		require.Greater(t, source.reads, once)
@@ -319,7 +316,7 @@ func fillAndFree(t *testing.T, root string) {
 	synctest.Wait()
 
 	require.NoError(t, os.Remove(filler))
-	time.Sleep(retryPeriod)
+	await.Pass(retryPeriod)
 	j.Append(want[3], nil)
 	j.Close()
 	got, err := readAgain(t, root, "")
@@ -412,7 +409,7 @@ func TestTheLogEndsWithAnEntryOverTheLimits(t *testing.T) {
 				j.Append(title("b"), nil)
 				synctest.Wait()
 				j.Append(title("c"), nil)
-				time.Sleep(time.Hour)
+				await.Pass(time.Hour)
 				require.Len(t, failures, 1)
 				require.ErrorIs(t, failures[0], ErrTooLarge)
 

@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 	_ "unsafe" // for linkname
 
 	"github.com/duxlabs-dev/dux-go/log"
@@ -32,7 +31,6 @@ const (
 	maxPages       = 20_000
 	maxLoadedPages = 4
 	leftMargin     = 64
-	startWait      = time.Minute
 )
 
 // New doesn't wait for PDFium, which compiles in about 2 s the first time and loads from cacheDir in about 60 ms

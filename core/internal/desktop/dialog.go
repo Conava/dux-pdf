@@ -23,6 +23,12 @@ const (
 	portalTimeout = 30 * time.Second // for the portal to take the call, not for the user
 )
 
+// Only tests change them.
+var (
+	closeLimit     = time.Second
+	requestPending = func() {} // the portal took the request and the user has not answered
+)
+
 const (
 	KindPDF        = "pdf"
 	KindPDFOrImage = "pdfOrImage"
@@ -150,6 +156,7 @@ func chooseFiles(ctx context.Context, method, title string, options map[string]d
 		handle = returned
 	}
 
+	requestPending()
 	for {
 		select {
 		case <-ctx.Done():
@@ -190,7 +197,7 @@ func chosenFiles(body []any) ([]string, error) {
 }
 
 func closeRequest(conn *dbus.Conn, handle dbus.ObjectPath) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), closeLimit)
 	defer cancel()
 	_ = conn.Object(portalName, handle).CallWithContext(ctx, requestIface+".Close", 0).Err
 }

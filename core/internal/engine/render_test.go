@@ -3,11 +3,10 @@ package engine
 import (
 	"bytes"
 	"fmt"
-	goruntime "runtime"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/klippa-app/go-pdfium/requests"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -233,43 +232,21 @@ func onePage(attributes, contentEntries, content string, more ...string) []byte 
 	}, more...)...)
 }
 
-// It stops all goroutines again and again until call returns, as a garbage collection does. A collection itself would
-// do that only now and then.
-func longestFreeze(call func()) time.Duration {
-	stop, done := make(chan struct{}), make(chan struct{})
-	go func() {
-		var stats goruntime.MemStats
-		for {
-			select {
-			case <-stop:
-				return
-			case <-time.After(time.Millisecond):
-				goruntime.ReadMemStats(&stats)
-			}
-		}
-	}()
-	var longest time.Duration
-	go func() {
-		defer close(done)
-		last := time.Now()
-		for {
-			time.Sleep(time.Millisecond)
-			now := time.Now()
-			longest = max(longest, now.Sub(last))
-			last = now
-			select {
-			case <-stop:
-				return
-			default:
-			}
-		}
-	}()
-	time.Sleep(10 * time.Millisecond)
-	call()
-	time.Sleep(10 * time.Millisecond)
-	close(stop)
-	<-done
-	return longest
+// onCheckpoint calls do at every checkpoint PDFium reaches, with the number of those so far. A checkpoint is where
+// Go can stop a long call, for example for a garbage collection, and where an interrupted call ends. Their number
+// depends on the file alone. The returned function ends the counting and has to run before the instance closes.
+func onCheckpoint(t *testing.T, inst instance, do func(n int)) (end func()) {
+	t.Helper()
+	in := inst.(*pdfiumInstance).in
+	n := 0
+	// Every checkpoint asks this function for the time.
+	_, err := in.FSDK_SetTimeFunction(&requests.FSDK_SetTimeFunction{Function: func() int64 {
+		n++
+		do(n)
+		return 0
+	}})
+	require.NoError(t, err)
+	return func() { _, _ = in.FSDK_SetTimeFunction(&requests.FSDK_SetTimeFunction{}) }
 }
 
 func TestASlowPageStopsWhenToldAndFreezesNothing(t *testing.T) {
@@ -294,16 +271,16 @@ func TestASlowPageStopsWhenToldAndFreezesNothing(t *testing.T) {
 
 	// Counted and not timed, because how long the drawing goes on between two questions depends on the machine.
 	const enough = 5
-	asked := 0
-	frozen := longestFreeze(func() {
-		_, _, err = slow.draw(request, func() bool {
-			asked++
-			return asked >= enough
-		})
+	asked, checkpoints := 0, 0
+	end := onCheckpoint(t, inst, func(n int) { checkpoints = n })
+	_, _, err = slow.draw(request, func() bool {
+		asked++
+		return asked >= enough
 	})
+	end()
 	assert.Equal(t, CodeTimeout, CodeOf(err))
 	assert.Equal(t, enough, asked, "it asks at least every 600 fills, and stops at the first yes")
-	assert.Less(t, frozen, time.Second)
+	assert.Greater(t, checkpoints, 100_000, "Go could not stop the drawing often enough, so it would freeze the app")
 
 	assert.False(t, inst.broken())
 	assert.True(t, bytes.Equal(before, picture()), "the worker still draws as before")

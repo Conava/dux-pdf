@@ -67,8 +67,11 @@ dev: $(QTRUNTIME_DEP)
 clean:
 	@rm -rf $(BUILD_DIR) $(EMBED_DIR) $(QTRUNTIME_EMBED_DIR)
 
+# Without it go test ends a package after 10 minutes, which a slow machine can need.
+TEST_FLAGS = -timeout=30m
+
 test:
-	CGO_ENABLED=0 $(GO) test ./...
+	CGO_ENABLED=0 $(GO) test $(TEST_FLAGS) ./...
 
 # The race detector needs cgo, and with it a C compiler. PART=1 or 2 runs one of two parts that take about as long.
 RACE_PART_1 = ./internal/session ./internal/backend ./internal/engine ./internal/text
@@ -76,7 +79,7 @@ RACE_PART_2 = $(filter-out $(RACE_PART_1),$(patsubst $(shell $(GO) list -m)/%,./
 RACE_PART_ = ./...
 
 test-race:
-	CGO_ENABLED=1 $(GO) test -race $(RACE_PART_$(PART))
+	CGO_ENABLED=1 $(GO) test -race $(TEST_FLAGS) $(RACE_PART_$(PART))
 
 fmt:
 	gofmt -s -w .

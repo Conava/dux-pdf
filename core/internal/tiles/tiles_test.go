@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,11 +21,10 @@ import (
 
 	"github.com/Conava/dux-pdf/core/internal/engine"
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
+	"github.com/Conava/dux-pdf/core/internal/pdftest/await"
 	"github.com/Conava/dux-pdf/core/internal/pdftest/enginetest"
 	"github.com/Conava/dux-pdf/core/internal/typeset"
 )
-
-const arrival = time.Minute
 
 const lockHelperEnv = "TILES_TEST_LOCK_HELPER"
 
@@ -37,7 +37,7 @@ func TestMain(m *testing.M) {
 			panic(err)
 		}
 		os.Stdout.WriteString(dir.Path() + "\n")
-		time.Sleep(time.Minute)
+		_, _ = io.Copy(io.Discard, os.Stdin) // until it is killed, or the test is gone
 		return
 	}
 	own, _ := os.MkdirTemp("", "dpdf-tiles")
@@ -56,6 +56,8 @@ func TestStartRemovesOnlyTileFoldersWithoutALivingProcess(t *testing.T) {
 	other := exec.Command(os.Args[0])
 	other.Env = append(os.Environ(), lockHelperEnv+"="+base)
 	out, err := other.StdoutPipe()
+	require.NoError(t, err)
+	_, err = other.StdinPipe()
 	require.NoError(t, err)
 	require.NoError(t, other.Start())
 	stop := sync.OnceFunc(func() { _ = other.Process.Kill(); _ = other.Wait() })
@@ -157,9 +159,27 @@ func newFixture(t *testing.T, data []byte, gated bool) *fixture {
 	t.Helper()
 	src, err := engine.NewSource(bytes.NewReader(data), int64(len(data)), "")
 	require.NoError(t, err)
+	f := newFixtureOn(t, enginetest.Start(t, compiled), gated)
+	f.pages = func(id string) (Page, bool) {
+		index, err := strconv.Atoi(id)
+		return Page{Rev: 1, Source: src, Index: index, Width: 595.276, Height: 841.89}, err == nil
+	}
+	return f
+}
+
+// newStubFixture draws nothing, so that a test can run in synctest, which PDFium can't.
+func newStubFixture(t *testing.T, gated bool) *fixture {
+	t.Helper()
+	f := newFixtureOn(t, &stubEngine{trim: func(bool) {}}, gated)
+	f.pages = anyPage
+	return f
+}
+
+func newFixtureOn(t *testing.T, drawing engine.Engine, gated bool) *fixture {
+	t.Helper()
 	dir, err := OpenDir(t.TempDir())
 	require.NoError(t, err)
-	f := &fixture{engine: &countingEngine{Engine: enginetest.Start(t, compiled)}, dir: dir, pictures: make(chan Picture, 1000)}
+	f := &fixture{engine: &countingEngine{Engine: drawing}, dir: dir, pictures: make(chan Picture, 1000)}
 	if gated {
 		f.engine.gate = make(chan struct{})
 	}
@@ -169,68 +189,63 @@ func newFixture(t *testing.T, data []byte, gated bool) *fixture {
 		}
 	})
 	t.Cleanup(func() { assert.NoError(t, f.store.Close()) })
-	f.pages = func(id string) (Page, bool) {
-		index, err := strconv.Atoi(id)
-		return Page{Rev: 1, Source: src, Index: index, Width: 595.276, Height: 841.89}, err == nil
-	}
 	return f
 }
 
 func (f *fixture) next(t *testing.T) Picture {
 	t.Helper()
-	select {
-	case p := <-f.pictures:
-		return p
-	case <-time.After(arrival):
-		t.Fatal("no picture arrived")
-		return Picture{}
-	}
+	return await.Next(t, f.pictures, "a picture")
 }
 
 func TestPagesThatLeftTheViewAreNotDrawn(t *testing.T) {
-	f := newFixture(t, pdftest.Text(401), true)
-	var many []Want
-	for page := range 200 {
-		many = append(many, Want{Page: strconv.Itoa(page), Rev: 1, Fit: 320})
-	}
-	f.store.Want("d1", Pages, 1, 0, many, f.pages)
-	require.Eventually(t, func() bool { return len(f.engine.rendered()) > 0 }, arrival, time.Millisecond)
-	f.store.Want("d1", Pages, 2, 1, []Want{{Page: "400", Rev: 1, Fit: 320}}, f.pages)
-	f.store.Want("d1", Pages, 1, 0, many, f.pages) // arrives late and is older
-	close(f.engine.gate)
+	synctest.Test(t, func(t *testing.T) {
+		f := newStubFixture(t, true)
+		var many []Want
+		for page := range 200 {
+			many = append(many, Want{Page: strconv.Itoa(page), Rev: 1, Fit: 320})
+		}
+		f.store.Want("d1", Pages, 1, 0, many, f.pages)
+		synctest.Wait()
+		require.NotEmpty(t, f.engine.rendered(), "drawings are under way")
+		f.store.Want("d1", Pages, 2, 1, []Want{{Page: "400", Rev: 1, Fit: 320}}, f.pages)
+		f.store.Want("d1", Pages, 1, 0, many, f.pages) // arrives late and is older
+		close(f.engine.gate)
 
-	picture := f.next(t)
-	assert.Equal(t, "400", picture.Page)
-	assert.Equal(t, 320, picture.W)
-	assert.FileExists(t, picture.Path)
-	time.Sleep(50 * time.Millisecond)
-	rendered := f.engine.rendered()
-	assert.Contains(t, rendered, 400)
-	assert.LessOrEqual(t, len(rendered)-1, 4, "pages drawn for nothing: %v", rendered)
-	assert.Empty(t, f.pictures, "a page nobody wants any more is not announced")
+		picture := f.next(t)
+		assert.Equal(t, "400", picture.Page)
+		assert.Equal(t, 320, picture.W)
+		assert.FileExists(t, picture.Path)
+		await.Pass(time.Second)
+		rendered := f.engine.rendered()
+		assert.Contains(t, rendered, 400)
+		assert.LessOrEqual(t, len(rendered)-1, 4, "pages drawn for nothing: %v", rendered)
+		assert.Empty(t, f.pictures, "a page nobody wants any more is not announced")
+	})
 }
 
 func TestAPictureIsDrawnOnceAndAnnouncedWhenTheWindowMayNotHaveIt(t *testing.T) {
-	f := newFixture(t, pdftest.Text(3), true)
-	want := []Want{{Page: "1", Rev: 1, Fit: 320}}
-	f.store.Want("d1", Pages, 1, 0, want, f.pages)
-	f.store.Want("d1", Sidebar, 1, 0, want, f.pages)
-	close(f.engine.gate)
-	first := f.next(t)
+	synctest.Test(t, func(t *testing.T) {
+		f := newStubFixture(t, true)
+		want := []Want{{Page: "1", Rev: 1, Fit: 320}}
+		f.store.Want("d1", Pages, 1, 0, want, f.pages)
+		f.store.Want("d1", Sidebar, 1, 0, want, f.pages)
+		close(f.engine.gate)
+		first := f.next(t)
 
-	f.store.Want("d1", Pages, 2, 1, want, f.pages)
-	f.store.Want("d1", Pages, 3, 2, nil, f.pages)
-	f.store.Want("d1", Pages, 4, 3, want, f.pages)
-	assert.Equal(t, first, f.next(t), "wanted again after it was not")
+		f.store.Want("d1", Pages, 2, 1, want, f.pages)
+		f.store.Want("d1", Pages, 3, 2, nil, f.pages)
+		f.store.Want("d1", Pages, 4, 3, want, f.pages)
+		assert.Equal(t, first, f.next(t), "wanted again after it was not")
 
-	// List 6 overtakes list 5.
-	f.store.Want("d1", Pages, 6, 5, want, f.pages)
-	f.store.Want("d1", Pages, 5, 4, nil, f.pages)
-	assert.Equal(t, first, f.next(t), "the sender dropped the picture with list 5")
-	f.store.Want("d1", Pages, 7, 6, want, f.pages)
-	time.Sleep(10 * collectFor)
-	assert.Empty(t, f.pictures)
-	assert.Equal(t, []int{1}, f.engine.rendered())
+		// List 6 overtakes list 5.
+		f.store.Want("d1", Pages, 6, 5, want, f.pages)
+		f.store.Want("d1", Pages, 5, 4, nil, f.pages)
+		assert.Equal(t, first, f.next(t), "the sender dropped the picture with list 5")
+		f.store.Want("d1", Pages, 7, 6, want, f.pages)
+		await.Pass(time.Second)
+		assert.Empty(t, f.pictures)
+		assert.Equal(t, []int{1}, f.engine.rendered())
+	})
 }
 
 func TestTileFilesStayWithinTheLimitAndWantedOnesStay(t *testing.T) {
@@ -278,47 +293,50 @@ func TestClosingTheOnlyDocumentLetsTheEngineRest(t *testing.T) {
 		<-pictures
 		s.CloseDocument("d1")
 		s.Want("d2", Pages, 1, 0, nil, anyPage)
-		time.Sleep(2 * hiddenAfter)
-		synctest.Wait()
+		await.Pass(2 * hiddenAfter)
 		assert.Equal(t, []bool{true}, trimmed)
 	})
 }
 
 func TestAHiddenWindowKeepsOnlyWhatItShowedLast(t *testing.T) {
-	f := newFixture(t, pdftest.Text(4), false)
-	for page := range 3 {
-		f.store.Want("d1", Pages, page+1, page, []Want{{Page: strconv.Itoa(page), Rev: 1, Fit: 320}}, f.pages)
-		f.next(t)
-	}
-	f.store.Want("d1", Pages, 4, 3, nil, f.pages)
-	require.Eventually(t, func() bool {
+	synctest.Test(t, func(t *testing.T) {
+		f := newStubFixture(t, false)
+		for page := range 3 {
+			f.store.Want("d1", Pages, page+1, page, []Want{{Page: strconv.Itoa(page), Rev: 1, Fit: 320}}, f.pages)
+			f.next(t)
+		}
+		f.store.Want("d1", Pages, 4, 3, nil, f.pages)
+		await.Pass(2 * hiddenAfter)
 		files, err := os.ReadDir(f.dir.Path())
-		return err == nil && len(files) == 1
-	}, 10*time.Second, 10*time.Millisecond)
+		require.NoError(t, err)
+		require.Len(t, files, 1)
 
-	f.store.Want("d1", Pages, 5, 4, []Want{{Page: "2", Rev: 1, Fit: 320}}, f.pages)
-	assert.FileExists(t, f.next(t).Path)
-	assert.Equal(t, []int{0, 1, 2}, f.engine.rendered(), "the last page is shown again without drawing it")
+		f.store.Want("d1", Pages, 5, 4, []Want{{Page: "2", Rev: 1, Fit: 320}}, f.pages)
+		assert.FileExists(t, f.next(t).Path)
+		assert.Equal(t, []int{0, 1, 2}, f.engine.rendered(), "the last page is shown again without drawing it")
+	})
 }
 
 func TestAClosedDocumentDoesNotComeBack(t *testing.T) {
-	f := newFixture(t, pdftest.Text(2), false)
-	page := func(id string) []Want { return []Want{{Page: id, Rev: 1, Fit: 320}} }
-	f.store.Want("d1", Pages, 1, 0, page("0"), f.pages)
-	f.next(t)
-	// a list that was on its way when the document closed
-	f.store.Want("d1", Pages, 2, 1, page("1"), func(id string) (Page, bool) {
-		p, ok := f.pages(id)
-		f.store.CloseDocument("d1")
-		return p, ok
+	synctest.Test(t, func(t *testing.T) {
+		f := newStubFixture(t, false)
+		page := func(id string) []Want { return []Want{{Page: id, Rev: 1, Fit: 320}} }
+		f.store.Want("d1", Pages, 1, 0, page("0"), f.pages)
+		f.next(t)
+		// a list that was on its way when the document closed
+		f.store.Want("d1", Pages, 2, 1, page("1"), func(id string) (Page, bool) {
+			p, ok := f.pages(id)
+			f.store.CloseDocument("d1")
+			return p, ok
+		})
+		f.store.Want("d1", Pages, 3, 2, page("0"), f.pages)
+		await.Pass(time.Second)
+		assert.Equal(t, []int{0}, f.engine.rendered())
+		assert.Empty(t, f.pictures)
+		files, err := os.ReadDir(f.dir.Path())
+		require.NoError(t, err)
+		assert.Empty(t, files)
 	})
-	f.store.Want("d1", Pages, 3, 2, page("0"), f.pages)
-	time.Sleep(50 * time.Millisecond)
-	assert.Equal(t, []int{0}, f.engine.rendered())
-	assert.Empty(t, f.pictures)
-	files, err := os.ReadDir(f.dir.Path())
-	require.NoError(t, err)
-	assert.Empty(t, files)
 }
 
 // A drawing that hang picks waits for release and then fails with TIMEOUT.
@@ -366,7 +384,7 @@ func newStubStore(t *testing.T, e *stubEngine) (*Store, chan Picture) {
 	t.Helper()
 	dir, err := OpenDir(t.TempDir())
 	require.NoError(t, err)
-	pictures := make(chan Picture, 1000)
+	pictures := make(chan Picture, 2*maxWants) // so that a list never waits for the test
 	s := NewStore(dir, e, func(_ string, done []Picture) {
 		for _, p := range done {
 			pictures <- p
@@ -409,19 +427,13 @@ func TestDrawingsThatHangDoNotHoldUpAnotherDocument(t *testing.T) {
 				s, pictures := newStubStore(t, e)
 				shows := func(doc, page string) {
 					t.Helper()
-					start := time.Now()
 					s.Want(doc, Pages, 1, 0, []Want{{Page: page, Rev: 1, Fit: 320}}, anyPage)
-					for {
-						select {
-						case p := <-pictures:
-							if p.Page == page {
-								assert.LessOrEqual(t, time.Since(start), 200*time.Millisecond)
-								return
-							}
-						case <-time.After(time.Second):
-							t.Fatal("held up")
-						}
+					await.Pass(200 * time.Millisecond)
+					drawn := false
+					for len(pictures) > 0 {
+						drawn = (<-pictures).Page == page || drawn
 					}
+					assert.True(t, drawn, "%s was held up", doc)
 				}
 				s.Want("hung", Pages, 1, 0, picturesOf(test.pages...), anyPage)
 				synctest.Wait()
@@ -470,12 +482,12 @@ func TestAPictureThatIsReadyStaysWhenTheRestOfThePageFails(t *testing.T) {
 		s, pictures := newStubStore(t, &stubEngine{trim: func(bool) {}})
 		wants := picturesOf(damagedPage)
 		s.Want("d1", Pages, 1, 0, wants, anyPage)
-		time.Sleep(time.Second)
+		await.Pass(time.Second)
 		for len(pictures) > 0 {
 			<-pictures
 		}
 		s.Want("d1", Sidebar, 1, 0, wants, anyPage)
-		time.Sleep(time.Second)
+		await.Pass(time.Second)
 		for range wants {
 			p := <-pictures
 			assert.Equal(t, p.Fit > 0, p.Error == "", "%+v", p)
@@ -515,9 +527,12 @@ func TestWhatTheEngineIsToldWhenTheWindowHidesAndReturns(t *testing.T) {
 	assert.True(t, <-freed, "fonts not freed first")
 	back := make(chan struct{})
 	go func() { s.Want("d1", Pages, 3, 2, k, anyPage); close(back) }()
-	time.Sleep(20 * time.Millisecond)
+	await.Until(t, func() bool { s.mu.Lock(); defer s.mu.Unlock(); return !s.hidden }, "the window to be back")
+	// Nothing shows that the call now waits its turn. A machine too slow for the pause lets a wrong order pass, never
+	// a right one fail.
+	time.Sleep(20 * time.Millisecond) //nolint:forbidigo // only lets a wrong call overtake
 	close(finish)
-	<-back
+	await.Next(t, back, "the window to return")
 	mu.Lock()
 	defer mu.Unlock()
 	assert.Equal(t, []bool{true, false}, hidden)
@@ -555,7 +570,7 @@ func TestWhatIsDrawnForAWant(t *testing.T) {
 			wants = append(wants, want)
 		}
 		s.Want("d1", Pages, 1, 0, wants, resolve)
-		time.Sleep(time.Second)
+		await.Pass(time.Second)
 		got := map[Want][2]int{}
 		for len(pictures) > 0 {
 			p := <-pictures
@@ -569,16 +584,8 @@ func TestWhatIsDrawnForAWant(t *testing.T) {
 			many = append(many, Want{Page: strconv.Itoa(page), Rev: 1, Scale: 0.001})
 		}
 		s.Want("d2", Pages, 1, 0, many, anyPage)
-		announced := 0
-		for quiet := false; !quiet; {
-			select {
-			case <-pictures:
-				announced++
-			case <-time.After(time.Second):
-				quiet = true
-			}
-		}
-		assert.Equal(t, maxWants, announced, "a list is bounded")
+		await.Pass(time.Minute)
+		assert.Len(t, pictures, maxWants, "a list is bounded")
 	})
 }
 
@@ -591,11 +598,11 @@ func TestAPictureThatNeverFindsMemoryIsAskedForLessAndLess(t *testing.T) {
 		const lists = 30
 		for seq := range lists {
 			s.Want("d1", Pages, seq+1, seq, want, anyPage)
-			time.Sleep(time.Minute / lists)
+			await.Pass(time.Minute / lists)
 		}
 		assert.EqualValues(t, 10, 1000-e.full.Load(), "after 0, 1, 3, 7, 15, 23, 31, 39, 47 and 55 seconds")
 		s.Want("d1", Pages, lists+1, lists, nil, anyPage)
-		time.Sleep(time.Minute)
+		await.Pass(time.Minute)
 		assert.EqualValues(t, 10, 1000-e.full.Load(), "nobody wants it any more")
 	})
 }
@@ -607,7 +614,7 @@ func TestAPictureThatFoundNoMemoryIsDrawnLater(t *testing.T) {
 		s, pictures := newStubStore(t, e)
 		wants := picturesOf(0)
 		s.Want("d1", Pages, 1, 0, wants, anyPage)
-		time.Sleep(5 * time.Second)
+		await.Pass(5 * time.Second)
 		assert.Len(t, pictures, len(wants))
 		for len(pictures) > 0 {
 			assert.Empty(t, (<-pictures).Error)

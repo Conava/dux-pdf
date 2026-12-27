@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
@@ -172,7 +171,7 @@ func TestAfterAKillOnlyTheFileThatWasChangedIsSaved(t *testing.T) {
 
 func TestAFileOpensInTheWindowThatHasItAndNotInOneWithALookAlike(t *testing.T) {
 	command := filepath.Join(t.TempDir(), "dpdf")
-	build := exec.Command("go", "build", "-o", command, "../../cmd/dpdf")
+	build := exec.Command("go", "build", "-tags=patient", "-o", command, "../../cmd/dpdf")
 	build.Env = append(os.Environ(), "CGO_ENABLED=0")
 	out, err := build.CombinedOutput()
 	require.NoError(t, err, "%s", out)
@@ -183,7 +182,7 @@ func TestAFileOpensInTheWindowThatHasItAndNotInOneWithALookAlike(t *testing.T) {
 	inOne, inTwo := one.subscribe("ui"), two.subscribe("ui")
 	run := func(args ...string) string {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), limit) //nolint:forbidigo // only a program that hangs takes this long
 		defer cancel()
 		cmd := exec.CommandContext(ctx, command, args...)
 		cmd.Dir, cmd.Env = f.path, append(two.cmd.Env, "PATH=", appEnv+"=") // without PATH it can't start an interface

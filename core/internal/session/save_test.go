@@ -36,6 +36,7 @@ import (
 	"github.com/Conava/dux-pdf/core/internal/doc"
 	"github.com/Conava/dux-pdf/core/internal/engine"
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
+	"github.com/Conava/dux-pdf/core/internal/pdftest/await"
 	"github.com/Conava/dux-pdf/core/internal/pdfwrite"
 )
 
@@ -141,7 +142,7 @@ func pictureOf(t *testing.T, st *Store, src *engine.Source, page, rotation int) 
 func poppler(t *testing.T, name string, args ...string) string {
 	t.Helper()
 	name = pdftest.Program(t, name)
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute) //nolint:forbidigo // only a program that hangs takes this long
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Env = append(os.Environ(), "LC_ALL=C", "HOME="+t.TempDir())
@@ -181,6 +182,7 @@ func leftovers(t *testing.T, path string) []string {
 }
 
 func TestSavedAnnotationsShowInAnotherViewer(t *testing.T) {
+	began := time.Now().Truncate(time.Second) // a PDF has no smaller part of a date
 	st := saveStore(t)
 	s, err := st.New(t.Context())
 	require.NoError(t, err)
@@ -210,7 +212,7 @@ func TestSavedAnnotationsShowInAnotherViewer(t *testing.T) {
 	for _, a := range annots {
 		assert.Equal(t, "Ada", a.Author)
 		assert.True(t, strings.HasPrefix(a.Name, doc.NamePrefix))
-		assert.WithinDuration(t, time.Now(), a.Modified, time.Minute)
+		assert.False(t, a.Modified.Before(began) || a.Modified.After(time.Now()), "modified %v", a.Modified)
 	}
 	assert.Equal(t, "Größe?", annots[1].Text)
 	assert.Equal(t, "Ärger, jj\n5 €", annots[3].Text)
@@ -1097,18 +1099,30 @@ func TestALargeSignedFileOpensBeforeItIsRead(t *testing.T) {
 		s := openEditing(t, st, nested, "")
 		require.NoError(t, s.awaitSignatures(t.Context()))
 		s.signaturesRead = make(chan struct{}) // as if the file was still being read
-		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
-		defer cancel()
 		assert.NotEmpty(t, s.Document()["pages"])
-		require.ErrorIs(t, tryEdit(ctx, s, rotateFirst, true), context.DeadlineExceeded)
-		_, err := s.Properties(ctx)
-		require.ErrorIs(t, err, context.DeadlineExceeded)
-		_, err = s.Save(ctx, SaveOptions{Path: filepath.Join(t.TempDir(), "copy.pdf")})
-		require.ErrorIs(t, err, context.DeadlineExceeded)
+		for name, do := range map[string]func(ctx context.Context) error{
+			"edit": func(ctx context.Context) error { return tryEdit(ctx, s, rotateFirst, true) },
+			"properties": func(ctx context.Context) error {
+				_, err := s.Properties(ctx)
+				return err
+			},
+			"save": func(ctx context.Context) error {
+				_, err := s.Save(ctx, SaveOptions{Path: filepath.Join(t.TempDir(), "copy.pdf")})
+				return err
+			},
+		} {
+			ctx, cancel := context.WithCancel(t.Context())
+			ended := make(chan error, 1)
+			go func() { ended <- do(ctx) }()
+			await.Until(t, func() bool { return len(ended) > 0 || goroutine("(*Session).awaitSignatures(", "[select") }, name)
+			require.Empty(t, ended, "%s didn't wait", name)
+			cancel()
+			require.ErrorIs(t, await.Next(t, ended, name), context.Canceled, name)
+		}
 		waiting := make(chan error, 1)
 		go func() { waiting <- tryEdit(context.WithoutCancel(t.Context()), s, rotateFirst, true) }()
 		require.NoError(t, st.Close(s.ID, true))
-		assert.Equal(t, CodeNoDocument, code(<-waiting))
+		assert.Equal(t, CodeNoDocument, code(await.Next(t, waiting, "the edit to end with its document")))
 	})
 }
 
@@ -1396,28 +1410,13 @@ func TestAResultOnlyPDFiumCanReadIsNotWritten(t *testing.T) {
 	fails(openEditing(t, st, odd, ""), "looks different")
 }
 
-func peakOf(do func()) uint64 {
-	var stats runtime.MemStats
-	runtime.GC()
-	runtime.ReadMemStats(&stats)
-	before, peak := stats.HeapAlloc, uint64(0)
-	stop, done := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(done)
-		for {
-			runtime.ReadMemStats(&stats)
-			peak = max(peak, stats.HeapAlloc)
-			select {
-			case <-stop:
-				return
-			case <-time.After(5 * time.Millisecond):
-			}
-		}
-	}()
+// allocated is the memory that do takes, garbage included, so it doesn't depend on when that is collected. In MB.
+func allocated(do func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
 	do()
-	close(stop)
-	<-done
-	return (max(peak, before) - before) >> 20
+	runtime.ReadMemStats(&after)
+	return (after.TotalAlloc - before.TotalAlloc) >> 20
 }
 
 func TestASmallFileThatUnfoldsInMemoryIsNotSaved(t *testing.T) {
@@ -1430,10 +1429,8 @@ func TestASmallFileThatUnfoldsInMemoryIsNotSaved(t *testing.T) {
 				s := openEditing(t, st, data, "")
 				edit(t, s, op)
 				var err error
-				start := time.Now()
-				peak := peakOf(func() { _, err = s.Save(t.Context(), SaveOptions{}) })
-				t.Logf("%d KB, %v, %d MB: %v", len(data)>>10, time.Since(start), peak, err)
-				assert.Less(t, peak, uint64(300))
+				made := allocated(func() { _, err = s.Save(t.Context(), SaveOptions{}) })
+				assert.Less(t, made, uint64(100), "MB allocated for %d KB: it is refused before it unfolds", len(data)>>10)
 				assert.Equal(t, engine.CodeTooLarge, code(err))
 				assert.Equal(t, data, contents(t, s.Snapshot().Path))
 				assert.Empty(t, leftovers(t, s.Snapshot().Path))
@@ -1454,9 +1451,7 @@ func TestAFileWithManyObjectsIsSaved(t *testing.T) {
 			s := openEditing(t, st, data, "")
 			for _, op := range []string{addHighlight, rotateFirst} {
 				edit(t, s, op)
-				start := time.Now()
-				peak := peakOf(func() { save(t, s, SaveOptions{}) })
-				t.Logf("%d KB, %v, %d MB", len(data)>>10, time.Since(start), peak)
+				save(t, s, SaveOptions{})
 			}
 			assert.Regexp(t, `Pages: +1`, poppler(t, "pdfinfo", s.Snapshot().Path))
 		})
@@ -1527,12 +1522,7 @@ func TestAFileThatMayNotBeWrittenIsRefused(t *testing.T) {
 				_, err := s.Save(context.WithoutCancel(t.Context()), SaveOptions{Path: path})
 				failed <- err
 			}()
-			select {
-			case err := <-failed:
-				assert.Equal(t, CodeInvalid, code(err))
-			case <-time.After(20 * time.Second):
-				t.Fatal("the save waits for somebody to read from the pipe")
-			}
+			assert.Equal(t, CodeInvalid, code(await.Next(t, failed, "a save that doesn't wait for a reader of the pipe")))
 		}
 	})
 }
@@ -1789,7 +1779,7 @@ func TestAKilledSaveLeavesAWholeFile(t *testing.T) {
 		require.NoError(t, cmd.Start())
 		_, err = io.ReadFull(output, make([]byte, len("saved")))
 		require.NoError(t, err)
-		time.Sleep(time.Duration(round) * 7 * time.Millisecond)
+		time.Sleep(time.Duration(round) * 7 * time.Millisecond) //nolint:forbidigo // picks a moment to kill, and each is right
 		require.NoError(t, cmd.Process.Kill())
 		_ = cmd.Wait()
 		written := contents(t, path)

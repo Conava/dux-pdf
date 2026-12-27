@@ -136,9 +136,7 @@ func poppler(t *testing.T, name string, data []byte, args ...string) string {
 	name = pdftest.Program(t, name)
 	path := filepath.Join(t.TempDir(), "file.pdf")
 	require.NoError(t, os.WriteFile(path, data, 0o600))
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, name, append(args, path)...).CombinedOutput()
+	out, err := exec.CommandContext(t.Context(), name, append(args, path)...).CombinedOutput()
 	require.NoError(t, err, string(out))
 	return string(out)
 }

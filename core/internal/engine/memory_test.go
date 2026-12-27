@@ -7,12 +7,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
+	"github.com/Conava/dux-pdf/core/internal/pdftest/await"
 )
 
 const mb = 1 << 20
@@ -21,6 +21,16 @@ func taken(m *memory, shared uint64) *linearMemory {
 	l := m.Allocate(0, 2048*mb).(*linearMemory)
 	l.Reallocate(freeMemory + shared)
 	return l
+}
+
+// waits returns once this many requests are waiting for memory.
+func waits(t *testing.T, m *memory, requests int) {
+	t.Helper()
+	await.Until(t, func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.waiters == requests
+	}, "a request to wait for memory")
 }
 
 // Whatever others took, an instance gets its free share. Beyond all there is, only a new one blames the page.
@@ -43,17 +53,14 @@ func TestOnlyANewInstanceSaysThatAPageNeedsTooMuch(t *testing.T) {
 func TestMemoryOthersTookIsWaitedFor(t *testing.T) {
 	m := newMemory(100 * mb)
 	hog, other := taken(m, 90*mb), taken(m, 0)
-	grown := make(chan []byte)
+	grown := make(chan []byte, 1)
 	go func() { grown <- other.Reallocate(freeMemory + 50*mb) }()
-	select {
-	case <-grown:
-		t.Fatal("did not wait")
-	case <-time.After(50 * time.Millisecond):
-	}
+	waits(t, m, 1)
+	assert.Empty(t, grown, "did not wait")
 	first := hog.Reallocate(freeMemory + 90*mb) // as large as it is, so only its bytes
 	first[5] = 7
 	hog.Free()
-	assert.Len(t, <-grown, freeMemory+50*mb)
+	assert.Len(t, await.Next(t, grown, "the memory"), freeMemory+50*mb)
 
 	next := taken(m, 0)
 	again := next.Reallocate(freeMemory)
@@ -68,22 +75,22 @@ func TestWhenAllWaitTheLatestRequestGivesWay(t *testing.T) {
 	late.begin(2, true, nil)
 	earlyGrown, lateGrown := make(chan []byte), make(chan []byte)
 	go func() { earlyGrown <- early.Reallocate(freeMemory + 90*mb) }()
-	time.Sleep(20 * time.Millisecond)
+	waits(t, m, 1)
 	go func() { lateGrown <- late.Reallocate(freeMemory + 70*mb) }()
-	assert.Nil(t, <-lateGrown)
+	assert.Nil(t, await.Next(t, lateGrown, "the later request to give way"))
 	_, refused := late.state()
 	assert.Equal(t, noneLeft, refused, "that says nothing about its page")
 	late.Free()
-	assert.NotNil(t, <-earlyGrown)
+	assert.NotNil(t, await.Next(t, earlyGrown, "the earlier request"))
 
 	// Its request starts over and waits, although it is the latest: it has nothing to give.
 	again := taken(m, 0)
 	again.begin(2, true, nil)
 	go func() { lateGrown <- again.Reallocate(freeMemory + 70*mb) }()
-	time.Sleep(20 * time.Millisecond)
+	waits(t, m, 1)
 	assert.True(t, early.wasteful(1), "somebody waits for what it has")
 	early.Free()
-	assert.NotNil(t, <-lateGrown)
+	assert.NotNil(t, await.Next(t, lateGrown, "the request made again"))
 	assert.False(t, again.wasteful(1))
 	assert.True(t, again.wasteful(2))
 }
@@ -160,7 +167,7 @@ func TestLargeScansAreAllDrawn(t *testing.T) {
 }
 
 func TestAPageThatNeedsTooMuchMemoryFailsAlone(t *testing.T) {
-	// Filling all of sharedMemory can take a busy machine longer than a drawing may.
+	// Filling all of sharedMemory takes long.
 	e := startEngineWith(t, 100*mb)
 	// Every level draws the next ten times, and PDFium keeps all of it.
 	const levels = 9
@@ -179,7 +186,7 @@ func TestAPageThatNeedsTooMuchMemoryFailsAlone(t *testing.T) {
 	for range 2 {
 		go func() { failed <- renderPage(e, bomb, 0) }()
 	}
-	for deadline := time.Now().Add(time.Minute); len(failed) < 2 && time.Now().Before(deadline); {
+	for len(failed) < 2 {
 		require.NoError(t, renderPage(e, healthy, 1))
 	}
 	for range 2 {
@@ -225,13 +232,16 @@ func TestALongCallStopsAndFreezesNothing(t *testing.T) {
 		_, _, err := d.draw(RenderRequest{W: 1190, H: 1684, Width: 1024, Height: 1024}, never)
 		return err
 	}
+	// Each case is interrupted at a checkpoint it only reaches when its long loops have them. Without one in the loop
+	// over the digits, that drawing has under 3000.
 	tests := map[string]struct {
 		data []byte
+		at   int
 		do   func(document) error
 	}{
-		"one object that takes long": {onePage(page, "", "[1 1] 0 d 0 0 m"+lines.String()+" S"), draw},
-		"digits that unfold":         {onePage(page, "/Filter[/FlateDecode/ASCIIHexDecode]", deflated(strings.Repeat("20", 1<<15), 5000)), draw},
-		"loading a page": {onePage(page, "", strings.Repeat("0 0 1 1 re f\n", 2_000_000)), func(d document) error {
+		"one object that takes long": {onePage(page, "", "[1 1] 0 d 0 0 m"+lines.String()+" S"), 20_000, draw},
+		"digits that unfold":         {onePage(page, "/Filter[/FlateDecode/ASCIIHexDecode]", deflated(strings.Repeat("20", 1<<15), 5000)), 100_000, draw},
+		"loading a page": {onePage(page, "", strings.Repeat("0 0 1 1 re f\n", 2_000_000)), 10_000, func(d document) error {
 			_, err := d.Text(0)
 			return err
 		}},
@@ -241,12 +251,16 @@ func TestALongCallStopsAndFreezesNothing(t *testing.T) {
 		require.NoError(t, err)
 		d, err := inst.open(openFixture(t, test.data))
 		require.NoError(t, err)
-		start := time.Now()
-		time.AfterFunc(300*time.Millisecond, inst.interrupt)
-		frozen := longestFreeze(func() { err = test.do(d) })
+		reached := 0
+		end := onCheckpoint(t, inst, func(n int) {
+			if reached = n; n == test.at {
+				inst.interrupt()
+			}
+		})
+		err = test.do(d)
+		end()
 		assert.Error(t, err, name)
-		assert.Less(t, time.Since(start), 2*time.Second, name)
-		assert.Less(t, frozen, time.Second, name)
+		assert.Equal(t, test.at, reached, "%s: it ends at the checkpoint where it is interrupted", name)
 		assert.True(t, inst.broken())
 		inst.kill()
 	}

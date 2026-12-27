@@ -2,9 +2,19 @@ version: "2"
 
 linters:
   enable:
+    - forbidigo
     - revive
 
   settings:
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^time\.(Sleep|After|AfterFunc|Since|Tick|NewTimer|NewTicker)$
+          msg: a test never depends on speed, wait with internal/pdftest/await
+        - pattern: ^context\.With(Timeout|Deadline)(Cause)?$
+          msg: a test never depends on speed, wait with internal/pdftest/await
+        - pattern: ^(assert|require)\.(Assertions\.)?(Eventually|EventuallyWithT|Never|WithinDuration)f?$
+          msg: a test never depends on speed, wait with internal/pdftest/await
     staticcheck:
       checks:
         - all
@@ -29,6 +39,9 @@ linters:
 
   exclusions:
     rules:
+      - path-except: _test\.go
+        linters:
+          - forbidigo
       - path: _test\.go
         linters:
           - errcheck

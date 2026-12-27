@@ -16,10 +16,12 @@ import (
 	"github.com/Conava/dux-pdf/core/internal/windows"
 )
 
-const (
+const pollPeriod = 20 * time.Millisecond
+
+// Only tests change them.
+var (
 	startLimit = 15 * time.Second
 	endLimit   = 15 * time.Second
-	pollPeriod = 20 * time.Millisecond
 )
 
 // A launch before this one may be starting a window.
@@ -46,17 +48,8 @@ func refusal(answer *ipc.Response[any]) error {
 }
 
 func accepts(socket, method string, params map[string]any) bool {
-	taken := make(chan bool, 1)
-	go func() {
-		answer, err := windows.Call(socket, method, params)
-		taken <- err == nil && refusal(answer) == nil
-	}()
-	select {
-	case ok := <-taken:
-		return ok
-	case <-time.After(windows.AnswerLimit):
-		return false
-	}
+	answer, err := windows.Ask(socket, method, params)
+	return err == nil && refusal(answer) == nil
 }
 
 func deliver(method string, params map[string]any, silent []string) bool {

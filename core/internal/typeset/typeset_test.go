@@ -16,7 +16,6 @@ import (
 	"sync"
 	"testing"
 	"testing/synctest"
-	"time"
 	"unicode/utf16"
 
 	"github.com/go-text/typesetting/font"
@@ -24,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/Conava/dux-pdf/core/internal/pdftest"
+	"github.com/Conava/dux-pdf/core/internal/pdftest/await"
 )
 
 // testFonts is where go-text keeps Roboto and Amiri for its own tests.
@@ -254,7 +254,7 @@ func TestTheFontListIsKeptAndFollowsInstalledFonts(t *testing.T) {
 		assert.Equal(t, "Go", r.Family, "the built-in font when nothing is installed")
 
 		install("Amiri-Regular.ttf", 0)
-		time.Sleep(scanInterval)
+		await.Pass(scanInterval)
 		_, err = ts.layout("شمس", 10, 100)
 		if os.Geteuid() != 0 {
 			require.Error(t, err, "a font that can't be read")
@@ -262,7 +262,7 @@ func TestTheFontListIsKeptAndFollowsInstalledFonts(t *testing.T) {
 		require.NoError(t, os.Chmod(filepath.Join(dir, "Amiri-Regular.ttf"), 0o644))
 		_, err = newTypesetter(folders, cache, "en").layout("شمس", 10, 100)
 		require.NoError(t, err, "it can be read after a restart")
-		time.Sleep(scanInterval)
+		await.Pass(scanInterval)
 		_, err = ts.layout("شمس", 10, 100)
 		require.NoError(t, err, "and while the app runs")
 
@@ -484,7 +484,6 @@ func TestAPaintedEmojiStandsOnTheBaselineAndIsStoredOnce(t *testing.T) {
 
 func TestPaintThatGoesOnForeverEnds(t *testing.T) {
 	ts := typesetterWith(t, colorFont(t))
-	start := time.Now()
 	// The first has an outline to fall back to, the second none.
 	for _, text := range []string{"😈", "😉"} {
 		r, err := ts.layout(text, 100, 1000)
@@ -492,7 +491,6 @@ func TestPaintThatGoesOnForeverEnds(t *testing.T) {
 		assert.Empty(t, r.Pictures, text)
 		assert.Contains(t, string(r.Path), "f\n", text)
 	}
-	assert.Less(t, time.Since(start), 10*time.Second)
 }
 
 func TestADamagedColorTableLeavesTheOutline(t *testing.T) {

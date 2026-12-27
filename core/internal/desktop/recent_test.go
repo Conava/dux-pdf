@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +13,8 @@ import (
 	"github.com/duxlabs-dev/dux-go/ipc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/Conava/dux-pdf/core/internal/filelock"
 )
 
 const foreignEntry = `  <bookmark href="file:///home/me/notes%20%C3%BC.txt" added="2026-01-02T03:04:05Z" modified="2026-01-02T03:04:05Z" visited="2026-01-02T03:04:05Z" x-extra="keep">
@@ -36,6 +39,12 @@ const foreignFile = `<?xml version="1.0" encoding="UTF-8"?>
       xmlns:mime="http://www.freedesktop.org/standards/shared-mime-info"
 >
 ` + foreignEntry + `</xbel>`
+
+// Other windows have to be waited for however slow the machine is, and so does a file manager that answers.
+func TestMain(m *testing.M) {
+	filelock.Patience, showLimit, closeLimit = time.Hour, time.Hour, time.Hour
+	os.Exit(m.Run())
+}
 
 func sandbox(t *testing.T) (dataHome string) {
 	t.Helper()
@@ -250,12 +259,17 @@ func TestAHostileListParsesQuickly(t *testing.T) {
 	data := `<xbel version="1.0"><bookmark href="file:///a.pdf"><title>` + strings.Repeat("x<!---->", 400_000) + `</title></bookmark></xbel>`
 	writeXbel(t, sandbox(t), data, 0o600)
 	m := newModule(t)
-	start := time.Now()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
 
 	items, err := m.Recent()
 
+	runtime.ReadMemStats(&after)
 	require.NoError(t, err)
-	assert.Less(t, time.Since(start), 5*time.Second)
+	// Copying the title once per piece would take tens of gigabytes.
+	allocated := (after.TotalAlloc - before.TotalAlloc) >> 20
+	t.Logf("%d MB allocated", allocated)
+	assert.Less(t, allocated, uint64(1000), "megabytes")
 	require.Len(t, items, 1)
 	assert.Len(t, items[0].Title, 400_000)
 }

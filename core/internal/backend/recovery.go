@@ -28,8 +28,8 @@ const (
 	recoveryPatience = 5 * time.Second // for what still runs when the app ends
 )
 
-// settleTime is how long a recovered document has to be open before it counts as harmless.
-var settleTime = 10 * time.Second
+// SettleTime is how long a recovered document has to be open before it counts as harmless. Tests change it.
+var SettleTime = 10 * time.Second
 
 // recoveryModule brings documents back that a crash left behind.
 type recoveryModule struct {
@@ -268,7 +268,7 @@ func (m *recoveryModule) bringBack(ctx context.Context, l *leftBehind, password 
 	}
 	if l.folder.Tries > 0 {
 		select {
-		case <-time.After(time.Until(m.lastOpened.Add(settleTime))):
+		case <-time.After(time.Until(m.lastOpened.Add(SettleTime))):
 		case <-ctx.Done():
 			return nil, l.stopped(ctx)
 		}
@@ -346,7 +346,7 @@ func (m *recoveryModule) opened(l *leftBehind, s *session.Session, draftLost boo
 	m.mu.Lock()
 	l.docID, l.draftLost = s.ID, draftLost
 	m.mu.Unlock()
-	time.AfterFunc(settleTime, func() {
+	time.AfterFunc(SettleTime, func() {
 		if m.ended.Err() == nil {
 			l.settle()
 		}

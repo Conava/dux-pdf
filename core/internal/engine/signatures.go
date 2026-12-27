@@ -18,9 +18,8 @@ import (
 )
 
 const (
-	byteRange      = "ByteRange"
-	searchBlock    = 1 << 20
-	signatureLimit = 20 * time.Second
+	byteRange   = "ByteRange"
+	searchBlock = 1 << 20
 
 	// Limits for a file that is small and unfolds into much more.
 	maxFormObjects  = 100_000
@@ -39,6 +38,8 @@ const (
 
 // pdfcpu needs many times the file's size, so signatures are read from one file at a time.
 var parsing = make(chan struct{}, 1)
+
+var signatureLimit = 20 * time.Second
 
 // WithSignatures completes what Doc.Info said about src, since PDFium misses signatures below the top of the form.
 // Everything that decides about a signature needs it.
