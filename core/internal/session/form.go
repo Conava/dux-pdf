@@ -25,7 +25,8 @@ const (
 // formReading is the form of a source, which is there when done is closed.
 type formReading struct {
 	done chan struct{}
-	form *doc.Form // nil for none
+	told chan struct{} // also the values without a look are drawn
+	form *doc.Form     // nil for none
 	err  error
 }
 
@@ -67,9 +68,10 @@ func (s *Session) formReading(id string, src *source) *formReading {
 	if src.form != nil {
 		return src.form
 	}
-	src.form = &formReading{done: make(chan struct{})}
+	src.form = &formReading{done: make(chan struct{}), told: make(chan struct{})}
 	if none {
 		close(src.form.done)
+		close(src.form.told)
 		return src.form
 	}
 	// Closing doesn't wait for it, since it changes nothing.
@@ -119,6 +121,7 @@ func (s *Session) knownForm(id string) *doc.Form {
 }
 
 func (s *Session) readForm(e engine.Engine, id string, file *engine.Source, into *formReading) {
+	defer close(into.told)
 	form, err := s.parsedForm(e, file)
 	if err != nil && s.ctx.Err() == nil {
 		// The error can quote the file.

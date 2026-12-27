@@ -17,6 +17,8 @@ Item {
 
     function openMenu(anchor: Item): void {
         const at = anchor.mapToItem(root, 0, 0);
+        // tells the menu that it opens above the button
+        menu.anchorItem = anchor;
         menu.openAt(Math.max(Style.spacingS, Math.min(at.x, width - menu.width - Style.spacingS)), at.y - menu.implicitHeight - Style.spacingXS);
     }
 

@@ -132,6 +132,19 @@ Singleton {
         return name(annot?.kind ?? "");
     }
 
+    // a status that another app gave, like "Accepted, Eve"
+    function status(annot: var): string {
+        const names = {
+            "Accepted": I18n.tr("Accepted", "status of a comment"),
+            "Rejected": I18n.tr("Rejected", "status of a comment"),
+            "Cancelled": I18n.tr("Cancelled", "status of a comment"),
+            "Completed": I18n.tr("Completed", "status of a comment"),
+            "Marked": I18n.tr("Marked", "status of a comment")
+        };
+        const name = names[annot.state] ?? annot.state;
+        return annot.author ? I18n.tr("%1, %2", "status and author").arg(name).arg(annot.author) : name;
+    }
+
     function removal(kind: string, onPage: bool): string {
         switch (kind) {
         case "highlight":

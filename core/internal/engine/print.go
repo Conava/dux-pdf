@@ -132,6 +132,9 @@ func (d *pdfiumDoc) prepare(sheet Sheet, stop func() bool) ([]int, error) {
 			printed = append(printed, index)
 		}
 	}
+	if err := d.omit(sheet.Omit, printed, stop); err != nil {
+		return nil, err
+	}
 	if err := d.flattenAll(printed, stop); err != nil {
 		return nil, err
 	}
@@ -209,6 +212,27 @@ func (d *pdfiumDoc) onPage(index int, stop func() bool, fn func(page requests.Pa
 	_, closeErr := d.in.FPDF_ClosePage(&requests.FPDF_ClosePage{Page: opened.Page})
 	d.closed(closeErr)
 	return err
+}
+
+// omit marks annotations as hidden, so that flattening leaves them out.
+func (d *pdfiumDoc) omit(annots map[int][]int, pages []int, stop func() bool) error {
+	for _, index := range pages {
+		if len(annots[index]) == 0 {
+			continue
+		}
+		if err := d.onPage(index, stop, func(page requests.Page) error {
+			w := &worn{page: page, hide: annots[index]}
+			err := d.hide(w)
+			for _, hidden := range w.hidden {
+				_, closeErr := d.in.FPDFPage_CloseAnnot(&requests.FPDFPage_CloseAnnot{Annotation: hidden.ref})
+				d.closed(closeErr)
+			}
+			return err
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // flattenAll makes what is printed of the pages' annotations and fields part of the pages.

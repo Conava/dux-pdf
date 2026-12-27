@@ -222,7 +222,8 @@ Item {
             reader.links = answer.links.map(link => Object.assign(link, {
                     "uri": Content.withoutLogin(link.uri)
                 })).filter(link => link.page || Content.openable(link.uri));
-            reader.annots = answer.annots;
+            // replies are read in the card of their comment, and aren't on the page
+            reader.annots = answer.annots.filter(annot => !annot.parent);
             contentRead();
         });
         const whole = {

@@ -96,4 +96,5 @@ type Sheet struct {
 	// Paper is width and height in points, turned for 2 and 6 on a sheet. Without it the paper has the size of the
 	// first page. Only used with PerSheet above 1.
 	Paper [2]float64
+	Omit  map[int][]int // annotations that aren't printed, by their place in a page's list
 }

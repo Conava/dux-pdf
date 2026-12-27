@@ -73,6 +73,8 @@ Item {
                 storeChanged(document);
                 return;
             }
+            // a reply that waits for its button goes into the file too
+            card?.sendReplies(document);
             document.finishRequested();
             whenIdle(document, true, () => {
                 if (document.dirty)
@@ -195,6 +197,7 @@ Item {
             properties.finish();
         if (EditState.drawing?.document === document)
             EditState.finishDrawing();
+        card?.sendReplies(document);
         document.finishRequested();
     }
 
@@ -220,6 +223,7 @@ Item {
             storeElsewhere(document, "", done);
             return;
         }
+        card?.sendReplies(document);
         document.save(options, answer => {
             if (answer.ok && unfinished(document))
                 tellUnfinished(document);

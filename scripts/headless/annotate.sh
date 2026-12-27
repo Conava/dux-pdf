@@ -1168,6 +1168,8 @@ wait_until "the card again" 5 is commentCard enabled true
 expect "and is back after it" eval 'probe get commentField text | grep -q "First one"'
 sleep 0.4
 ask scrollTo 2
+# the card of the first note stays at the top, above where the second note is then
+ask scrollBy 0 -100
 sleep 0.4
 to $(probe at 2 410 182)
 pointer c

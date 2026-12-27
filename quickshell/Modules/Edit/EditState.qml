@@ -165,7 +165,7 @@ Singleton {
 
     // What belongs to a deleted page is as deleted as the page.
     function unsent(source: PdfDocument): bool {
-        return (source === document && (card?.unsent ?? false)) || refused.some(item => item.document === source && hasPage(source, item.page)) || (drawing?.document === source) || (growing?.document === source) || (typing?.document === source && typedText !== typing.original);
+        return (source === document && (card?.unsent ?? false)) || (card?.replies.of(source).length ?? 0) > 0 || refused.some(item => item.document === source && hasPage(source, item.page)) || (drawing?.document === source) || (growing?.document === source) || (typing?.document === source && typedText !== typing.original);
     }
 
     // Changes nothing here: the backend gets what finishing would send, and applies it only after a crash.
@@ -202,6 +202,8 @@ Singleton {
         const ops = [];
         if (source === document && card?.unsent)
             ops.push(commentOp(card.annotation.id, card.typed));
+        for (const draft of card?.replies.of(source) ?? [])
+            ops.push(card.replies.op(draft));
         const texts = typing?.document === source ? [typed(typing)] : [];
         const drawings = strokesOf(source);
         for (const item of refused.filter(item => item.document === source && hasPage(source, item.page))) {
@@ -583,14 +585,41 @@ Singleton {
         });
     }
 
+    function reply(draft: var): void {
+        const source = draft.document;
+        const drafts = card.replies;
+        // naming the annotation lets this through while reading
+        source.edit(drafts.op(draft), begin(source, [], answer => {
+            drafts.answered(draft, answer.ok);
+            if (!answer.ok && isGone(source, draft.page, answer))
+                drafts.put(draft.id, null);
+        }), draft.id);
+    }
+
+    function removeReply(annot: var): void {
+        if (!annot.can.delete || !mayChange())
+            return;
+        const source = document;
+        card.replies.put(annot.id, null);
+        source.edit({
+            "type": "annot.delete",
+            "ids": [annot.id]
+        }, begin(source, [], answer => {
+            if (answer.ok)
+                offerUndo(source, I18n.tr("Reply deleted", "toast"), answer.rev);
+        }), annot.id);
+    }
+
     // The caller names the annotation: a card and a text box can be open for two different ones.
     function remove(annot: var): void {
         settle();
         if (!annot?.can.delete || !mayChange())
             return;
         // what was typed goes in first, so that Undo brings it back
-        if (card?.annotation?.id === annot.id)
+        if (card?.annotation?.id === annot.id) {
             card.commit();
+            card.sendReply(annot.id);
+        }
         let undrawable = null;
         if (typing?.id === annot.id) {
             if (typedMissing !== "")
@@ -974,10 +1003,13 @@ Singleton {
     function dropPlaceless(pages: var): void {
         const source = document;
         const waiting = refused.filter(item => item.document === source && item.id !== "" && pages.includes(item.page));
-        for (const page of new Set(waiting.map(item => item.page))) {
+        const answered = Object.values(card?.replies.entries ?? {}).filter(entry => entry.document === source && pages.includes(entry.page));
+        for (const page of new Set(waiting.concat(answered).map(item => item.page))) {
             source.request("page.info", {
                 "page": page
             }, answer => {
+                if (answer.ok && card?.replies.forget(source, page, answer.annots.map(annot => annot.id)))
+                    ToastService.show(I18n.tr("The annotation for an unsaved text is gone", "toast"));
                 const gone = !answer.ok ? [] : refused.filter(item => item.document === source && item.page === page && item.id !== "" && !answer.annots.some(annot => annot.id === item.id));
                 if (gone.length === 0)
                     return;
@@ -1312,6 +1344,7 @@ Singleton {
             startVisit();
         }
         refused = refused.filter(item => item.document !== source);
+        card?.replies.drop(source);
     }
 
     function takeBox(): void {
@@ -1438,6 +1471,12 @@ Singleton {
             root.finishText();
             if (!root.typing)
                 root.choose(annot);
+        }
+        function onReplySubmitted(draft) {
+            root.reply(draft);
+        }
+        function onReplyRemoved(reply) {
+            root.removeReply(reply);
         }
         function onSubmitted(text) {
             root.comment(root.card.annotation, text);

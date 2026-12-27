@@ -94,23 +94,88 @@ function outlineRows(items, collapsed, current) {
     };
 }
 
+// A status of "None" or "Unmarked" takes back what was given before.
+const noStatus = ["None", "Unmarked"];
+
+// The comments of one page, each with its replies oldest first and the status of each author. A reply to a reply is
+// listed with the comment too; one that leads to nothing, or in a loop, stands alone.
+function threads(annots) {
+    const byId = {};
+    for (const annot of annots)
+        byId[annot.id] = annot;
+    const rootOf = annot => {
+        let at = annot;
+        const seen = new Set();
+        while (at.parent && byId[at.parent]) {
+            if (seen.has(at.id))
+                return annot;
+            seen.add(at.id);
+            at = byId[at.parent];
+        }
+        return at;
+    };
+    const found = {};
+    const list = [];
+    const answers = [];
+    for (const annot of annots) {
+        const root = rootOf(annot);
+        if (root === annot) {
+            found[annot.id] = {
+                "annot": annot,
+                "replies": [],
+                "states": []
+            };
+            list.push(found[annot.id]);
+        } else {
+            answers.push([root.id, annot]);
+        }
+    }
+    const age = annot => annot.created || annot.modified || "";
+    answers.sort((a, b) => age(a[1]) < age(b[1]) ? -1 : age(a[1]) > age(b[1]) ? 1 : 0);
+    const states = {};
+    for (const [root, annot] of answers) {
+        if (!annot.state)
+            found[root]?.replies.push(annot);
+        else
+            states[JSON.stringify([root, annot.author, annot.stateModel])] = [root, annot];
+    }
+    for (const [root, annot] of Object.values(states)) {
+        if (!noStatus.includes(annot.state))
+            found[root]?.states.push(annot);
+    }
+    return list;
+}
+
 function annotationRows(pageIds, byPage, editing) {
     const rows = [];
     for (let i = 0; i < pageIds.length; i++) {
-        const list = (byPage[pageIds[i]] ?? []).filter(annot => editing || !annot.patch);
+        const list = threads((byPage[pageIds[i]] ?? []).filter(annot => editing || !annot.patch));
         if (list.length === 0)
             continue;
         rows.push({
             "key": "h:" + pageIds[i],
             "number": i + 1
         });
-        const sorted = list.sort((a, b) => a.rect[1] - b.rect[1] || a.rect[0] - b.rect[0]);
-        sorted.forEach((annot, n) => rows.push({
-                "key": "a:" + annot.id,
-                "annot": annot,
-                "first": n === 0,
-                "last": n === sorted.length - 1
-            }));
+        list.sort((a, b) => a.annot.rect[1] - b.annot.rect[1] || a.annot.rect[0] - b.annot.rect[0]);
+        const from = rows.length;
+        for (const thread of list) {
+            rows.push({
+                "key": "a:" + thread.annot.id,
+                "annot": thread.annot,
+                "replies": thread.replies.length,
+                "states": thread.states
+            });
+            for (const reply of thread.replies)
+                rows.push({
+                    "key": "a:" + reply.id,
+                    "annot": reply,
+                    "root": thread.annot.id
+                });
+        }
+        rows.slice(from).forEach((row, n, all) => {
+            row.first = n === 0;
+            row.last = n === all.length - 1;
+        });
     }
     return rows;
 }

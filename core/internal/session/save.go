@@ -166,7 +166,12 @@ func (s *Session) build(ctx context.Context, state *doc.State, effect Effect, co
 		return nil, false, err
 	}
 	defer release()
-	changes, edited, err := s.changes(ctx, state, info)
+	// The signature may forbid to add the looks drawn for the screen. On paper they can't break it.
+	looks := info
+	if effect == effectPaper {
+		looks.Signatures = 0
+	}
+	changes, edited, err := s.changes(ctx, state, looks)
 	if err != nil {
 		return nil, false, err
 	}

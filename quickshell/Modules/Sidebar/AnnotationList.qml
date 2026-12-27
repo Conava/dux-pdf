@@ -318,36 +318,53 @@ Item {
                 DListItem {
                     id: item
 
+                    objectName: reply ? "replyRow" : ""
+
                     readonly property var annot: row.annot
+                    readonly property bool reply: row.entry?.root !== undefined
+                    readonly property int replies: row.entry?.replies ?? 0
+                    readonly property var statuses: row.entry?.states ?? []
+                    // where the texts of a comment start, so replies line up below it
+                    readonly property real indent: 2 * Style.spacingM + Style.buttonHeightXS
                     readonly property string key: root.quoteKey(annot)
                     readonly property string quote: root.quotes[key] ?? ""
                     readonly property string comment: annot.text.trim()
                     readonly property string main: quote || comment || AnnotationKinds.title(annot)
-                    readonly property string footer: annot.author ? I18n.tr("%1, %2", "annotation kind and author").arg(AnnotationKinds.title(annot)).arg(annot.author) : AnnotationKinds.title(annot)
+                    readonly property string signed: annot.author ? I18n.tr("%1, %2", "annotation kind and author").arg(AnnotationKinds.title(annot)).arg(annot.author) : AnnotationKinds.title(annot)
+                    // two replies are seen below, from three on they are counted
+                    readonly property string footer: replies > 2 ? I18n.tr("%1, %2 replies", "annotation kind and author, number of replies").arg(signed).arg(replies) : signed
                     readonly property color mark: annot.color || Style.secondaryContainer
 
-                    implicitHeight: texts.implicitHeight + 2 * Style.spacingM
+                    implicitHeight: reply ? answer.implicitHeight + 2 * Style.spacingS : texts.implicitHeight + 2 * Style.spacingM
                     focusPolicy: Qt.NoFocus
                     surfaceColor: Style.foregroundColor(Style.chipSurface, true)
                     firstInGroup: row.entry?.first ?? true
                     lastInGroup: row.entry?.last ?? true
                     isSelected: annot.id === root.chosen
-                    Accessible.name: `${main}, ${footer}`
+                    Accessible.name: reply ? `${annot.author}, ${comment}` : `${main}, ${footer}`
 
                     onClicked: list.activate(row.index)
-                    onKeyChanged: root.fetchQuote(annot)
-                    Component.onCompleted: root.fetchQuote(annot)
+                    onKeyChanged: {
+                        if (!reply)
+                            root.fetchQuote(annot);
+                    }
+                    Component.onCompleted: {
+                        if (!reply)
+                            root.fetchQuote(annot);
+                    }
 
                     Connections {
                         target: root
                         function onActiveChanged() {
-                            root.fetchQuote(item.annot);
+                            if (!item.reply)
+                                root.fetchQuote(item.annot);
                         }
                     }
 
                     Rectangle {
                         id: badge
 
+                        visible: !item.reply
                         anchors.left: parent.left
                         anchors.leftMargin: Style.spacingM
                         anchors.top: parent.top
@@ -368,6 +385,7 @@ Item {
                     Column {
                         id: texts
 
+                        visible: !item.reply
                         anchors.left: badge.right
                         anchors.leftMargin: Style.spacingM
                         anchors.right: parent.right
@@ -399,6 +417,59 @@ Item {
                             text: item.footer
                             maximumLineCount: 1
                             wrapMode: Text.NoWrap
+                            elide: Text.ElideRight
+                            font.pixelSize: Style.fontSizeSmall
+                            color: item.supportingContentColor
+                        }
+
+                        Repeater {
+                            model: item.statuses
+
+                            StyledText {
+                                required property var modelData
+
+                                width: texts.width
+                                text: AnnotationKinds.status(modelData)
+                                textFormat: Text.PlainText
+                                maximumLineCount: 1
+                                wrapMode: Text.NoWrap
+                                elide: Text.ElideRight
+                                font.pixelSize: Style.fontSizeSmall
+                                color: item.supportingContentColor
+                            }
+                        }
+                    }
+
+                    Column {
+                        id: answer
+
+                        visible: item.reply
+                        anchors.left: parent.left
+                        anchors.leftMargin: item.indent
+                        anchors.right: parent.right
+                        anchors.rightMargin: Style.spacingM
+                        anchors.top: parent.top
+                        anchors.topMargin: Style.spacingS
+
+                        StyledText {
+                            width: parent.width
+                            text: item.annot.author
+                            textFormat: Text.PlainText
+                            maximumLineCount: 1
+                            wrapMode: Text.NoWrap
+                            elide: Text.ElideRight
+                            font.pixelSize: Style.fontSizeSmall
+                            font.weight: Style.fontWeightMedium
+                            color: item.contentColor
+                        }
+
+                        StyledText {
+                            width: parent.width
+                            text: item.comment
+                            textFormat: Text.PlainText
+                            maximumLineCount: 2
+                            wrapMode: Text.Wrap
+                            elide: Text.ElideRight
                             font.pixelSize: Style.fontSizeSmall
                             color: item.supportingContentColor
                         }

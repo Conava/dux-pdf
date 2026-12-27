@@ -10,7 +10,6 @@ DMenu {
     function place(): void {
         const left = parent.mapToItem(room, 0, 0).x;
         x = Math.max(Style.spacingS, Math.min(room.width - width - Style.spacingS, left + (parent.width - width) / 2)) - left;
-        y = -(height || implicitHeight) - Style.spacingM;
     }
 
     function openAbove(): void {
@@ -18,10 +17,7 @@ DMenu {
         open();
     }
 
-    // its size may be known only once it shows, and it must not sit over the button until it has faded in
-    onHeightChanged: {
-        if (visible)
-            place();
-    }
+    // bound: its size may be known only once it shows, and it must never sit over the button
+    y: -implicitHeight - Style.spacingM
     onOpened: place()
 }

@@ -201,6 +201,7 @@ type Annot struct {
 	State       string       `json:"state,omitempty"`  // a status of another app, like Accepted
 	StateModel  string       `json:"stateModel,omitempty"`
 	Author      string       `json:"author"`
+	Created     time.Time    `json:"created,omitzero"`
 	Modified    time.Time    `json:"modified,omitzero"`
 	Foreign     bool         `json:"foreign"`
 	Shape       string       `json:"shape,omitempty"` // the PDF subtype, only for the kind "other"
@@ -224,7 +225,7 @@ func pageAnnots(page *doc.Page, file *filePage) []Annot {
 func uiAnnot(a *doc.Annot, pageID string, geometry doc.Geometry) Annot {
 	out := Annot{
 		ID: a.ID, Page: pageID, Kind: a.Kind, Rect: geometry.RectToPage(a.Rect), Color: a.Color, Width: a.Width,
-		FontSize: a.FontSize, Text: doc.CleanText(a.Text), Author: cleanLine(a.Author), Modified: a.Modified,
+		FontSize: a.FontSize, Text: doc.CleanText(a.Text), Author: cleanLine(a.Author), Created: a.Created, Modified: a.Modified,
 		Parent: a.Parent, State: cleanLine(a.State), StateModel: cleanLine(a.StateModel),
 		Foreign: a.Foreign(), Shape: a.Shape, Patch: a.Patch(), Can: a.Can(),
 	}

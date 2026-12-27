@@ -6,6 +6,7 @@ import qs.DCommon.Common
 import qs.DCommon.Widgets
 import qs.Modules.View
 import qs.Services
+import "../Sidebar/SidebarLogic.js" as Logic
 
 Item {
     id: root
@@ -27,7 +28,18 @@ Item {
     readonly property bool unsent: opened && editor.text !== unchanged
     readonly property string typed: editor.text
 
+    // the replies to the annotation and the statuses other apps gave it
+    property var thread: ({
+            "replies": [],
+            "states": []
+        })
+    // the reply that was chosen in the list of annotations
+    property string at: ""
+    readonly property ReplyDrafts replies: ReplyDrafts {}
+    readonly property var replyDraft: (annotation ? replies.entries[annotation.id] : null) ?? null
+
     property int asked: 0
+    property int threadAsked: 0
 
     // Answered with accepted() or take().
     signal submitted(string text)
@@ -37,6 +49,9 @@ Item {
     signal boxActivated(var annot)
     signal colorPicked(string color)
     signal widthPicked(int width)
+    // Answered with replies.answered().
+    signal replySubmitted(var draft)
+    signal replyRemoved(var reply)
 
     function openFor(page: string, id: string): void {
         load(page, id, false);
@@ -52,16 +67,70 @@ Item {
         document?.request("page.info", {
             "page": page
         }, answer => {
-            const found = answer.ok ? answer.annots.find(annot => annot.id === id) : null;
+            let found = answer.ok ? answer.annots.find(annot => annot.id === id) : null;
             if (request !== asked || !found)
                 return;
+            // a reply shows in the card of its comment
+            const threads = Logic.threads(answer.annots);
+            const thread = threads.find(thread => thread.annot.id === id || thread.replies.some(reply => reply.id === id));
+            found = thread?.annot ?? found;
             if (editable && found.kind === "textbox") {
                 view.ensureVisible(page, found.rect);
                 boxActivated(found);
                 return;
             }
             show(found, focused);
+            takeThread(answer.annots);
+            at = found.id === id ? "" : id;
+            if (at !== "")
+                Qt.callLater(reveal);
         });
+    }
+
+    function takeThread(annots: var): void {
+        const found = Logic.threads(annots).find(thread => thread.annot.id === annotation?.id);
+        thread = found ?? {
+            "replies": [],
+            "states": []
+        };
+    }
+
+    function readThread(): void {
+        const request = ++threadAsked;
+        const id = annotation.id;
+        document?.request("page.info", {
+            "page": annotation.page
+        }, answer => {
+            if (request === threadAsked && answer.ok && annotation?.id === id)
+                takeThread(answer.annots);
+        });
+    }
+
+    // Scrolls the thread to the chosen reply.
+    function reveal(): void {
+        const item = list.itemOf(at);
+        if (item)
+            body.contentY = Math.max(0, Math.min(item.mapToItem(bodyContent, 0, 0).y, body.contentHeight - body.height));
+    }
+
+    function sendReply(id: string): void {
+        const draft = replies.send(id);
+        if (draft)
+            replySubmitted(draft);
+    }
+
+    // Everything typed for the document goes into it, as before saving it.
+    function sendReplies(source: PdfDocument): void {
+        for (const draft of replies.of(source))
+            sendReply(draft.id);
+    }
+
+    function answerTyped(): void {
+        if (!document.canEdit) {
+            Documents.restrictionQuestion(document);
+            return;
+        }
+        sendReply(annotation.id);
     }
 
     function show(annot: var, focused: bool): void {
@@ -71,8 +140,17 @@ Item {
         if (!open) {
             sent = null;
             fill();
+            thread = {
+                "replies": [],
+                "states": []
+            };
+            at = "";
+            body.contentY = 0;
+            replyField.text = replies.find(annot.id)?.text ?? "";
         }
         opened = true;
+        if (!open)
+            readThread();
         if (focused && writable) {
             editor.cursorPosition = editor.text.length;
             editor.forceActiveFocus();
@@ -112,7 +190,14 @@ Item {
     }
 
     function commit(): void {
-        if (!opened || editor.text === (sent ?? unchanged))
+        if (!opened)
+            return;
+        // An edited reply goes in like an edited comment. A new one waits for its button.
+        for (const reply of thread.replies) {
+            if (replies.find(reply.id)?.edit)
+                sendReply(reply.id);
+        }
+        if (editor.text === (sent ?? unchanged))
             return;
         sent = editor.text;
         submitted(editor.text);
@@ -154,6 +239,7 @@ Item {
                 return;
             }
             annotation = found;
+            takeThread(answer.annots);
             if (!unsent)
                 fill();
             else
@@ -163,6 +249,10 @@ Item {
     }
 
     onDocumentChanged: close()
+    onReplyDraftChanged: {
+        if (replyField.text !== (replyDraft?.text ?? ""))
+            replyField.text = replyDraft?.text ?? "";
+    }
 
     Connections {
         target: root.document
@@ -223,7 +313,7 @@ Item {
 
         // Scrolled away, it would only cover the text being read.
         onInSightChanged: {
-            if (!inSight && root.opened && !editor.getActiveFocus())
+            if (!inSight && root.opened && !editor.getActiveFocus() && !replyField.getActiveFocus() && !list.typing)
                 root.close();
         }
 
@@ -265,7 +355,7 @@ Item {
             readonly property real room: {
                 let taken = 2 * card.gap + 2 * Style.spacingM;
                 for (const item of children) {
-                    if (item !== comment && item !== editor && item.visible && item.height > 0)
+                    if (item !== body && item.visible && item.height > 0)
                         taken += item.height + spacing;
                 }
                 return Math.max(Style.buttonHeightS, root.height - taken);
@@ -324,74 +414,209 @@ Item {
                 }
             }
 
-            Item {
-                width: parent.width
-                height: Math.max(author.height, date.height)
-                visible: author.text !== "" || date.text !== ""
-
-                StyledText {
-                    id: author
-
-                    anchors.left: parent.left
-                    anchors.right: date.left
-                    anchors.rightMargin: Style.spacingS
-                    text: root.annotation?.author ?? ""
-                    textFormat: Text.PlainText
-                    font.pixelSize: Style.fontSizeSmall
-                    color: Style.onSurfaceVariant
-                    elide: Text.ElideRight
-                    wrapMode: Text.NoWrap
-                }
-
-                StyledText {
-                    id: date
-
-                    anchors.right: parent.right
-                    text: {
-                        const time = new Date(root.annotation?.modified ?? NaN);
-                        return isNaN(time) ? "" : time.toLocaleString(Qt.locale(), Locale.ShortFormat);
-                    }
-                    font.pixelSize: Style.fontSizeSmall
-                    color: Style.onSurfaceVariant
-                    wrapMode: Text.NoWrap
-                }
-            }
-
             DFlickable {
-                id: comment
+                id: body
 
-                readonly property string shown: root.writable ? editor.text : root.annotation?.text ?? ""
+                // set by a reply that was just sent, so that it comes into view
+                property bool follows: false
 
                 width: parent.width
-                height: Math.min(contentHeight, Style.textEditHeight * 2, content.room)
-                visible: !root.writable
+                height: Math.min(contentHeight, content.room)
                 clip: true
                 contentWidth: width
-                contentHeight: commentText.height
+                contentHeight: bodyContent.height
+                onContentHeightChanged: {
+                    if (follows) {
+                        follows = false;
+                        contentY = Math.max(0, contentHeight - height);
+                    }
+                }
 
-                StyledText {
-                    id: commentText
+                Column {
+                    id: bodyContent
 
-                    width: comment.width
-                    text: root.annotation?.text || I18n.tr("No comment", "annotation without a comment")
-                    textFormat: Text.PlainText
-                    font.pixelSize: Style.fontSizeMedium
-                    color: root.annotation?.text ? Style.onSurface : Style.onSurfaceVariant
-                    wrapMode: Text.Wrap
+                    width: body.width
+                    spacing: Style.spacingS
+
+                    Item {
+                        width: parent.width
+                        height: Math.max(author.height, date.height)
+                        visible: author.text !== "" || date.text !== ""
+
+                        StyledText {
+                            id: author
+
+                            anchors.left: parent.left
+                            anchors.right: date.left
+                            anchors.rightMargin: Style.spacingS
+                            text: root.annotation?.author ?? ""
+                            textFormat: Text.PlainText
+                            font.pixelSize: Style.fontSizeSmall
+                            color: Style.onSurfaceVariant
+                            elide: Text.ElideRight
+                            wrapMode: Text.NoWrap
+                        }
+
+                        StyledText {
+                            id: date
+
+                            anchors.right: parent.right
+                            text: {
+                                const time = new Date(root.annotation?.modified ?? NaN);
+                                return isNaN(time) ? "" : time.toLocaleString(Qt.locale(), Locale.ShortFormat);
+                            }
+                            font.pixelSize: Style.fontSizeSmall
+                            color: Style.onSurfaceVariant
+                            wrapMode: Text.NoWrap
+                        }
+                    }
+
+                    DFlickable {
+                        id: comment
+
+                        readonly property string shown: root.writable ? editor.text : root.annotation?.text ?? ""
+
+                        width: parent.width
+                        height: Math.min(contentHeight, Style.textEditHeight * 2, content.room)
+                        visible: !root.writable
+                        clip: true
+                        contentWidth: width
+                        contentHeight: commentText.height
+
+                        StyledText {
+                            id: commentText
+
+                            width: comment.width
+                            text: root.annotation?.text || I18n.tr("No comment", "annotation without a comment")
+                            textFormat: Text.PlainText
+                            font.pixelSize: Style.fontSizeMedium
+                            color: root.annotation?.text ? Style.onSurface : Style.onSurfaceVariant
+                            wrapMode: Text.Wrap
+                        }
+                    }
+
+                    DTextEdit {
+                        id: editor
+
+                        objectName: "commentField"
+                        width: parent.width
+                        height: Math.min(Style.textEditHeight, content.room)
+                        visible: root.writable
+                        placeholderText: I18n.tr("Comment", "placeholder of the field for a comment")
+                        textFormat: TextEdit.PlainText
+                        wrapMode: TextEdit.Wrap
+                        cornerRadius: Style.cornerRadiusM
+                    }
+
+                    Repeater {
+                        model: root.thread.states
+
+                        Row {
+                            id: status
+
+                            required property var modelData
+
+                            width: bodyContent.width
+                            spacing: Style.spacingXS
+
+                            DIcon {
+                                anchors.verticalCenter: parent.verticalCenter
+                                name: "check"
+                                size: Style.iconSizeSmall
+                                color: Style.onSurfaceVariant
+                            }
+
+                            StyledText {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: status.width - Style.iconSizeSmall - status.spacing
+                                text: AnnotationKinds.status(status.modelData)
+                                textFormat: Text.PlainText
+                                font.pixelSize: Style.fontSizeSmall
+                                color: Style.onSurfaceVariant
+                                elide: Text.ElideRight
+                                wrapMode: Text.NoWrap
+                            }
+                        }
+                    }
+
+                    ReplyList {
+                        id: list
+
+                        width: parent.width
+                        visible: root.thread.replies.length > 0
+                        replies: root.thread.replies
+                        drafts: root.replies
+                        at: root.at
+                        onTyped: (reply, text) => root.replies.type(root.document, reply, true, text)
+                        onEditStarted: reply => root.replies.type(root.document, reply, true, reply.text)
+                        onSaved: reply => {
+                            if (!root.document.canEdit)
+                                Documents.restrictionQuestion(root.document);
+                            else if (root.replies.find(reply.id)?.text === reply.text)
+                                root.replies.put(reply.id, null);
+                            else
+                                root.sendReply(reply.id);
+                        }
+                        onRemoved: reply => root.replyRemoved(reply)
+                    }
                 }
             }
 
-            DTextEdit {
-                id: editor
-
-                objectName: "commentField"
+            StyledRect {
                 width: parent.width
-                height: Math.min(Style.textEditHeight, content.room)
-                visible: root.writable
-                placeholderText: I18n.tr("Comment", "placeholder of the field for a comment")
-                textFormat: TextEdit.PlainText
-                wrapMode: TextEdit.Wrap
-                cornerRadius: Style.cornerRadiusM
+                // without a comment there is nothing to answer
+                visible: root.thread.replies.length > 0 || (root.annotation?.text ?? "") !== "" || replyField.text !== ""
+                height: replyField.height + 2 * Style.spacingXS
+                radius: Math.min(Style.cornerRadiusXL, height / 2)
+                color: Style.isLightMode ? Style.surfaceContainerHighest : Style.surfaceContainerHigh
+                border.width: replyField.getActiveFocus() ? Style.outlineWidthFocused : 0
+                border.color: Style.primary
+
+                ReplyField {
+                    id: replyField
+
+                    objectName: "replyField"
+                    anchors.left: parent.left
+                    anchors.leftMargin: Style.spacingXS
+                    anchors.right: send.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    // grows with its text up to four lines
+                    height: Math.max(Style.buttonHeightXS, Math.min(contentHeight + topPadding + bottomPadding, Style.textEditHeight))
+                    color: "transparent"
+                    border.width: 0
+                    topPadding: Math.max(0, (Style.buttonHeightXS - Math.ceil(Style.fontSizeMedium * 1.35)) / 2)
+                    bottomPadding: topPadding
+                    placeholderText: I18n.tr("Reply", "placeholder of the field for a reply")
+                    hidePlaceholderOnFocus: false
+                    onTextEdited: {
+                        if (root.opened && text !== (root.replyDraft?.text ?? ""))
+                            root.replies.type(root.document, root.annotation, false, text);
+                    }
+                    onAccepted: {
+                        body.follows = true;
+                        root.answerTyped();
+                    }
+                }
+
+                DActionButton {
+                    id: send
+
+                    objectName: "sendReply"
+                    anchors.right: parent.right
+                    anchors.rightMargin: Style.spacingXS
+                    anchors.bottom: parent.bottom
+                    anchors.bottomMargin: Style.spacingXS
+                    enabled: replyField.text.trim() !== ""
+                    focusPolicy: Qt.TabFocus
+                    backgroundColor: enabled ? Style.secondaryContainer : "transparent"
+                    iconColor: enabled ? Style.onSecondaryContainer : Style.onSurfaceVariant
+                    iconName: "send"
+                    tooltipText: I18n.tr("Send reply (Ctrl+Enter)", "tooltip")
+                    onClicked: {
+                        body.follows = true;
+                        root.answerTyped();
+                    }
+                }
             }
 
             WidthPicker {

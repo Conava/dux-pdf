@@ -700,7 +700,7 @@ size 480 800
 open_pdf "$W/pdfs/annotations.pdf"
 wait_rested
 sleep 0.3
-point 1 330 142
+point 1 410 142
 click
 wait_until "the card" 3 is commentCard opacity 1
 sleep 0.4

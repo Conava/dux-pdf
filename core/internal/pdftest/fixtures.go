@@ -31,6 +31,7 @@ func Fixtures() map[string]func() []byte {
 		"password.pdf":           Password,
 		"locked.pdf":             Locked,
 		"locked-annotations.pdf": func() []byte { return encrypt(Annotations(), "", model.PermissionsPrint) },
+		"review.pdf":             Review,
 		"image.pdf":              Image,
 		"huge-page.pdf":          HugePage,
 		"many-pages.pdf":         ManyPages,

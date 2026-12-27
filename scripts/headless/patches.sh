@@ -217,7 +217,7 @@ click removeAll
 sleep 0.4
 click remove-all
 soon "removing all leaves the patches" annots_are "3 3"
-soon "and counts without them" is toast message '"26 annotations removed"'
+soon "and counts without them" is toast message '"25 annotations removed"'
 open_pdf "$W/pdfs/text.pdf"
 sleep 0.4
 expect "its Undo doesn't stay for another document" is toast active false

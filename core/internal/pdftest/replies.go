@@ -50,3 +50,35 @@ func DirectComment() []byte {
 		text("F1", 12, 60, 700, "One comment."))
 	return d.finish("")
 }
+
+// Review has a highlighted sentence with a long thread and a status, and a note with one reply.
+func Review() []byte {
+	d := newDocument()
+	annots := d.reserve()
+	d.page(595, 842, fmt.Sprintf("/Annots %d 0 R", annots),
+		text("F2", 20, 60, 760, "Heating outage in Block C")+text("F1", 12, 60, 700, "The boiler stopped at 02:40 on Saturday."))
+	page := d.kids[0]
+	var list []int
+	add := func(entries, author, comment, day string) int {
+		number := d.add("<</Type/Annot/P %d 0 R/T(%s)/Contents(%s)/CreationDate(D:202612%sZ)/M(D:202612%[4]sZ)%s>>",
+			page, author, comment, day, entries)
+		list = append(list, number)
+		return number
+	}
+	highlight := add("/Subtype/Highlight/Rect[58 696 230 714]/QuadPoints[58 714 230 714 58 696 230 696]/C[1 0.85 0.2]/F 4",
+		"Eve", "The log says 02:10. Which one is right?", "21091400")
+	reply := fmt.Sprintf("/Subtype/Text/Rect[58 694 78 714]/IRT %d 0 R/RT/R/F 28", highlight)
+	add(reply, "Sam", "02:10 is the first warning. It stopped at 02:40.", "21110200")
+	add(reply, "Alex", "I added the warning to the timeline on page 2.", "21143000")
+	add(reply+"/State(Accepted)/StateModel(Review)", "Eve", "Accepted set by Eve", "22080000")
+	add(reply, "Eve", "Good, that settles it.", "22080500")
+	note := add("/Subtype/Text/Rect[400 600 420 620]/C[0.3 0.55 1]/F 4", "Alex",
+		"Ask the supplier for the service record before we send this.", "22102000")
+	add(fmt.Sprintf("/Subtype/Text/Rect[400 600 420 620]/IRT %d 0 R/RT/R/F 28", note), "Sam", "Requested. They answer in January.", "22110000")
+	refs := ""
+	for _, number := range list {
+		refs += fmt.Sprintf("%d 0 R ", number)
+	}
+	d.set(annots, "[%s]", refs)
+	return d.finish("")
+}
