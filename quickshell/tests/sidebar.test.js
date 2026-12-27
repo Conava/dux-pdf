@@ -7,7 +7,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const source = fs.readFileSync(path.join(__dirname, "../Modules/Sidebar/SidebarLogic.js"), "utf8").replace(/^\.pragma library$/m, "");
-const S = vm.runInNewContext(source + "\n;({ fitWidth, currentSection, outlineRows, movedEntries, annotationRows, textSpan })");
+const S = vm.runInNewContext(source + "\n;({ fitWidth, currentSection, outlineRows, movedEntries, closedAtStart, keptClosed, annotationRows, textSpan })");
 // Arrays of another context have other prototypes, which strict comparison counts as different.
 const same = (got, want, name) => assert.deepEqual(JSON.parse(JSON.stringify(got)), want, name);
 
@@ -51,6 +51,24 @@ test("collapsed entries stay collapsed when entries above them come or go", () =
     same(S.movedEntries(before, without), { "2": 0, "3": 1, "4": 2 });
     same(S.movedEntries(without, before), { "0": 2, "1": 3, "2": 4 });
     same(S.movedEntries(before, []), {});
+});
+
+test("a long list starts closed, but a single title stays open", () => {
+    const at = level => ({ "title": "t", "level": level, "page": null, "y": 0 });
+    same(S.closedAtStart([at(0), at(1), at(2), at(0), at(0), at(1)]), { "0": true, "1": true, "4": true });
+    same(S.closedAtStart([at(0), at(1), at(2), at(2), at(1), at(1), at(2)]), { "1": true, "5": true }, "only a title at the top");
+    same(S.closedAtStart([at(0), at(0)]), {});
+    same(S.closedAtStart([]), {});
+});
+
+test("what is open or closed stays so when the entries are read again, and new ones follow the first choice", () => {
+    const entry = (level, title) => ({ "title": title, "level": level, "page": null, "y": 0 });
+    const before = [entry(0, "a"), entry(1, "a.1"), entry(0, "b"), entry(1, "b.1")];
+    const after = [entry(0, "new"), entry(1, "new.1"), ...before];
+    // a was opened by the user, b is closed
+    const moved = S.movedEntries(before, after);
+    same(S.keptClosed({ "2": true }, moved, after, true), { "0": true, "4": true });
+    same(S.keptClosed({ "2": true }, moved, after, false), { "4": true });
 });
 
 test("annotations are grouped by page in page order, top to bottom", () => {

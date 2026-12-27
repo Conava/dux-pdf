@@ -20,6 +20,8 @@ func Fixtures() map[string]func() []byte {
 	return map[string]func() []byte{
 		"text.pdf":               func() []byte { return Text(500) },
 		"links.pdf":              Links,
+		"long-contents.pdf":      func() []byte { return Contents("", 12, 4) },
+		"titled-contents.pdf":    func() []byte { return Contents("A Long Book", 30, 2) },
 		"mixed.pdf":              Mixed,
 		"few-larger.pdf":         FewLarger,
 		"annotations.pdf":        Annotations,
@@ -158,6 +160,57 @@ func Links() []byte {
 	entry(second, "Section 3", 2, outline, fmt.Sprintf("/Prev %d 0 R/Next %d 0 R", first, third))
 	entry(third, "Section 4", 3, outline, fmt.Sprintf("/Prev %d 0 R/Next %d 0 R", second, first))
 	return d.finish(fmt.Sprintf("/Outlines %d 0 R/OpenAction<</S/JavaScript/JS(app.alert\\(1\\))>>", outline))
+}
+
+// Contents has a page for every entry of its table of contents: chapters with sections, below one title unless it is
+// empty.
+func Contents(title string, chapters, sections int) []byte {
+	d := newDocument()
+	page := func(heading string) int {
+		return d.page(595, 842, "", text("F2", 20, 60, 760, heading))
+	}
+	type node struct {
+		title    string
+		page     int
+		children []node
+	}
+	var list []node
+	for c := 1; c <= chapters; c++ {
+		name := fmt.Sprintf("Chapter %d", c)
+		chapter := node{title: name, page: page(name)}
+		for s := 1; s <= sections; s++ {
+			name := fmt.Sprintf("Section %d.%d", c, s)
+			chapter.children = append(chapter.children, node{title: name, page: page(name)})
+		}
+		list = append(list, chapter)
+	}
+	if title != "" {
+		list = []node{{title: title, page: d.kids[0], children: list}}
+	}
+	var write func(parent int, nodes []node) string
+	write = func(parent int, nodes []node) string {
+		numbers := make([]int, len(nodes))
+		for i := range numbers {
+			numbers[i] = d.reserve()
+		}
+		for i, n := range nodes {
+			rest := ""
+			if i > 0 {
+				rest += fmt.Sprintf("/Prev %d 0 R", numbers[i-1])
+			}
+			if i+1 < len(nodes) {
+				rest += fmt.Sprintf("/Next %d 0 R", numbers[i+1])
+			}
+			if len(n.children) > 0 {
+				rest += write(numbers[i], n.children)
+			}
+			d.set(numbers[i], "<</Title(%s)/Parent %d 0 R/Dest[%d 0 R/XYZ 0 780 0]%s>>", n.title, parent, n.page, rest)
+		}
+		return fmt.Sprintf("/First %d 0 R/Last %d 0 R/Count %d", numbers[0], numbers[len(numbers)-1], len(numbers))
+	}
+	outline := d.reserve()
+	d.set(outline, "<</Type/Outlines%s>>", write(outline, list))
+	return d.finish(fmt.Sprintf("/Outlines %d 0 R", outline))
 }
 
 // Annotations has on page 1 a highlight without an appearance, a note with its popup, a stamp with an appearance, a

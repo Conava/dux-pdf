@@ -32,6 +32,8 @@ QtObject {
     property int tilePx: 1024
     // [id, width, height, rev, quarter turns] each, the size in points as displayed
     property var pages: []
+    // what the sidebar's contents list has read and what is open in it
+    property var contents: null
 
     property int saves: 0
     readonly property bool saving: saves > 0

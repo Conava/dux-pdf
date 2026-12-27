@@ -92,6 +92,10 @@ QtObject {
             const named = root.find(found, item => item.Accessible.name !== "");
             return named?.Accessible.name ?? "";
         }
+        function marked(): string {
+            const found = root.rows(root.shownList()).find(row => row.isSelected);
+            return found?.Accessible.name ?? "";
+        }
         function current(): string {
             return SessionData.sidebarView;
         }
@@ -302,6 +306,32 @@ expect "nothing is listed for a page deleted before" wait_until "an empty list" 
 dpdf ipc doc.undo "docId=$id" baseRev=2 >/dev/null
 expect "and it is read once it comes back" wait_until "its annotations" 10 listed -ge 4
 
+# contents that don't fit start closed, and stay as the user leaves them
+cp "$W/pdfs/long-contents.pdf" "$W/pdfs/long.pdf"
+side view toc
+open_pdf "$W/pdfs/long.pdf"
+expect "a long list starts closed" wait_until "12 chapters" 10 entries = 12
+ask scrollTo 7
+marks() { grep -q "$1" <<<"$(side marked)"; }
+expect "the closed chapter of the page in view is marked" wait_until "chapter 2" 10 marks "Chapter 2,"
+expect "and following the page opens nothing" entries = 12
+shot contents-long-closed
+click_at "$(side toggle 1)" "the chevron of chapter 2"
+expect "the chevron opens a chapter" wait_until "its sections" 10 entries = 16
+expect "and the section of the page is marked" wait_until "section 2.1" 10 marks "Section 2.1,"
+open_pdf "$W/pdfs/links.pdf"
+expect "another document has its own list" wait_until "4 entries" 10 entries = 4
+open_pdf "$W/pdfs/long.pdf"
+expect "it stays open after switching tabs" wait_until "16 entries" 10 entries = 16
+sed 's/Section 2\.1/Sectiom 2.1/' "$W/pdfs/long-contents.pdf" >"$W/pdfs/changed.pdf"
+mv "$W/pdfs/changed.pdf" "$W/pdfs/long.pdf"
+expect "the changed file is read again" wait_until "the new title" 20 marks "Sectiom 2.1,"
+expect "and what was open stays open" entries = 16
+shot contents-long-opened
+open_pdf "$W/pdfs/titled-contents.pdf"
+expect "a single title is opened" wait_until "title and chapters" 10 entries = 31
+shot contents-titled
+
 open_pdf "$W/pdfs/text.pdf"
 side view thumbs
 wait_until "thumbnails" 10 thumbs_sharp
@@ -393,4 +423,14 @@ open_overlay
 expect "the sidebar button opens the overlay again" wait_until "the panel" 5 eval '[ "$(side counts | cut -d" " -f3)" -gt 0 ]'
 click_at "450 400 1 1" "beside the panel"
 expect "a tap beside the overlay closes it" wait_until "no panel" 3 eval '[ "$(side counts | cut -d" " -f3)" = 0 ]'
+
+open_pdf "$W/pdfs/long.pdf"
+side view toc
+open_overlay
+expect "a narrow window doesn't decide again" wait_until "16 entries" 10 entries = 16
+for mode in light dark; do
+    theme "$([ "$mode" = light ] && echo true || echo false)"
+    sleep 0.6
+    shot "narrow-long-contents-$mode"
+done
 finish

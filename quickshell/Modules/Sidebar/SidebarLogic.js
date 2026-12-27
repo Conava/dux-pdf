@@ -44,6 +44,30 @@ function movedEntries(before, after) {
     return moved;
 }
 
+// Everything closed, but a single title at the top is opened, or the list would be one line.
+function closedAtStart(items) {
+    const closed = {};
+    for (let i = 0; i + 1 < items.length; i++) {
+        if (items[i + 1].level > items[i].level)
+            closed[i] = true;
+    }
+    if (items.filter(item => item.level === 0).length === 1)
+        delete closed[0];
+    return closed;
+}
+
+// The closed entries after the list was read again. moved is from movedEntries.
+function keptClosed(collapsed, moved, after, startsClosed) {
+    const closed = startsClosed ? closedAtStart(after) : {};
+    for (const [from, to] of Object.entries(moved)) {
+        if (collapsed[from])
+            closed[to] = true;
+        else
+            delete closed[to];
+    }
+    return closed;
+}
+
 function outlineRows(items, collapsed, current) {
     const rows = [];
     let marked = -1;

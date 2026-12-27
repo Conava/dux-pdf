@@ -30,6 +30,8 @@ Item {
     property int request: 0
     property var collapsed: ({})
     property int chosen: -1
+    // whether the entries didn't all fit when they arrived, null until that is known
+    property var startsClosed: null
 
     readonly property var shown: Logic.outlineRows(items, collapsed, -1).rows
     readonly property var expandable: {
@@ -58,15 +60,37 @@ Item {
                 return;
             }
             const moved = Logic.movedEntries(root.items, answer.items);
-            const closed = {};
-            for (const index in root.collapsed)
-                if (index in moved)
-                    closed[moved[index]] = true;
+            const closed = Logic.keptClosed(root.collapsed, moved, answer.items, root.startsClosed === true);
             root.chosen = moved[root.chosen] ?? -1;
             root.collapsed = closed;
             root.items = answer.items;
             root.loaded = true;
+            root.decide();
+            root.keep();
         });
+    }
+
+    // Once per document: what the user opens and closes afterwards stays.
+    function decide(): void {
+        if (startsClosed !== null || items.length === 0 || list.height <= 0)
+            return;
+        list.forceLayout();
+        startsClosed = list.contentHeight > list.height;
+        if (startsClosed)
+            collapsed = Logic.closedAtStart(items);
+        keep();
+        Qt.callLater(root.reveal);
+    }
+
+    // with the document, for as long as it is open
+    function keep(): void {
+        if (document && loaded)
+            document.contents = {
+                "items": items,
+                "collapsed": collapsed,
+                "chosen": chosen,
+                "startsClosed": startsClosed
+            };
     }
 
     function setOpen(index: int, open: bool): void {
@@ -76,6 +100,7 @@ Item {
         else
             next[index] = true;
         collapsed = next;
+        keep();
     }
 
     function expand(row: int, open: bool): void {
@@ -101,6 +126,7 @@ Item {
             return;
         }
         chosen = index;
+        keep();
         pageActivated(item.page, item.y);
     }
 
@@ -114,13 +140,16 @@ Item {
 
     onDocIdChanged: {
         request++;
-        items = [];
-        collapsed = ({});
-        chosen = -1;
-        loaded = false;
+        const kept = document?.contents ?? null;
+        items = kept?.items ?? [];
+        collapsed = kept?.collapsed ?? ({});
+        chosen = kept?.chosen ?? -1;
+        startsClosed = kept?.startsClosed ?? null;
+        loaded = kept !== null;
         failed = false;
         stale = true;
         load();
+        Qt.callLater(root.reveal);
     }
     onOrderChanged: {
         stale = true;
@@ -150,6 +179,7 @@ Item {
             height: Style.spacingXL
         }
 
+        onHeightChanged: root.decide()
         onActivated: row => root.choose(root.shown[row].index)
         onExpandRequested: (row, open) => root.expand(row, open)
 
