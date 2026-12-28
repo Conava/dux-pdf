@@ -149,31 +149,33 @@ func WithEncryptionObject(data *io.SectionReader) (*io.SectionReader, error) {
 	fmt.Fprintf(&b, "%d 0 obj\n%s\nendobj\n", number, dict)
 	start := place()
 
-	own := []string{"Encrypt", "Size", "Prev", "XRefStm"}
+	kept := t.kept("Encrypt", "Size")
 	if t.stream {
-		own = append(own, "Type", "W", "Index", "Filter", "DecodeParms", "Length", "DL")
-	}
-	var kept bytes.Buffer
-	for _, key := range t.keys {
-		if !slices.Contains(own, key) {
-			fmt.Fprintf(&kept, "/%s %s", key, t.entries[key])
-		}
-	}
-	if t.stream {
-		var rows []byte
-		for _, at := range []int64{object, start} {
-			rows = append(rows, 1)
-			rows = binary.BigEndian.AppendUint64(rows, uint64(at))
-			rows = append(rows, 0, 0)
-		}
-		fmt.Fprintf(&b, "%d 0 obj\n<</Type/XRef/W[1 8 2]/Index[%d 2]/Length %d/Size %d/Prev %d/Encrypt %d 0 R%s>>\nstream\n%s\nendstream\nendobj\n",
-			number+1, number, len(rows), number+2, t.offset, number, kept.Bytes(), rows)
+		rows := append(binary.BigEndian.AppendUint64([]byte{1}, uint64(object)), 0, 0)
+		// The stream doesn't list itself, or PDFium would copy it into a file that is written anew.
+		fmt.Fprintf(&b, "%d 0 obj\n<</Type/XRef/W[1 8 2]/Index[%d 1]/Length %d/Size %d/Prev %d/Encrypt %d 0 R%s>>\nstream\n%s\nendstream\nendobj\n",
+			number+1, number, len(rows), number+2, t.offset, number, kept, rows)
 	} else {
 		fmt.Fprintf(&b, "xref\n%d 1\n%010d 00000 n \ntrailer\n<</Size %d/Prev %d/Encrypt %d 0 R%s>>\n",
-			number, object, number+1, t.offset, number, kept.Bytes())
+			number, object, number+1, t.offset, number, kept)
 	}
 	fmt.Fprintf(&b, "startxref\n%d\n%%%%EOF\n", start)
 	return joined(data, b.Bytes()), nil
+}
+
+// kept are the entries that a trailer behind this one repeats, without those named here.
+func (t *trailer) kept(without ...string) []byte {
+	without = append(without, "Prev", "XRefStm")
+	if t.stream {
+		without = append(without, "Type", "W", "Index", "Filter", "DecodeParms", "Length", "DL")
+	}
+	var kept bytes.Buffer
+	for _, key := range t.keys {
+		if !slices.Contains(without, key) {
+			fmt.Fprintf(&kept, "/%s %s", key, t.entries[key])
+		}
+	}
+	return kept.Bytes()
 }
 
 func joined(data *io.SectionReader, tail []byte) *io.SectionReader {

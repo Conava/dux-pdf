@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"sync"
 	"sync/atomic"
 	"syscall"
 
@@ -21,12 +22,19 @@ const (
 	headerSearch = 1024 // PDFium accepts a header that starts this far into the file
 )
 
+// Restate gives a file as PDFium is to load it, where PDFium would read it wrong. The package that can parse files
+// sets it. What it gives is only for PDFium, and never gets into a saved file.
+var Restate = func(data io.ReaderAt, size int64) (io.ReaderAt, int64) { return data, size }
+
 // Source is an opened file that never changes.
 type Source struct {
-	reader   io.ReaderAt
-	size     int64
-	password string
-	hung     atomic.Int32
+	reader     io.ReaderAt
+	size       int64
+	password   string
+	hung       atomic.Int32
+	restated   sync.Once
+	loaded     io.ReaderAt // what PDFium reads, once asked for
+	loadedSize int64
 	// Workers holding a forgotten source are closed instead of kept.
 	forgotten atomic.Bool
 
@@ -107,6 +115,11 @@ func sourceFromFile(file *os.File, password string) (*Source, error) {
 }
 
 func (s *Source) Size() int64 { return s.size }
+
+func (s *Source) forPDFium() (io.ReaderAt, int64) {
+	s.restated.Do(func() { s.loaded, s.loadedSize = Restate(s.reader, s.size) })
+	return s.loaded, s.loadedSize
+}
 
 // ReaderAt is an *os.File for a file that is too large for memory, so it can be copied without reading it.
 func (s *Source) ReaderAt() io.ReaderAt { return s.reader }

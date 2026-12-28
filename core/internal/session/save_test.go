@@ -990,6 +990,9 @@ func TestAnEncryptionDictionaryInTheTrailerIsKept(t *testing.T) {
 						edit(t, s, op)
 					}
 					save(t, s, SaveOptions{})
+					if written := contents(t, path); !bytes.HasPrefix(written, file) {
+						assertNoneAdded(t, written)
+					}
 					assert.Equal(t, before, poppler(t, "pdftotext", "-upw", password, path, "-"))
 					assert.Contains(t, poppler(t, "pdfinfo", "-upw", password, path), "Encrypted:       yes")
 					_, _, err = st.Open(t.Context(), copyOf(t, path), "")

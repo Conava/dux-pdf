@@ -163,9 +163,22 @@ func parse(ctx context.Context, data source, conf *model.Configuration) (*model.
 		return nil, err
 	}
 	conf.Limits.MaxDecodeBytes = fewDecoded + data.Size()/2
-	parsed, err := watchHeap(ctx, heapGrowth+heapPerByte*uint64(data.Size()), func(ctx context.Context) (*model.Context, error) {
-		return api.ReadContext(ctx, data, conf)
-	})
+	// The view with restated streams is larger than the file, and takes no more room for that.
+	most := heapGrowth + heapPerByte*uint64(data.Size())
+	read := func(data source) (*model.Context, error) {
+		return watchHeap(ctx, most, func(ctx context.Context) (*model.Context, error) {
+			return api.ReadContext(ctx, data, conf)
+		})
+	}
+	parsed, err := read(data)
+	if err != nil && strings.Contains(err.Error(), cutShort) {
+		if view, prev, ok := withLengths(ctx, data); ok {
+			// An addition to the file leads back to its own cross-references, not to those of the view.
+			if parsed, err = read(view); err == nil {
+				*parsed.Write.OffsetPrevXRef = prev
+			}
+		}
+	}
 	// pdfcpu stops at objects that lie inside of each other, and has no exported error for it.
 	if err != nil && strings.Contains(err.Error(), "object read budget exceeded") {
 		return nil, fmt.Errorf("%w: %w", ErrTooLarge, err)

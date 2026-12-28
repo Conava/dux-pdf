@@ -194,12 +194,12 @@ func (i *pdfiumInstance) unfit() error {
 func (i *pdfiumInstance) close() { i.in.Close(); i.dropFiles(); i.docs = nil }
 func (i *pdfiumInstance) kill()  { _ = i.in.Kill(); i.dropFiles(); i.docs = nil }
 
-func (i *pdfiumInstance) reader(src *Source) *fileReader {
+func (i *pdfiumInstance) reader(data io.ReaderAt, size int64) *fileReader {
 	r := &fileReader{}
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	if !i.ended {
-		r.file.Store(io.NewSectionReader(src.reader, 0, src.size))
+		r.file.Store(io.NewSectionReader(data, 0, size))
 		i.files[r] = true
 	}
 	return r
@@ -246,10 +246,11 @@ func trapped(err error) bool {
 }
 
 func (i *pdfiumInstance) open(src *Source) (document, error) {
-	file := i.reader(src)
+	data, size := src.forPDFium()
+	file := i.reader(data, size)
 	request := &requests.OpenDocument{
 		FileReader:     file,
-		FileReaderSize: src.size,
+		FileReaderSize: size,
 	}
 	if src.password != "" {
 		request.Password = &src.password
