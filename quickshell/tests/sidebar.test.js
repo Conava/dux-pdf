@@ -53,6 +53,16 @@ test("collapsed entries stay collapsed when entries above them come or go", () =
     same(S.movedEntries(before, []), {});
 });
 
+test("of entries with the same title and parents, each keeps its own state when one of them comes or goes", () => {
+    const entry = (level, page, y = 0) => ({ "title": level ? "Summary" : "Part", "level": level, "page": page, "y": y });
+    const two = [entry(0, "p1"), entry(1, "p1"), entry(1, "p2"), entry(1, "p2", 300)];
+    same(S.movedEntries(two, [two[0], two[2], two[3]]), { "0": 0, "2": 1, "3": 2 }, "the first one goes");
+    same(S.movedEntries([two[0], two[2]], two), { "0": 0, "1": 2 }, "one comes before");
+    same(S.movedEntries(two, [two[0], two[3], two[1]]), { "0": 0, "3": 1, "1": 2 }, "they change places");
+    const reread = two.map(item => Object.assign({}, item, { "page": "new " + item.page }));
+    same(S.movedEntries(two, reread), { "0": 0, "1": 1, "2": 2, "3": 3 }, "with new page ids the order counts");
+});
+
 test("a long list starts closed, but a single title stays open", () => {
     const at = level => ({ "title": "t", "level": level, "page": null, "y": 0 });
     same(S.closedAtStart([at(0), at(1), at(2), at(0), at(0), at(1)]), { "0": true, "1": true, "4": true });

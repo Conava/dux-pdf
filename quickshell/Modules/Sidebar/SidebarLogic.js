@@ -21,26 +21,42 @@ function currentSection(items, pageIndex, currentPage, chosen) {
     return found;
 }
 
-// Tells where the entries of one list are in another. Entries have no ids, so they are known by their titles and those above.
+// Tells where the entries of one list are in another. Entries have no ids, so they are known by their titles and those
+// above, and by where they lead. A file read again may have new page ids, so what is left goes by titles and order.
 function movedEntries(before, after) {
-    const places = items => {
+    const keys = items => {
         const path = [];
-        const found = {};
-        const count = {};
-        items.forEach((item, i) => {
+        return items.map(item => {
             path.length = Math.min(path.length, item.level);
             path.push(item.title.slice(0, 100));
-            const key = JSON.stringify(path);
-            count[key] = (count[key] ?? 0) + 1;
-            found[count[key] + key] = i;
+            const titles = JSON.stringify(path);
+            return {
+                "exact": JSON.stringify([titles, item.page, item.y]),
+                "titles": titles
+            };
         });
-        return found;
     };
-    const now = places(after);
+    const from = keys(before);
+    const to = keys(after);
     const moved = {};
-    for (const [key, index] of Object.entries(places(before)))
-        if (key in now)
-            moved[index] = now[key];
+    const taken = {};
+    for (const kind of ["exact", "titles"]) {
+        const free = new Map();
+        to.forEach((key, i) => {
+            if (taken[i])
+                return;
+            if (!free.has(key[kind]))
+                free.set(key[kind], []);
+            free.get(key[kind]).push(i);
+        });
+        from.forEach((key, i) => {
+            const at = i in moved ? undefined : free.get(key[kind])?.shift();
+            if (at !== undefined) {
+                moved[i] = at;
+                taken[at] = true;
+            }
+        });
+    }
     return moved;
 }
 
