@@ -101,6 +101,88 @@ func TestACopyOfAnOlderVersionIsDeletedAMonthAfterItsFolderChanged(t *testing.T)
 	assert.Empty(t, keptFiles(t))
 }
 
+func TestAClockThatIsPutFarAheadDeletesNoCopy(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	path := filepath.Join(t.TempDir(), "report.pdf")
+	require.NoError(t, os.WriteFile(path, []byte("cut"), 0o600))
+	leaveCopy(t, path, "the good copy")
+	leftFor(t).Told()
+	// Every file looks older by as much as the clock is ahead.
+	pass(t, 1000*day)
+	assert.Empty(t, foundOriginals(t))
+	assert.Len(t, keptFiles(t), 1, "the first start with the wrong time")
+	pass(t, 29*day)
+	assert.Empty(t, foundOriginals(t))
+	assert.Len(t, keptFiles(t), 1, "the month counts from that start")
+	pass(t, 2*day)
+	assert.Empty(t, foundOriginals(t))
+	assert.Empty(t, keptFiles(t))
+}
+
+// pass with a negative time dates everything into the future, as it looks once a clock that was ahead is right again.
+func TestACopyGoesAMonthAfterTheClockIsRightAgain(t *testing.T) {
+	for name, c := range map[string]func(t *testing.T){
+		"one start with the clock ahead": func(t *testing.T) {
+			leftFor(t).Told()
+			pass(t, 2*day)
+			pass(t, 1000*day)
+			assert.Empty(t, foundOriginals(t))
+			pass(t, -1000*day)
+		},
+		"made and told while it was ahead": func(t *testing.T) {
+			leftFor(t).Told()
+			pass(t, -1000*day)
+		},
+		"made while it was ahead, told afterwards": func(t *testing.T) {
+			pass(t, -1000*day)
+			leftFor(t).Told()
+			pass(t, 2*day)
+		},
+		"started while it was ahead, made before": func(t *testing.T) {
+			leftFor(t).Told()
+			// What a start with the clock ahead leaves: only the mark has the wrong time.
+			later := time.Now().Add(1000 * day)
+			require.NoError(t, os.Chtimes(toldPath(filepath.Join(backupFolder(), "1")), later, later))
+			pass(t, 2*day)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			path := filepath.Join(t.TempDir(), "report.pdf")
+			require.NoError(t, os.WriteFile(path, []byte("cut"), 0o600))
+			leaveCopy(t, path, "the good copy")
+			c(t)
+			assert.Empty(t, foundOriginals(t))
+			assert.Len(t, keptFiles(t), 1)
+			pass(t, 29*day)
+			assert.Empty(t, foundOriginals(t))
+			assert.Len(t, keptFiles(t), 1, "not a month yet")
+			pass(t, 2*day)
+			assert.Empty(t, foundOriginals(t))
+			assert.Empty(t, keptFiles(t))
+		})
+	}
+}
+
+func TestACopyOfAnOlderVersionStaysAMonthWhenTheClockIsFarAhead(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	backup := leaveCopyAs(t, "2718281828", "/docs/report.pdf", "good")
+	require.NoError(t, os.Remove(filepath.Join(filepath.Dir(backup), ".path")))
+	require.NoError(t, os.WriteFile(filepath.Join(backupFolder(), ".inplace-3141592653.orig"), []byte("good"), 0o600))
+	for _, ahead := range []time.Duration{1000 * day, -1000 * day} {
+		pass(t, 2*day)
+		pass(t, ahead)
+		assert.Empty(t, foundOriginals(t))
+		assert.Len(t, keptFiles(t), 2, "%v", ahead)
+	}
+	pass(t, 29*day)
+	assert.Empty(t, foundOriginals(t))
+	assert.Len(t, keptFiles(t), 2)
+	pass(t, 2*day)
+	assert.Empty(t, foundOriginals(t))
+	assert.Empty(t, keptFiles(t))
+}
+
 func TestAReplacedVersionThatSomebodyWentOnWithStays(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	path := filepath.Join(t.TempDir(), "report.pdf")

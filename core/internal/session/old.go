@@ -39,18 +39,23 @@ func removeOld(ctx context.Context, name string) {
 	}
 	switch {
 	case ownFile.MatchString(name) && isOurs(info, 0o600):
-		if isOld(info.ModTime()) {
+		if !startsOver(filepath.Join(backupFolder(), name), info) && isOld(info.ModTime()) {
 			remove(all, name)
 		}
 	case ownFolder.MatchString(name) && isOurs(info, fs.ModeDir|0o700):
 		// Whatever happens in a folder gives it a new time.
-		if time.Since(info.ModTime()) > 24*time.Hour {
+		// A time ahead is from a clock that was wrong.
+		if age := time.Since(info.ModTime()); age > 24*time.Hour || age < -24*time.Hour {
 			removeOldFolder(ctx, all, name)
 		}
 	}
 }
 
 func isOld(since time.Time) bool { return time.Since(since) > recovery.KeptAge }
+
+func startsOver(path string, info os.FileInfo) bool {
+	return recovery.StartsOver(path, info.ModTime(), time.Now())
+}
 
 func isOurs(info os.FileInfo, mode os.FileMode) bool {
 	owner, ok := info.Sys().(*syscall.Stat_t)
@@ -121,10 +126,22 @@ func remove(from *os.Root, name string) bool {
 // isDue takes a copy without any mark for one of an older version, which the user knows of since the note about it was
 // deleted.
 func isDue(ctx context.Context, path string, folder, backup, mark os.FileInfo) bool {
+	kept := filepath.Join(path, backup.Name())
 	if mark == nil {
-		return isOld(folder.ModTime()) && isOld(backup.ModTime())
+		// Both, so that neither is left with a time that can't be believed.
+		folderAnew, backupAnew := startsOver(path, folder), startsOver(kept, backup)
+		return !folderAnew && !backupAnew && isOld(folder.ModTime()) && isOld(backup.ModTime())
 	}
-	if !isOld(mark.ModTime()) || backup.ModTime().After(mark.ModTime()) {
+	// A time ahead of the clock is no sign that somebody changed the copy, so both count from now.
+	if now := time.Now(); backup.ModTime().After(now) {
+		for _, file := range []string{kept, toldPath(path)} {
+			if err := os.Chtimes(file, now, now); err != nil {
+				log.Warnf("an old copy of a file stays: %v", err)
+			}
+		}
+		return false
+	}
+	if backup.ModTime().After(mark.ModTime()) || startsOver(toldPath(path), mark) || !isOld(mark.ModTime()) {
 		return false
 	}
 	file, err := os.OpenFile(toldPath(path), os.O_RDWR|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)

@@ -149,6 +149,36 @@ func TestWhatNobodyNeedsIsDeletedAtAStart(t *testing.T) {
 		kept := setAside(t, root, 29*day, 10)
 		require.Equal(t, []string{kept}, left(t, root))
 	})
+	t.Run("the clock is far ahead", func(t *testing.T) {
+		root := t.TempDir()
+		kept := setAside(t, root, 1000*day, 10)
+		require.Equal(t, []string{kept}, left(t, root))
+		require.Equal(t, []string{kept}, left(t, root), "its month starts over")
+	})
+	t.Run("set aside while the clock was ahead", func(t *testing.T) {
+		root := t.TempDir()
+		kept := setAside(t, root, -1000*day, 10)
+		// File times can be a little behind the clock.
+		began := time.Now().Add(-time.Second)
+		require.Equal(t, []string{kept}, left(t, root))
+		info, err := os.Stat(filepath.Join(kept, failedFile))
+		require.NoError(t, err)
+		require.True(t, info.ModTime().After(began) && !info.ModTime().After(time.Now()), "its month starts now")
+	})
+	for name, age := range map[string]time.Duration{"ahead": 1000 * day, "put back": -1000 * day} {
+		t.Run("the order stays when the clock was "+name, func(t *testing.T) {
+			root := t.TempDir()
+			oldest := setAside(t, root, age+2*day, 10)
+			middle := setAside(t, root, age+day, 10)
+			newest := setAside(t, root, age, 10)
+			require.Len(t, left(t, root), 3)
+			// Now too large together, so only the newest stays.
+			for _, folder := range []string{oldest, middle, newest} {
+				require.NoError(t, os.Truncate(filepath.Join(folder, "s1.pdf"), 600<<20))
+			}
+			require.Equal(t, []string{newest}, left(t, root))
+		})
+	}
 	t.Run("set aside and large together", func(t *testing.T) {
 		root := t.TempDir()
 		kept := []string{setAside(t, root, 2*day, 400<<20), setAside(t, root, day, 500<<20)}

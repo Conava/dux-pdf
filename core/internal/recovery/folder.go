@@ -23,7 +23,22 @@ const (
 
 	// KeptAge is how long something stays that the user knows of and may still want.
 	KeptAge = 30 * 24 * time.Hour
+
+	// What seems older than this was more likely dated before the clock was put far ahead.
+	clockDoubt = 365 * 24 * time.Hour
 )
+
+// StartsOver reports whether at can't be believed, because it is too long ago or more than a day ahead. The file at
+// path then counts from from, so it isn't deleted for its age before KeptAge has passed, and doesn't stay for good.
+func StartsOver(path string, at, from time.Time) bool {
+	if age := time.Since(at); age <= clockDoubt && age >= -24*time.Hour {
+		return false
+	}
+	if err := os.Chtimes(path, from, from); err != nil {
+		log.Warnf("the age of something kept can't be reset: %v", err)
+	}
+	return true
+}
 
 // Dir is safe for concurrent use.
 type Dir struct {
@@ -169,7 +184,10 @@ func cleanFailed(failed []failedFolder, now time.Time) {
 	var total int64
 	for i, f := range failed {
 		total += f.size
-		if now.Sub(f.at) > KeptAge || i > 0 && total > failedBytes {
+		// Each one a bit earlier than the one before, so they keep their order.
+		from := now.Add(-time.Duration(i) * time.Second)
+		expired := !StartsOver(f.file(failedFile), f.at, from) && now.Sub(f.at) > KeptAge
+		if expired || i > 0 && total > failedBytes {
 			logRemoval(f.remove())
 			continue
 		}
