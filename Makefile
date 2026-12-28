@@ -21,7 +21,7 @@ QML_FILES=$(shell find $(SHELL_DIR) -name '*.qml')
 RUN_FILE=$(filter command line,$(origin FILE))
 
 .PHONY: all build dev run clean check lint lint-go lint-qml lint-qml-format test test-go test-qml test-race \
-	headless headless-all fmt vet update-common update-qtruntime install uninstall help
+	headless headless-all fmt vet update-common update-qtruntime install uninstall dist help
 
 all: build
 
@@ -114,6 +114,23 @@ uninstall:
 	@test -n "$(DESTDIR)" || gtk-update-icon-cache -q $(DATA_DIR)/icons/hicolor 2>/dev/null || true
 	@test -n "$(DESTDIR)" || update-desktop-database -q $(APPLICATIONS_DIR) 2>/dev/null || true
 
+# Release files in dist/: for each architecture what `make install` installs, a source archive that builds offline, and
+# SHA256SUMS. The names follow `uname -m`.
+DIST_ARCHES = amd64:x86_64 arm64:aarch64
+dist:
+	@test -n "$(VERSION)" || { echo "set VERSION, for example make dist VERSION=0.1.0"; exit 1; }
+	@rm -rf dist
+	@mkdir -p dist
+	@for arch in $(DIST_ARCHES); do \
+		stage="$(CURDIR)/dist/stage-$${arch##*:}"; \
+		GOARCH=$${arch%%:*} $(MAKE) build QTRUNTIME=0 VERSION="$(VERSION)" $(if $(COMMIT),COMMIT="$(COMMIT)") || exit 1; \
+		$(MAKE) install DESTDIR="$$stage" PREFIX=/usr || exit 1; \
+		tar -C "$$stage" --owner=0 --group=0 -czf "dist/$(BINARY_NAME)-$(VERSION)-$${arch##*:}.tar.gz" usr || exit 1; \
+		rm -rf "$$stage"; \
+	done
+	scripts/source-tarball.sh "dist/dux-pdf-$(VERSION).tar.gz" "dux-pdf-$(VERSION)" "$(VERSION)" $(COMMIT)
+	cd dist && sha256sum *.tar.gz > SHA256SUMS
+
 help:
 	@echo "build            - Release build, UI embedded (QTRUNTIME=1 also embeds dux-qt-runtime)"
 	@echo "dev              - Fast build without the embedded UI"
@@ -130,3 +147,4 @@ help:
 	@echo "update-qtruntime - Bump the dux-qt-runtime submodule"
 	@echo "install          - Binary, desktop entry, metainfo, icon and licenses under PREFIX=$(PREFIX)"
 	@echo "uninstall        - Remove them"
+	@echo "dist             - Release files in dist/, needs VERSION="

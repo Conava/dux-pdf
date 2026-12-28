@@ -1,0 +1,145 @@
+name: Bug report
+description: Crashes or unexpected behavior
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        One issue per report, unless the problems are closely related.
+  - type: textarea
+    id: version
+    attributes:
+      label: dpdf version
+      description: Output of `dpdf version`
+      render: json
+    validations:
+      required: true
+  - type: dropdown
+    id: distribution
+    attributes:
+      label: Distribution
+      options:
+        - Arch Linux
+        - CachyOS
+        - Fedora
+        - NixOS
+        - Debian
+        - Ubuntu
+        - Gentoo
+        - openSUSE
+        - Other (specify below)
+    validations:
+      required: true
+  - type: input
+    id: distribution_other
+    attributes:
+      label: If Other, please specify
+      placeholder: e.g. Void Linux
+    validations:
+      required: false
+  - type: dropdown
+    id: installation_method
+    attributes:
+      label: Installation method
+      options:
+        - make install
+        - make run (from a checkout)
+        - Distro package
+        - Other (specify below)
+    validations:
+      required: true
+  - type: input
+    id: installation_other
+    attributes:
+      label: If Other, please specify
+    validations:
+      required: false
+  - type: input
+    id: compositor
+    attributes:
+      label: Compositor
+      placeholder: e.g. Hyprland, Niri, KDE Plasma
+    validations:
+      required: true
+  - type: dropdown
+    id: shell
+    attributes:
+      label: Is Dux Shell running?
+      options:
+        - "Yes"
+        - "No"
+    validations:
+      required: true
+  - type: dropdown
+    id: files
+    attributes:
+      label: Does it happen with every PDF?
+      options:
+        - With every PDF
+        - Only with some
+        - Not related to a PDF
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: expected_behavior
+    attributes:
+      label: Expected behavior
+      description: What did you expect to happen?
+    validations:
+      required: false
+  - type: textarea
+    id: steps_to_reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Start the app with `dpdf run` in a terminal and copy what it prints. Check it for file names you do not want to share.
+      value: |
+        <details>
+        <summary>Click to expand</summary>
+
+        ```
+
+
+        ```
+
+        </details>
+    validations:
+      required: false
+  - type: textarea
+    id: file
+    attributes:
+      label: A PDF that shows the problem
+      description: Helps a lot if only some files are affected. Please attach nothing private.
+    validations:
+      required: false
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: Screenshots or recordings
+      description: For anything visual
+    validations:
+      required: false
+  - type: textarea
+    id: aidr
+    attributes:
+      label: AIDR
+      description: Optional, last. Context an AI tool gathered that you couldn't get yourself. It never replaces the description above.
+    validations:
+      required: false

@@ -24,3 +24,9 @@ go.work.sum
 .env*
 .envrc
 .direnv/
+
+# Release files and what a source archive carries in place of git
+/dist/
+/version.mk
+/dux-qt-runtime-revision.cmake
+/core/vendor/

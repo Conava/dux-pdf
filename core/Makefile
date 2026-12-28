@@ -6,7 +6,9 @@ EMBED_DIR=internal/shellembed/dist
 
 GO=go
 
-BASE_VERSION=$(or $(shell git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//'),0.0.0)
+# A source archive has no .git. scripts/source-tarball.sh writes its VERSION and COMMIT into this file.
+-include ../version.mk
+BASE_VERSION=$(or $(shell git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//'),0.1.0-beta1)
 COMMIT_COUNT=$(shell git rev-list --count HEAD 2>/dev/null || echo "0")
 COMMIT_HASH=$(shell git rev-parse --short=8 HEAD 2>/dev/null || echo "unknown")
 VERSION?=$(BASE_VERSION)+git$(COMMIT_COUNT).$(COMMIT_HASH)
