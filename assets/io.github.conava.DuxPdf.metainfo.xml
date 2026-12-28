@@ -6,7 +6,7 @@
   <summary>View, annotate and edit PDF documents</summary>
 
   <description>
-    <p>PDF Viewer for the Dux desktop opens documents in tabs and lets you search them, read their comments and copy text. In edit mode you can highlight, comment and draw, reorder, rotate, add and delete pages and change the document properties. It follows the look of Dux Shell.</p>
+    <p>PDF Viewer for the Dux desktop opens documents in tabs and lets you search them, fill in forms, read comments, copy text and print. In edit mode you can highlight, comment, draw and add text boxes, reorder, rotate, add and delete pages, remove text and areas for good and change the document properties. It follows the look of Dux Shell.</p>
   </description>
 
   <developer id="io.github.conava">
