@@ -3,7 +3,7 @@ module github.com/Conava/dux-pdf/core
 go 1.27.3
 
 require (
-	github.com/duxlabs-dev/dux-go v1.6.3-0.20261226151039-229444349ff2
+	github.com/duxlabs-dev/dux-go v1.6.3-0.20261228052315-a319ed754767
 	github.com/go-text/typesetting v0.3.6-0.20261226135024-3ff6526bb861
 	github.com/godbus/dbus/v5 v5.2.4
 	github.com/hhrutter/tiff v1.0.7
