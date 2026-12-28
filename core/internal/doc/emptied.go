@@ -95,7 +95,7 @@ func (s *State) Form(source string, form *Form) *Form {
 	own.Fields = slices.Clone(form.Fields)
 	for i, e := range emptied {
 		f := &own.Fields[i]
-		f.Values, f.Formula, f.Calculated, f.emptied, f.gone = nil, nil, false, e.times, true
+		f.Values, f.Default, f.Formula, f.Calculated, f.emptied, f.gone = nil, nil, nil, false, e.times, true
 		f.Options = nil
 		for at, option := range form.Fields[i].Options {
 			if !slices.Contains(e.Options, at) {

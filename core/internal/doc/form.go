@@ -314,12 +314,73 @@ func (env Env) results(in *filler, source string, form *Form, value func(field i
 	return filled
 }
 
+// Resetting is a fill of all fields that don't hold their default.
+const formReset = "form.reset"
+
+func decodeFormReset(raw []byte, env Env) (Operation, error) {
+	var wire struct {
+		Type string `json:"type"`
+		ID   string `json:"id"`
+	}
+	if err := strict(raw, &wire); err != nil {
+		return nil, err
+	}
+	page, form, spot, err := env.spot(wire.ID)
+	if err != nil {
+		return nil, err
+	}
+	press := form.Fields[spot.Field].Places[spot.Place].Press
+	if form.Kind == XFAOnly || press == nil || press.Kind != PressReset {
+		return nil, newError(CodeInvalid, "this is no button that resets the form")
+	}
+	listed := make(map[int]bool, len(press.Fields))
+	for _, i := range press.Fields {
+		listed[i] = true
+	}
+	now := env.State.values(page.Source, form)
+	in := env.filler(page.Source)
+	op, changed := &FormFill{}, map[int][]string{}
+	for i := range form.Fields {
+		f := &form.Fields[i]
+		if listed[i] == press.Exclude || !f.Fillable() {
+			continue
+		}
+		values := f.byDefault()
+		if slices.EqualFunc(values, now.of(i), f.sameValue) {
+			continue
+		}
+		if field := in.fill(f, values); len(field.Places) > 0 {
+			op.Fields, changed[i] = append(op.Fields, field), values
+		}
+	}
+	if len(changed) == 0 {
+		return &FormFill{same: true}, nil
+	}
+	op.Fields = append(op.Fields, env.results(in, page.Source, form, func(i int) []string {
+		if values, ok := changed[i]; ok {
+			return values
+		}
+		return now.of(i)
+	})...)
+	return op, op.checkLetters()
+}
+
+// byDefault is what the field holds after a reset: its default, or nothing when it can't be given that, since such a
+// button is pressed to clear what was typed. That clears radio buttons too which a click can't.
+func (f *FormField) byDefault() (values []string) {
+	if !f.Unsettable {
+		// An error leaves values empty.
+		values, _ = f.taken(f.Default, nil)
+	}
+	return values
+}
+
 // IsFill says whether an operation from the interface fills in a field.
 func IsFill(raw []byte) bool {
 	var head struct {
 		Type string `json:"type"`
 	}
-	return json.Unmarshal(raw, &head) == nil && head.Type == (*FormFill)(nil).Type()
+	return json.Unmarshal(raw, &head) == nil && (head.Type == (*FormFill)(nil).Type() || head.Type == formReset)
 }
 
 // taken checks what the user entered and returns it as the field keeps it.

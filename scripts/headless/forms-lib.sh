@@ -157,6 +157,11 @@ QtObject {
         function shape(): int {
             return root.named("pagePointer")?.cursorShape ?? -1;
         }
+        // of the pointer over a field that a click acts on
+        function fieldShape(): string {
+            const found = root.all(root.content, item => item.objectName === "fieldPointer" && item.containsMouse, [])[0];
+            return found ? String(found.cursorShape) : "";
+        }
         function label(): string {
             return root.all(root.content, item => item.objectName === "fieldLabel" && item.wanted, [])[0]?.label ?? "";
         }
@@ -181,7 +186,7 @@ theme true
 python3 "$(dirname "$LIB")/portal.py" "$W/chosen" "$W/out/dialogs.log" >"$W/out/portal.log" 2>&1 &
 PORTAL=$!
 trap 'shot end 2>/dev/null; kill "$PORTAL" 2>/dev/null; cleanup' EXIT
-for f in questions questions-signed questions-restricted invoice choices adobe-form form; do
+for f in questions questions-signed questions-restricted invoice choices adobe-form form buttons; do
     cp "$W/pdfs/$f.pdf" "$docs/$f.pdf"
 done
 start_app

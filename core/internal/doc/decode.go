@@ -93,6 +93,8 @@ func Decode(raw []byte, env Env) (Operation, error) {
 		op, err = decodeRedactApply(raw, env)
 	case "form.fill":
 		op, err = decodeFormFill(raw, env)
+	case formReset:
+		op, err = decodeFormReset(raw, env)
 	default:
 		err = newError(CodeInvalid, "unknown operation %q", head.Type)
 	}

@@ -52,6 +52,13 @@ func (f *Form) HasValues() bool {
 	return slices.ContainsFunc(f.Fields, func(f FormField) bool { return f.Type.HoldsValue() && len(f.Places) > 0 })
 }
 
+// HasPresses is true for a form with a button that does something.
+func (f *Form) HasPresses() bool {
+	return slices.ContainsFunc(f.Fields, func(f FormField) bool {
+		return slices.ContainsFunc(f.Places, func(p Place) bool { return p.Press != nil })
+	})
+}
+
 // HoldsValue says whether the user can give it one.
 func (t FieldType) HoldsValue() bool {
 	switch t {
@@ -81,7 +88,10 @@ type FormField struct {
 	Options    []Option
 	// Values has the export values of a choice, and the state of a checkbox or a group of radio buttons, none for off.
 	Values []string
-	Places []Place
+	// Default is what a reset puts back. Unsettable says that the file has one that is more than can be handled.
+	Default    []string
+	Unsettable bool
+	Places     []Place
 
 	// What State.Form says about a field that was redacted: how often, and whether no place of it is left.
 	emptied int
@@ -111,6 +121,23 @@ type Place struct {
 	States []string
 	// Drawn says that the file has a look for this place of a field that holds text.
 	Drawn bool
+	// Press is what a click on a push button does here, nil for nothing.
+	Press *Press
+}
+
+type PressKind string
+
+const (
+	PressSaveAs PressKind = "saveAs"
+	PressPrint  PressKind = "print"
+	PressReset  PressKind = "reset"
+)
+
+type Press struct {
+	Kind PressKind
+	// A reset is for the fields listed, by their index in Form.Fields, or with Exclude for all others.
+	Fields  []int
+	Exclude bool
 }
 
 type BorderStyle string

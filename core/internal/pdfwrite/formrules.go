@@ -2,6 +2,7 @@ package pdfwrite
 
 import (
 	"cmp"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -39,6 +40,62 @@ func (r *formReader) actions(index int, d types.Dict) {
 		if format, ok := forms.Number(script); ok {
 			f.Format = &format
 		}
+	}
+}
+
+// press is what a click on a button with this dictionary does. The action of the annotation goes before those of its
+// events, and everything but saving, printing and resetting is left alone.
+func (r *formReader) press(widget types.Dict) *doc.Press {
+	events := as[types.Dict](r, widget["AA"])
+	for _, entry := range []types.Object{widget["A"], events["U"], events["D"]} {
+		action := as[types.Dict](r, entry)
+		switch as[types.Name](r, action["S"]) {
+		case "Named":
+			switch as[types.Name](r, action["N"]) {
+			case "SaveAs":
+				return &doc.Press{Kind: doc.PressSaveAs}
+			case "Print":
+				return &doc.Press{Kind: doc.PressPrint}
+			}
+		case "ResetForm":
+			press := &doc.Press{Kind: doc.PressReset, Exclude: true}
+			if action["Fields"] != nil {
+				flags, _ := r.at(action["Flags"]).(types.Integer)
+				press.Exclude = flags.Value()&1 != 0
+				r.resets = append(r.resets, reset{press, r.list(action["Fields"])})
+			}
+			return press
+		}
+	}
+	return nil
+}
+
+// listResets finds the fields that resets list, by name or as the object of a field. A group stands for all below it.
+func (r *formReader) listResets() {
+	for _, found := range r.resets {
+		listed := map[int]bool{}
+		r.charge(len(found.list))
+		for _, entry := range found.list {
+			var name string
+			if ref, ok := entry.(types.IndirectRef); ok && r.nodes[ref.ObjectNumber.Value()] != nil {
+				n := r.nodes[ref.ObjectNumber.Value()]
+				if name = r.name(n); name == "" && n.field > 0 {
+					listed[n.field-1] = true
+				}
+			} else {
+				name, _ = r.text(entry, maxFieldName)
+			}
+			if r.err != nil {
+				return
+			}
+			if name == "" {
+				continue
+			}
+			for _, field := range r.named(name) {
+				listed[field] = true
+			}
+		}
+		found.press.Fields = slices.Sorted(maps.Keys(listed))
 	}
 }
 

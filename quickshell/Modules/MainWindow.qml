@@ -554,6 +554,13 @@ FloatingWindow {
     }
 
     Connections {
+        target: FormState
+        function onRunRequested(command) {
+            window.run(command);
+        }
+    }
+
+    Connections {
         target: Documents
         function onSignatureQuestion(request) {
             signatureDialog.ask(request);

@@ -138,7 +138,7 @@ func (s *Session) readForm(e engine.Engine, id string, file *engine.Source, into
 		close(into.done)
 		return
 	}
-	told := form.Kind != doc.NormalForm || form.HasValues()
+	told := form.Kind != doc.NormalForm || form.HasValues() || form.HasPresses()
 	s.mu.Lock()
 	if told && (id == s.base || form.Kind != doc.XFAOnly) {
 		// What inserted pages bring is filled in like a normal form, whatever else their file has.
@@ -256,6 +256,8 @@ type Field struct {
 	Multi      bool      `json:"multi"`
 	KeepsOne   bool      `json:"keepsOne"`
 	Options    int       `json:"options"`
+	// Press is what a click on a push button does: "saveAs", "print", "reset" or nothing.
+	Press doc.PressKind `json:"press"`
 }
 
 // fields are those of the page in the order of the Tab key. There are none while the form is still being read.
@@ -285,6 +287,9 @@ func (s *Session) fields(state *doc.State, page *doc.Page, geometry doc.Geometry
 			Align: place.Look.Align, Size: place.Look.Size, Color: place.Look.Color, Fill: place.Look.Fill,
 			Border:   appearance.Edge(&place.Look),
 			Editable: f.Editable, Multi: f.Multi, KeepsOne: f.KeepsOne, Options: len(f.Options), Values: []string{},
+		}
+		if place.Press != nil && (open || place.Press.Kind != doc.PressReset) {
+			out.Press = place.Press.Kind
 		}
 		text, known := shown[spot.Field]
 		if !known {

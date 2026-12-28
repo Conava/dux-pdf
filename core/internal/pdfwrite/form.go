@@ -89,6 +89,7 @@ type formReader struct {
 	options int   // bytes
 
 	calculations []calculation
+	resets       []reset
 	locks        []types.Dict
 	chosen       map[doc.Spot]string // the state a button has now, where the file says it
 }
@@ -103,6 +104,12 @@ type calculation struct {
 	field    int
 	function doc.Function
 	names    []string
+}
+
+// reset is a button that resets, whose list of fields is read once all of them are known.
+type reset struct {
+	press *doc.Press
+	list  types.Array
 }
 
 // formNode is a field, a group of fields or a place of a field. Entries come from the parents as well.
@@ -469,7 +476,18 @@ func (r *formReader) describe(index int, n *formNode, known bool) {
 		r.readOptions(f, n)
 	}
 	if len(f.Values) == 0 {
-		r.readValue(f, n)
+		if values, ok := r.readValue(f, n, "V"); ok {
+			f.Values = values
+		} else {
+			f.Locked, f.Values = true, nil
+		}
+	}
+	if len(f.Default) == 0 && !f.Unsettable {
+		if values, ok := r.readValue(f, n, "DV"); ok {
+			f.Default = values
+		} else {
+			f.Unsettable = true
+		}
 	}
 	for at := n; at != nil; at = at.parent {
 		r.actions(index, at.dict)
@@ -506,16 +524,17 @@ func (r *formReader) readOptions(f *doc.FormField, n *formNode) {
 	}
 }
 
-func (r *formReader) readValue(f *doc.FormField, n *formNode) {
+// readValue reads the values under key. ok is false for more than can be handled.
+func (r *formReader) readValue(f *doc.FormField, n *formNode, key string) (values []string, ok bool) {
 	most := maxFieldValue
 	switch f.Type {
 	case doc.TextField, doc.Dropdown, doc.ListField:
 	case doc.Checkbox, doc.Radio:
 		most = maxFieldText
 	default:
-		return
+		return nil, true
 	}
-	given := r.inherited(n, "V")
+	given := r.inherited(n, key)
 	list, several := given.(types.Array)
 	if several {
 		r.charge(len(list))
@@ -536,8 +555,7 @@ func (r *formReader) readValue(f *doc.FormField, n *formNode) {
 			value, fits = r.streamText(stream, left)
 		}
 		if !fits {
-			f.Locked, f.Values = true, nil
-			return
+			return nil, false
 		}
 		left -= len(value)
 		if value == "" {
@@ -549,8 +567,9 @@ func (r *formReader) readValue(f *doc.FormField, n *formNode) {
 		if export == nil {
 			export = exports(f.Options)
 		}
-		f.Values = append(f.Values, export(value))
+		values = append(values, export(value))
 	}
+	return values, true
 }
 
 // exports finds the export value for a label, which some programs write as the value.
@@ -623,6 +642,9 @@ func (r *formReader) place(field int, n, owner *formNode, page, index int) {
 	if rect := p.Look.Rect; rect[0] == rect[2] || rect[1] == rect[3] {
 		p.Hidden = true
 	}
+	if f.Type == doc.PushButton && !f.ReadOnly {
+		p.Press = r.press(n.dict)
+	}
 	if f.Type == doc.Checkbox || f.Type == doc.Radio {
 		r.button(&p, n, field)
 	} else {
@@ -657,6 +679,7 @@ func (r *formReader) finish() {
 	slices.SortStableFunc(r.sorted, func(a, b int) int { return strings.Compare(fields[a].Name, fields[b].Name) })
 	r.lock()
 	r.formulas()
+	r.listResets()
 }
 
 // state is what the buttons show. The value of the field only counts where they don't say it.

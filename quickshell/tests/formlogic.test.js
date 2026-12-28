@@ -7,7 +7,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const read = file => fs.readFileSync(path.join(__dirname, file), "utf8").replace(/^\.pragma library$/gm, "");
-const F = vm.runInNewContext(read("../Modules/Forms/FormLogic.js") + "\n;({ takesInput, stops, step, edge, sibling, toggled, limited, lineText, filled, sameValues })");
+const F = vm.runInNewContext(read("../Modules/Forms/FormLogic.js") + "\n;({ takesInput, stops, step, edge, sibling, toggled, limited, lineText, filled, sameValues, acts })");
 const plain = value => JSON.parse(JSON.stringify(value));
 
 const field = (id, type, more) => Object.assign({ id, type, name: id, values: [], on: "", readOnly: false, keepsOne: false, maxLength: 0 }, more);
@@ -73,4 +73,15 @@ test("an empty text is no value, and line breaks only stay in a field of several
     assert.equal(F.lineText("a\u2028b\u2029c\r\nd"), "a\nb\nc\nd");
     assert.equal(F.sameValues(["a", "b"], ["b", "a"]), true);
     assert.equal(F.sameValues([], [""]), false);
+});
+
+test("a click acts on a field that takes input where filling in is allowed, and on a button that does something", () => {
+    assert.equal(F.acts(field("a", "text"), true), true);
+    assert.equal(F.acts(field("a", "text"), false), false);
+    assert.equal(F.acts(field("a", "text", { readOnly: true }), true), false);
+    assert.equal(F.acts(field("b", "button", { readOnly: true, press: "" }), true), false);
+    for (const press of ["saveAs", "print", "reset"])
+        assert.equal(F.acts(field("b", "button", { readOnly: true, press }), true), true);
+    // the backend says nothing of a reset where the file allows none
+    assert.equal(F.acts(field("b", "button", { readOnly: true, press: "print" }), false), true);
 });

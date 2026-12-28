@@ -28,7 +28,8 @@ Item {
         return found;
     }, {})
     // with the hand tool a press moves the pages, and another tool has its own use for it
-    readonly property bool pressable: view.document !== null && view.document.canFill && Documents.pointerTool !== "hand" && (view.document.editing ? EditState.tool === "select" : EditState.only === "") && EditState.typing === null
+    readonly property bool pressable: view.document !== null && Documents.pointerTool !== "hand" && (view.document.editing ? EditState.tool === "select" : EditState.only === "") && EditState.typing === null
+    readonly property bool canFill: view.document?.canFill ?? false
     property string hoveredId: ""
     readonly property var hovered: byId[hoveredId] ?? null
 
@@ -41,10 +42,10 @@ Item {
         return null;
     }
 
-    // a field that takes input, and no annotation lies over it
+    // a field that a click acts on, and no annotation lies over it
     function takenAt(x: real, y: real): var {
         const field = fieldAt(x, y);
-        if (!field || !Logic.takesInput(field))
+        if (!field || !Logic.acts(field, canFill))
             return null;
         const at = root.mapToItem(view, x, y);
         return view.thingAt(at)?.annot ? null : field;
@@ -54,6 +55,10 @@ Item {
         view.halt();
         view.selection.clear();
         view.emptyClicked();
+        if (field.type === "button") {
+            FormState.push(field);
+            return;
+        }
         FormState.open(pageId, field, Qt.point(x - field.rect[0] * toView, y - field.rect[1] * toView));
         if (field.type === "checkbox" || field.type === "radio")
             FormState.toggle(pageId, field);
@@ -92,6 +97,7 @@ Item {
     }
 
     MouseArea {
+        objectName: "fieldPointer"
         anchors.fill: parent
         enabled: root.pressable
         hoverEnabled: true
@@ -123,7 +129,8 @@ Item {
             required property string modelData
             readonly property var info: root.byId[modelData] ?? null
             readonly property bool current: FormState.isCurrent(root.pageId, modelData)
-            readonly property bool takes: info !== null && root.view.document.canFill && Logic.takesInput(info)
+            readonly property bool takes: info !== null && root.canFill && Logic.takesInput(info)
+            readonly property bool works: info !== null && Logic.acts(info, root.canFill)
             readonly property var values: info ? FormState.valuesOf(info) : []
             // what was typed or chosen stays over the page until its picture has it
             readonly property bool covered: {
@@ -142,7 +149,7 @@ Item {
 
             // only where a field is, since a hover handler keeps the pointer from the links and text below
             HoverHandler {
-                enabled: spot.takes || spot.info !== null && spot.info.label !== spot.info.name
+                enabled: spot.works || spot.info !== null && spot.info.label !== spot.info.name
                 onHoveredChanged: {
                     if (hovered)
                         root.hoveredId = spot.modelData;
@@ -157,9 +164,9 @@ Item {
             Accessible.description: info && info.type !== "checkbox" && info.type !== "radio" ? values.map(value => FormState.labelOf(root.view.document, info.id, value)).join(", ") : ""
             Accessible.checkable: info?.type === "checkbox" || info?.type === "radio"
             Accessible.checked: info !== null && values[0] === info.on
-            Accessible.readOnly: !takes
+            Accessible.readOnly: !works
             Accessible.onPressAction: {
-                if (takes && root.pressable)
+                if (works && root.pressable)
                     root.press(info, x, y);
             }
 

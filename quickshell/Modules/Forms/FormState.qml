@@ -8,7 +8,7 @@ import qs.DCommon.Common
 import qs.Services
 import "FormLogic.js" as Logic
 
-// The field that has the keyboard and what is typed into it. The document changes only through form.fill.
+// The field that has the keyboard and what is typed into it. The document changes only through form.fill and form.reset.
 Singleton {
     id: root
 
@@ -39,6 +39,8 @@ Singleton {
     readonly property color alarm: Style.isLightMode ? Style.error : Style.errorContainer
 
     signal clicked(string page, string id)
+    // for what a push button does that the window does
+    signal runRequested(string command)
 
     readonly property bool typed: current !== null && ["text", "list"].includes(current.field.type) || current?.field.editable === true
 
@@ -210,6 +212,31 @@ Singleton {
         const next = Logic.toggled(field, values);
         if (!Logic.sameValues(next, values))
             choose(page, field, next);
+    }
+
+    // the click on a push button that does something
+    function push(field: var): void {
+        commit();
+        if (field.press !== "reset") {
+            runRequested(field.press);
+            return;
+        }
+        const source = document;
+        const life = source.life;
+        source.edit({
+            "type": "form.reset",
+            "id": field.id
+        }, answer => {
+            if (life.over)
+                return;
+            if (answer.ok) {
+                // what wasn't taken no longer lies over its field
+                refused = Object.keys(refused).filter(key => refused[key].document === source).reduce(without, refused);
+                return;
+            }
+            if (answer.code !== "CANCELED")
+                ToastService.show(I18n.tr("Couldn't make the change", "toast"));
+        });
     }
 
     function forgetRefused(key: string): void {

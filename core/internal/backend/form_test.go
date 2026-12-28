@@ -35,7 +35,7 @@ func TestFillingInOverTheSocket(t *testing.T) {
 		"id": color["id"], "name": "color", "label": "color", "type": "dropdown", "rect": []any{60.0, 322.0, 200.0, 20.0}, "turns": 0.0,
 		"values": []any{}, "on": "", "readOnly": false, "cut": false, "required": false, "calculated": false, "multiline": false,
 		"comb": 0.0, "maxLength": 0.0, "align": 0.0, "size": 12.0, "color": "#000000", "fill": "", "editable": false, "multi": false,
-		"keepsOne": false, "options": 2.0, "border": 0.0,
+		"keepsOne": false, "options": 2.0, "border": 0.0, "press": "",
 	}, color)
 	assert.Equal(t, 1.0, fields()["code"]["border"], "a border takes room beside the text")
 	answer := call(t, b, "form.options", map[string]any{"docId": id, "id": color["id"]})

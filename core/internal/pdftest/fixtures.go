@@ -24,6 +24,7 @@ func Fixtures() map[string]func() []byte {
 		"titled-contents.pdf":    func() []byte { return Contents("A Long Book", 30, 2) },
 		"form.pdf":               Form,
 		"form-bare.pdf":          BareForm,
+		"buttons.pdf":            Buttons,
 		"mixed.pdf":              Mixed,
 		"few-larger.pdf":         FewLarger,
 		"annotations.pdf":        Annotations,

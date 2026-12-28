@@ -6,6 +6,11 @@ function takesInput(field) {
     return !field.readOnly && holding.includes(field.type);
 }
 
+// whether a click does something: a push button says itself what it does
+function acts(field, canFill) {
+    return field.type === "button" ? !!field.press : canFill && takesInput(field);
+}
+
 // A group of radio buttons is one stop: its chosen button, or the first.
 function stops(fields) {
     const groups = {};

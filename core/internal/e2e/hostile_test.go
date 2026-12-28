@@ -198,7 +198,7 @@ func use(a *app, d *document) {
 func TestEveryDamagedFixtureLeavesTheHealthyDocumentAlone(t *testing.T) {
 	wanted := map[string]string{
 		"text.pdf": "ok", "links.pdf": "ok", "mixed.pdf": "ok", "few-larger.pdf": "ok", "annotations.pdf": "ok", "locked.pdf": "ok",
-		"locked-annotations.pdf": "ok", "patches.pdf": "ok", "form.pdf": "ok", "form-bare.pdf": "ok",
+		"locked-annotations.pdf": "ok", "patches.pdf": "ok", "form.pdf": "ok", "form-bare.pdf": "ok", "buttons.pdf": "ok",
 		"long-contents.pdf": "ok", "titled-contents.pdf": "ok", "review.pdf": "ok",
 		"image.pdf": "ok", "huge-page.pdf": "ok", "bad-xref.pdf": "ok", "password.pdf": "PASSWORD",
 		"many-pages.pdf": "TOOMANY", "cut-off.pdf": "DAMAGED", "not-a-pdf.pdf": "NOTPDF",

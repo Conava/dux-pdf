@@ -307,6 +307,41 @@ open_file "$docs/adobe-form.pdf"
 expect "the bar for a form only Adobe's reader shows" says "This form needs Adobe Reader. It can't be filled in here." bar
 look adobe
 
+# a form's own buttons
+echo "" >"$W/chosen"
+form_ready "$docs/buttons.pdf"
+ask fit page
+soon "the whole page" ask_is 1 sharp
+expect "a button that does something is one for a screen reader" says "save|43" accessible field-save
+click field-script
+calm
+expect "a button with a script does nothing" is shownDocument.dirty false
+expect "and shows no hand" says "" fieldShape
+click field-save
+expect "a button that saves shows the pointing hand" says 13 fieldShape
+expect "and asks where to save" grep -q "^save buttons" "$W/out/dialogs.log"
+echo "print-pages=all" >"$W/chosen"
+printed=$(grep -c "^printed " "$W/out/dialogs.log")
+prints() { [ "$(grep -c "^printed " "$W/out/dialogs.log")" -gt "$printed" ]; }
+click field-print
+expect "a button that prints hands the portal a file" prints
+into name
+select_all
+types Ada
+click field-reset
+expect "a button that resets puts the default back" says '["Default name"]' values 1 name
+expect "also of a checkbox" says '["Yes"]' values 1 agree
+expect "and calculates again" says '["30"]' values 1 total
+drawn
+look buttons-reset
+probe run undo
+expect "one undo brings all of it back" says '["Ada"]' values 1 name
+expect "the checkbox too" says '[]' values 1 agree
+drawn
+probe run save
+soon "saved" is shownDocument.dirty false
+press W CTRL
+
 # dark: the pages stay white, the tint the same
 crash_app
 rm -rf "$W/state/dpdf/recovery"
