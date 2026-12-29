@@ -102,7 +102,7 @@ func step(p map[string]any, do func(baseRev int) (session.Result, error)) (map[s
 		return nil, err
 	}
 	result, err := do(change.BaseRev)
-	return map[string]any{"rev": result.Rev}, err
+	return map[string]any{"rev": result.Rev, "places": result.Places}, err
 }
 
 func (m *editModule) inspect(ctx context.Context, w *ipc.ConnWriter, req ipc.Request, _ *ipc.Subscriber) {

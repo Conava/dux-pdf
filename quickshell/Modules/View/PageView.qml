@@ -28,6 +28,7 @@ Item {
     readonly property string currentPageId: pages[currentPage]?.[0] ?? ""
 
     readonly property alias selection: selection
+    readonly property bool pressed: pointer.pressed || flickable.dragging || flickable.verticalScrollBar.pressed || flickable.horizontalScrollBar.pressed
     property var matches: ({})
     property var currentMatch: null
     property real matchShownAt: 0
@@ -151,6 +152,32 @@ Item {
         scrollTo(inX ? scrollX : (left + right - viewWidth) / 2, inY ? scrollY : (top + bottom - seen) / 2);
         if (!Style.reduceMotion && !suspended && way < 2 * viewHeight)
             glide.startFrom(from[0], from[1]);
+    }
+
+    // Goes to the first of the places, unless one of them can be seen already.
+    function showPlaces(places) {
+        glide.complete();
+        if (places.some(canSee))
+            return;
+        const first = places[0];
+        if (first.rect)
+            ensureVisible(first.page, first.rect);
+        else
+            scrollToPage(first.page, 0);
+    }
+
+    function canSee(place) {
+        const page = indexById[place.page];
+        if (page === undefined)
+            return false;
+        const [x, y, w, h] = place.rect ?? [0, 0, pages[page][1], pages[page][2]];
+        // a smaller part of a page is enough to notice that it changed
+        const share = place.rect ? 0.5 : 0.25;
+        const shows = (start, length, from, room) => {
+            const common = Math.min(start + length, from + room) - Math.max(start, from);
+            return common >= 0 && common >= share * Math.min(length, room);
+        };
+        return shows(geometry.lefts[page] + x * pageScale, w * pageScale, scrollX, viewWidth) && shows(geometry.tops[page] + y * pageScale, h * pageScale, scrollY, viewHeight - Math.round(bottomReserve * pixelRatio));
     }
 
     function showMatch(match) {

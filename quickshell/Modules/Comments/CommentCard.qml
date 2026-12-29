@@ -54,6 +54,19 @@ Item {
     signal replySubmitted(var draft)
     signal replyRemoved(var reply)
 
+    function isTyping(): bool {
+        return editor.getActiveFocus() || replyField.getActiveFocus() || list.typing;
+    }
+
+    // whether the field with the keyboard has something that wasn't sent yet
+    function holdsTyped(): bool {
+        if (editor.getActiveFocus())
+            return unsent;
+        if (replyField.getActiveFocus())
+            return replyField.text !== "";
+        return list.typing && thread.replies.map(reply => replies.find(reply.id)).some(draft => draft?.edit && draft.text !== draft.original);
+    }
+
     function openFor(page: string, id: string): void {
         load(page, id, false);
     }
@@ -314,7 +327,7 @@ Item {
 
         // Scrolled away, it would only cover the text being read.
         onInSightChanged: {
-            if (!inSight && root.opened && !editor.getActiveFocus() && !replyField.getActiveFocus() && !list.typing)
+            if (!inSight && root.opened && !root.isTyping())
                 root.close();
         }
 

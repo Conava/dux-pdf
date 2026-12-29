@@ -91,6 +91,12 @@ Item {
             return open && !["draw", "redact"].includes(root.tool);
         }
 
+        onPressedChanged: {
+            if (pressed)
+                EditState.pressed = pointer;
+            else if (EditState.pressed === pointer)
+                EditState.pressed = null;
+        }
         onPressed: mouse => {
             EditState.keysWanted();
             pressedAt = Qt.point(mouse.x, mouse.y);

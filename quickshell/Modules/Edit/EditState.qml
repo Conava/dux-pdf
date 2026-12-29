@@ -39,6 +39,8 @@ Singleton {
     property bool heldFits: false
     property bool letting: false
     property bool nudging: false
+    // what takes the pointer on a page, while its button is down
+    property Item pressed: null
 
     // id is "" and before null for a new one, original is the text the field started with, fresh lasts until the field
     // has the focus, and place is where the cursor goes then
@@ -111,6 +113,8 @@ Singleton {
     signal strokeEnded
     signal strokeJoined(int key)
     signal drawingReturned
+    // strokes that aren't in the document yet were taken back or drawn again
+    signal strokeStepped(place: var)
 
     readonly property alias layout: boxLayout
 
@@ -840,13 +844,17 @@ Singleton {
         // the box a press waits for may be what goes
         awaited = null;
         endStroke();
-        if (dropRefusedDrawing())
+        const last = drawing;
+        if (dropRefusedDrawing()) {
+            tellStrokes(last.page, last.strokes);
             return true;
+        }
         if (!drawing) {
             if (undone && document.canUndo)
                 undone.deeper++;
             return false;
         }
+        const page = drawing.page;
         const taken = drawing.strokes.pop();
         drawing.points -= taken.length / 2;
         if (!undone)
@@ -863,7 +871,16 @@ Singleton {
             pause.stop();
             drawing = null;
         }
+        tellStrokes(page, [taken]);
         return true;
+    }
+
+    function tellStrokes(page: string, strokes: var): void {
+        const [left, top, right, bottom] = Logic.extent(strokes);
+        strokeStepped({
+            "page": page,
+            "rect": [left, top, right - left, bottom - top]
+        });
     }
 
     function putBack(): bool {
@@ -886,6 +903,7 @@ Singleton {
             undone = null;
         drawingReturned();
         pause.restart();
+        tellStrokes(drawing.page, [stroke]);
         return true;
     }
 

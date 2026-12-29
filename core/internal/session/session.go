@@ -137,6 +137,7 @@ type Result struct {
 	Rev     int
 	Created []string
 	Removed int
+	Places  []Place // only for an undo and a redo
 }
 
 // Mutate is the one way to change a document. build runs without any lock, so it may read files. Everything is checked
@@ -337,6 +338,8 @@ func (s *Session) step(baseRev int, action doc.Action, can func() bool, do func(
 	s.changing.Lock()
 	defer s.changing.Unlock()
 	s.mu.Lock()
+	before := s.history.State()
+	var op doc.Operation
 	event, err := func() (map[string]any, error) {
 		if err := s.checkAllowed(true); err != nil {
 			return nil, err
@@ -351,16 +354,18 @@ func (s *Session) step(baseRev int, action doc.Action, can func() bool, do func(
 		if !ok {
 			return nil, newError(CodeInvalid, "no step to undo or redo")
 		}
+		op = s.history.Stepped(action)
 		s.keepProven()
 		return s.event(change), nil
 	}()
-	result := Result{Rev: s.rev()}
+	result, now := Result{Rev: s.rev()}, s.history.State()
 	s.mu.Unlock()
 	if err != nil {
 		return Result{}, err
 	}
 	s.keep(doc.Record{Action: action}, nil)
 	s.store.Publish("doc", event)
+	result.Places = s.places(op, before, now)
 	return result, nil
 }
 

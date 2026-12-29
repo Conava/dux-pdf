@@ -163,6 +163,15 @@ Item {
         endZoom();
     }
 
+    // goes where it was going at once
+    function finish(): void {
+        finishZoom();
+        if (!glide.running)
+            return;
+        glide.stop();
+        view.scrollTo(view.scrollX, goal);
+    }
+
     function stop(): void {
         turnedTo = -1;
         glide.stop();

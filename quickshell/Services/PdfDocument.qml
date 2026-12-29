@@ -78,6 +78,8 @@ QtObject {
 
     signal annotationsChanged(var pages)
     signal propertiesChanged
+    // After an undo or redo: where it changed something, a list of { page, rect }. Without a rect that is the whole page.
+    signal stepped(places: var)
     // the fields of the pages can be asked for now
     signal formRead
     // Whoever holds text that is still being typed hands it over now. Comes before anything that must include it.
@@ -230,7 +232,8 @@ QtObject {
         finishRequested();
         enqueue({
             "method": "doc.undo",
-            "allowed": () => canUndo
+            "allowed": () => canUndo,
+            "callback": tellStep
         });
     }
 
@@ -238,7 +241,8 @@ QtObject {
     function undoStep(step: int): void {
         enqueue({
             "method": "doc.undo",
-            "allowed": () => canUndo && rev === step
+            "allowed": () => canUndo && rev === step,
+            "callback": tellStep
         });
     }
 
@@ -246,8 +250,15 @@ QtObject {
         finishRequested();
         enqueue({
             "method": "doc.redo",
-            "allowed": () => canRedo
+            "allowed": () => canRedo,
+            "callback": tellStep
         });
+    }
+
+    // the event with the change came before the answer
+    function tellStep(answer: var): void {
+        if (answer.places?.length > 0)
+            stepped(answer.places);
     }
 
     function maySwitch(mode: string): bool {

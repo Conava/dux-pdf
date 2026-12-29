@@ -380,6 +380,23 @@ FloatingWindow {
             runOnPages(id);
     }
 
+    // what an undo or redo changed
+    function showPlaces(places: var): void {
+        if (gridOpen) {
+            (gridLoader.item as PageGrid)?.showPlaces(places);
+            return;
+        }
+        if (atWork())
+            return;
+        travel.finish();
+        pageView.showPlaces(places);
+    }
+
+    // while the user draws, drags or types on the pages, which must stay where they are meanwhile
+    function atWork(): bool {
+        return EditState.growing !== null || EditState.typing !== null || EditState.held !== null || EditState.pressed !== null || FormState.current !== null || pageView.pressed || commentCard.holdsTyped();
+    }
+
     function runOnGrid(id: string): void {
         const grid = gridLoader.item as PageGrid;
         switch (id) {
@@ -601,6 +618,16 @@ FloatingWindow {
         function onEditingChanged() {
             if (!window.shownDocument.editing)
                 window.gridOpen = false;
+        }
+        function onStepped(places) {
+            window.showPlaces(places);
+        }
+    }
+
+    Connections {
+        target: EditState
+        function onStrokeStepped(place) {
+            window.showPlaces([place]);
         }
     }
 

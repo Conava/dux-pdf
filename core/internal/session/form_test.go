@@ -539,6 +539,11 @@ func TestAHiddenPlaceStaysHidden(t *testing.T) {
 		}
 	}
 	assert.Equal(t, 1, names)
+
+	shown := fieldOf(t, s, 0, "name").Rect
+	undone, err := s.Undo(s.Snapshot().Rev)
+	require.NoError(t, err)
+	assert.Equal(t, []Place{{s.Snapshot().State.Pages[0].ID, &shown}}, undone.Places, "the view can't go to a hidden one")
 }
 
 // LaTeX has no look for a button that is off, not even an empty one, so all of it would go.

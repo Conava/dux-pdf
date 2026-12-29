@@ -135,6 +135,14 @@ func (h *History) stepped(s step) Change {
 	return change
 }
 
+// Stepped is the operation that the undo or redo made just now took back or did again.
+func (h *History) Stepped(action Action) Operation {
+	if action == ActionUndo {
+		return h.steps[h.applied].op
+	}
+	return h.steps[h.applied-1].op
+}
+
 func (h *History) CanUndo() bool { return h.applied > 0 }
 func (h *History) CanRedo() bool { return h.applied < len(h.steps) }
 

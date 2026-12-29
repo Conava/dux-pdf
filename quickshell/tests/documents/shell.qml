@@ -5,6 +5,8 @@ import qs.DCommon.Common
 import qs.Modules
 import qs.Modules.Dialogs
 import qs.Modules.Edit
+import qs.Modules.Forms
+import qs.Modules.Pages
 import qs.Modules.Search
 import qs.Modules.Sidebar
 import qs.Modules.View
@@ -1925,8 +1927,325 @@ ShellRoot {
                     disk("d1");
                 }, () => bar() !== null, () => placeInWindow() === kept, () => {
                     find(item => item.objectName === "changed-dismiss").click();
-                }, () => bar() === null && placeInWindow() === kept]
+                }, () => bar() === null && placeInWindow() === kept],
+            "undo and redo go to their change when it is out of view": [() => {
+                    openLong(9);
+                    readAt("a5", 0);
+                    stepBack("doc.undo", [placeOn("a1", [50, 600, 200, 12])]);
+                }, () => inSight("a1", [50, 600, 200, 12]), () => {
+                    stepBack("doc.redo", [placeOn("a6", null)]);
+                }, () => atTopOf("a6"), () => {
+                    // the message about a change of pages takes it back too
+                    readAt("a2", 0);
+                    Documents.current.undoStep(Documents.current.rev);
+                    answerStep("doc.undo", [placeOn("a8", null)]);
+                }, () => atTopOf("a8"), () => {
+                    readAt("a3", 0);
+                    stepBack("doc.undo", [placeOn("a3", [50, 700, 200, 12])]);
+                }, () => inSight("a3", [50, 700, 200, 12])],
+            "a step on the way to the change before goes to its own": [() => {
+                    openLong(9);
+                    readAt("a3", 0);
+                    stepBack("doc.undo", [placeOn("a2", [50, 100, 200, 12])]);
+                    undoComment([placeOn("a3", [50, 300, 200, 12])]);
+                }, () => inSight("a3", [50, 300, 200, 12]), aWhile, () => {
+                    eq("still in view", inSight("a3", [50, 300, 200, 12]), true);
+                }],
+            "a step while a key turns the page is shown as well": [() => {
+                    openLong(9);
+                    readAt("a3", 0);
+                    changed(2);
+                    find(item => item instanceof PageTravel).turn(1);
+                    undoComment([placeOn("a3", [50, 100, 200, 12])]);
+                }, () => inSight("a3", [50, 100, 200, 12]), aWhile, () => {
+                    eq("still in view", inSight("a3", [50, 100, 200, 12]), true);
+                }],
+            "the view stays when a step changes something in it or nothing on the pages": [() => {
+                    openLong(9);
+                    readAt("a5", 100);
+                    kept = pagesOf().scrollY;
+                    stepBack("doc.undo", [placeOn("a5", [50, 200, 200, 12])]);
+                    stepBack("doc.redo", [placeOn("a1", null), placeOn("a5", null)]);
+                    stepBack("doc.undo", [placeOn("a5", null)]);
+                    stepBack("doc.redo", []);
+                    stepBack("doc.undo", [placeOn("gone", null)]);
+                    stepBack("doc.undo", undefined);
+                }, aWhile, () => {
+                    eq("place", pagesOf().scrollY, kept);
+                }],
+            "a step that is answered in another tab moves nothing there": [() => {
+                    openLong(9);
+                    Documents.current.undo();
+                    eq("nothing to undo yet", sent("doc.undo").length, 0);
+                    changed(2);
+                    Documents.current.undo();
+                    Documents.open(["/b.pdf"]);
+                    reply("doc.open", state(1, {
+                        "docId": "d2",
+                        "path": "/b.pdf",
+                        "pages": long(9, "a")
+                    }));
+                    readAt("a5", 0);
+                    kept = pagesOf().scrollY;
+                    answerStep("doc.undo", [placeOn("a1", null)]);
+                }, aWhile, () => {
+                    eq("place", [Documents.current.docId, pagesOf().scrollY], ["d2", kept]);
+                }],
+            "strokes that are taken back and drawn again are shown": [() => {
+                    openLong(9);
+                    EditState.startStroke("a1", 100, 100);
+                    EditState.growStroke(200, 200, 0);
+                    EditState.endStroke();
+                    readAt("a5", 0);
+                    window.run("undo");
+                }, () => inSight("a1", [100, 100, 100, 100]), () => {
+                    readAt("a5", 0);
+                    window.run("redo");
+                }, () => inSight("a1", [100, 100, 100, 100]), () => {
+                    EditState.takeBack();
+                }],
+            "the overview goes to the change, and the pages below it stay": [() => {
+                    openLong(60);
+                    readAt("a3", 0);
+                    kept = pagesOf().scrollY;
+                    window.gridOpen = true;
+                }, () => cellInSight("a3"), () => {
+                    stepBack("doc.undo", [placeOn("a55", null)]);
+                }, () => cellInSight("a55"), () => {
+                    stepBack("doc.redo", [placeOn("a1", null), placeOn("a55", null)]);
+                }, aWhile, () => {
+                    eq("one that can be seen is enough", cellInSight("a55"), true);
+                    stepBack("doc.redo", [placeOn("a1", [50, 100, 200, 12])]);
+                }, () => cellInSight("a1"), () => {
+                    window.closeGrid();
+                    eq("place", pagesOf().scrollY, kept);
+                }],
+            "a refused drawing that is given up is shown": [() => {
+                    openLong(9);
+                    EditState.startStroke("a1", 100, 100);
+                    EditState.growStroke(200, 200, 0);
+                    EditState.endStroke();
+                    EditState.drawing.refused = true;
+                    readAt("a5", 0);
+                    window.run("undo");
+                    eq("it is gone", EditState.drawing, null);
+                }, () => inSight("a1", [100, 100, 100, 100])],
+            "a part of a page is enough to see that it changed, a sliver isn't": [() => {
+                    openLong(9);
+                    readAt("a5", 500);
+                    kept = pagesOf().scrollY;
+                    stepBack("doc.undo", [placeOn("a5", null)]);
+                }, aWhile, () => {
+                    eq("a part", pagesOf().scrollY, kept);
+                    readAt("a5", 750);
+                    stepBack("doc.redo", [placeOn("a5", null)]);
+                }, () => atTopOf("a5")],
+            "a change behind the tools is brought out from under them": [() => openLong(9), () => pagesOf().bottomReserve > 0, () => {
+                    const view = pagesOf();
+                    readAt("a5", 0);
+                    const middle = view.viewHeight - view.bottomReserve * view.pixelRatio / 2;
+                    kept = [50, (middle - view.pageGap) / view.pageScale - 6, 200, 12];
+                    eq("behind them at first", inSight("a5", kept), false);
+                    stepBack("doc.undo", [placeOn("a5", kept)]);
+                }, () => inSight("a5", kept)],
+            "an answer moves no page under a stroke": staysDuring(() => {
+                EditState.startStroke("a5", 100, 100);
+                EditState.growStroke(200, 200, 0);
+            }, () => EditState.takeBack()),
+            "an answer moves no page under an annotation that is dragged": staysDuring(() => EditState.hold(Object.assign({}, note, {
+                    "page": "a5"
+                }), ""), () => EditState.held = null),
+            "an answer moves no page under an open form field": staysDuring(() => FormState.open("a5", {
+                    "id": "f1",
+                    "type": "text",
+                    "values": []
+                }, null), () => FormState.current = null),
+            "an answer moves no page under a comment that is being typed": staysDuring(() => typeInCard("commentField", "a5"), () => EditState.card.fill()),
+            "an answer moves no page under a reply that is being typed": staysDuring(() => typeInCard("replyField", "a5"), () => EditState.card.replies.put("n1", null)),
+            "an answer moves no page under a reply that is being changed": staysDuring(() => changeReply("a5", "Changed"), () => EditState.card.replies.put("r1", null)),
+            "undo shows its change although the comment it sent keeps the keyboard": [() => {
+                    openLong(9);
+                    changed(2);
+                    readAt("a1", 0);
+                    typeInCard("commentField", "a1");
+                    readAt("a5", 0);
+                    Documents.current.undo();
+                    eq("sent first", methods().filter(method => ["doc.edit", "doc.undo"].includes(method)), ["doc.edit"]);
+                    changed(3);
+                    reply("doc.edit", {
+                        "ok": true,
+                        "rev": 3
+                    });
+                    eq("the keyboard", focused(find(item => item.objectName === "commentField")), true);
+                    answerStep("doc.undo", [placeOn("a1", [50, 50, 20, 20])]);
+                }, () => inSight("a1", [50, 50, 20, 20])],
+            "a card in which nothing was typed holds no page": [() => {
+                    openLong(9);
+                    readAt("a5", 0);
+                    typeInCard("replyField", "a5");
+                    find(item => item.objectName === "replyField").text = "";
+                    eq("the keyboard", focused(find(item => item.objectName === "replyField")), true);
+                    stepBack("doc.undo", [placeOn("a1", null)]);
+                }, () => atTopOf("a1"), () => {
+                    readAt("a5", 0);
+                    changeReply("a5", "Reply");
+                }, () => EditState.card.isTyping(), () => {
+                    stepBack("doc.undo", [placeOn("a1", null)]);
+                }, () => atTopOf("a1"), () => EditState.card.replies.put("r1", null)],
+            "the Undo of a message moves no page under a text box that is being typed": [() => {
+                    openLong(9);
+                    changed(2);
+                    readAt("a5", 0);
+                    EditState.typeNew("a5", [100, 100], [100, 100]);
+                }, () => window.contentItem.Window.activeFocusItem instanceof TextEdit, aWhile, () => {
+                    kept = pagesOf().scrollY;
+                    Documents.current.undoStep(2);
+                    answerStep("doc.undo", [placeOn("a1", null)]);
+                }, aWhile, () => {
+                    eq("place", pagesOf().scrollY, kept);
+                }],
+            "an answer moves nothing in the overview while something is dragged there": [() => {
+                    openLong(60);
+                    window.gridOpen = true;
+                }, () => cellInSight("a1"), () => {
+                    overview().beginDrag("a1");
+                    stepBack("doc.undo", [placeOn("a55", null)]);
+                }, aWhile, () => {
+                    eq("a page", cellInSight("a1"), true);
+                    overview().dismiss();
+                    overview().makeRoom(Qt.point(100, 100));
+                    stepBack("doc.undo", [placeOn("a55", null)]);
+                }, aWhile, () => {
+                    eq("a file from outside", cellInSight("a2"), true);
+                    overview().closeRoom();
+                    stepBack("doc.undo", [placeOn("a55", null)]);
+                }, () => cellInSight("a55")]
         })
+
+    // begin comes between the key and the answer
+    function staysDuring(begin: var, end: var): var {
+        return [() => {
+                openLong(9);
+                changed(2);
+                readAt("a5", 0);
+                Documents.current.undo();
+                begin();
+            }, aWhile, () => {
+                kept = pagesOf().scrollY;
+                answerStep("doc.undo", [placeOn("a1", null)]);
+            }, aWhile, () => {
+                eq("place", pagesOf().scrollY, kept);
+                end();
+            }];
+    }
+
+    function typeInCard(name: string, page: string): void {
+        EditState.card.show(Object.assign({}, note, {
+            "page": page,
+            "text": "Comment"
+        }), true);
+        const field = find(item => item.objectName === name);
+        field.forceActiveFocus();
+        field.text = "abc";
+    }
+
+    function changeReply(page: string, text: string): void {
+        const comment = Object.assign({}, note, {
+            "page": page,
+            "text": "Comment"
+        });
+        const answered = Object.assign({}, comment, {
+            "id": "r1",
+            "parent": "n1",
+            "text": "Reply"
+        });
+        EditState.card.show(comment, false);
+        EditState.card.takeThread([comment, answered]);
+        EditState.card.replies.type(Documents.current, answered, true, text);
+    }
+
+    function overview(): PageGrid {
+        return find(item => item instanceof PageGrid) as PageGrid;
+    }
+
+    function placeOn(page: string, rect: var): var {
+        return rect ? {
+            "page": page,
+            "rect": rect
+        } : {
+            "page": page
+        };
+    }
+
+    function readAt(page: string, y: real): void {
+        pagesOf().zoomTo(1);
+        pagesOf().scrollToPage(page, y);
+    }
+
+    function changed(rev: int): void {
+        const document = Documents.current;
+        Backend.handlers.doc(state(rev, {
+            "docId": document.docId,
+            "path": document.path,
+            "canRedo": true,
+            "pages": document.pages.map(page => page.slice())
+        }));
+    }
+
+    // It changes no page, so the view goes on moving.
+    function undoComment(places: var): void {
+        const rev = Documents.current.rev + 1;
+        Documents.current.undo();
+        Backend.handlers.doc(state(rev, {
+            "pages": undefined
+        }));
+        reply("doc.undo", {
+            "ok": true,
+            "rev": rev,
+            "places": places
+        });
+    }
+
+    function answerStep(method: string, places: var): void {
+        const rev = Documents.current.rev + 1;
+        if (Documents.current.docId === "d1")
+            changed(rev);
+        reply(method, {
+            "ok": true,
+            "rev": rev,
+            "places": places
+        });
+    }
+
+    function stepBack(method: string, places: var): void {
+        changed(Documents.current.rev + 1);
+        if (method === "doc.undo")
+            Documents.current.undo();
+        else
+            Documents.current.redo();
+        answerStep(method, places);
+    }
+
+    function inSight(page: string, rect: var): bool {
+        const view = pagesOf();
+        const top = view.geometry.tops[view.indexById[page]] + rect[1] * view.pageScale;
+        return top >= view.scrollY && top + rect[3] * view.pageScale <= view.scrollY + view.viewHeight - view.bottomReserve * view.pixelRatio;
+    }
+
+    function atTopOf(page: string): bool {
+        const view = pagesOf();
+        return view.scrollY === view.geometry.tops[view.indexById[page]] - view.pageGap;
+    }
+
+    function cellInSight(page: string): bool {
+        const grid = overview();
+        const cell = find(item => item.pageId === page && item.presence !== undefined);
+        if (!grid || !cell)
+            return false;
+        const top = cell.mapToItem(grid, 0, 0).y;
+        return top >= 0 && top + cell.height <= grid.height;
+    }
+
     readonly property MainWindow window: windowLoader.item as MainWindow
     readonly property var textBox: ({
             "id": "t1",

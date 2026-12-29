@@ -232,6 +232,22 @@ FocusScope {
             scrollTo(y);
     }
 
+    // Goes to the first of the places, unless one of them can be seen already.
+    function showPlaces(places: var): void {
+        // what is under the pointer stays there
+        if (dragging || mouse.pressed || dropAt >= 0)
+            return;
+        const from = scrolling.running ? scrolling.to : flickable.contentY;
+        const to = from + flickable.height - dock.height - Style.spacingL;
+        const seen = places.some(place => {
+            const slot = slots[place.page];
+            const middle = slot === undefined ? -1 : slotY(slot) + cellHeight / 2;
+            return middle >= from && middle <= to;
+        });
+        if (!seen)
+            reveal(places[0].page);
+    }
+
     function showFirst(): void {
         if (placed || !entries[current] || flickable.height < 1)
             return;
