@@ -16,10 +16,10 @@ DButton {
     horizontalPadding: compact ? 0 : Style.spacingM
     iconName: "edit"
     text: compact ? "" : I18n.tr("Edit", "button that switches to edit mode")
-    variant: on ? "filled" : "text"
+    variant: on ? "filled" : "tonal"
     shape: on ? "square" : "round"
-    backgroundColor: on ? Style.primary : "transparent"
-    textColor: on ? Style.onPrimary : Style.onSurfaceVariant
+    backgroundColor: on ? Style.primary : Style.secondaryContainer
+    textColor: on ? Style.onPrimary : Style.onSecondaryContainer
     tooltipText: Shortcuts.hint(I18n.tr("Edit", "button that switches to edit mode"), "edit")
 
     Accessible.name: I18n.tr("Edit", "button that switches to edit mode")

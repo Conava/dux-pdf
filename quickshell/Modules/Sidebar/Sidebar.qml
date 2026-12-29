@@ -66,7 +66,7 @@ Item {
         id: segments
 
         anchors.top: parent.top
-        anchors.topMargin: Style.spacingXS
+        anchors.topMargin: Style.spacingM
         anchors.left: parent.left
         anchors.leftMargin: Style.spacingM
         width: parent.width - 2 * Style.spacingM
@@ -102,7 +102,7 @@ Item {
 
     Item {
         anchors.top: segments.bottom
-        anchors.topMargin: Style.spacingS
+        anchors.topMargin: Style.spacingM
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
