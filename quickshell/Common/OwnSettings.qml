@@ -15,6 +15,7 @@ Singleton {
 
     readonly property string author: _value("author")
     readonly property string openIn: _value("openIn")
+    readonly property string fit: _value("fit")
     readonly property string theme: _value("theme")
     readonly property string colorSource: _value("colorSource")
     readonly property string preset: _value("preset")

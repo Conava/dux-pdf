@@ -280,7 +280,7 @@ func TestRelativePathsAreNotRemembered(t *testing.T) {
 
 	m.RecentAdd("a.pdf")
 	m.SetPosition("a.pdf", Position{Zoom: 1})
-	assert.False(t, m.SetPagePosition("d1", "p1", 1, 1), "nobody says yet which file a page is in")
+	assert.False(t, m.SetPagePosition("d1", "p1", 1, 1, ""), "nobody says yet which file a page is in")
 
 	assert.NoFileExists(t, filepath.Join(dataHome, "recently-used.xbel"))
 	_, ok := m.Position("a.pdf")

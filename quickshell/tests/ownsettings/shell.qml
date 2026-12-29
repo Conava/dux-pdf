@@ -145,10 +145,11 @@ ShellRoot {
                             "spring": -1,
                             "ripple": 0,
                             "author": ["Ada"],
-                            "openIn": "window"
+                            "openIn": "window",
+                            "fit": "none"
                         }),
-                    "get": () => [OwnSettings.openIn, OwnSettings.author, OwnSettings.isDefault(["theme", "colorSource", "preset", "font", "fontWeight", "fontScale", "corners", "radius", "motion", "reduceMotion", "duration", "spring", "ripple", "author"]), look()],
-                    "want": ["window", "Account", true, byDefault]
+                    "get": () => [OwnSettings.openIn, OwnSettings.fit, OwnSettings.author, OwnSettings.isDefault(["theme", "colorSource", "preset", "font", "fontWeight", "fontScale", "corners", "radius", "motion", "reduceMotion", "duration", "spring", "ripple", "author"]), look()],
+                    "want": ["window", "page", "Account", true, byDefault]
                 },
                 {
                     "at": "damaged, it keeps what it had",
@@ -167,10 +168,11 @@ ShellRoot {
                 {
                     "at": "mended",
                     "do": () => write(config, {
-                            "openIn": "tab"
+                            "openIn": "tab",
+                            "fit": "width"
                         }),
-                    "get": () => OwnSettings.openIn,
-                    "want": "tab"
+                    "get": () => [OwnSettings.openIn, OwnSettings.fit],
+                    "want": ["tab", "width"]
                 }
             ],
             "Auto follows the shell, which comes and goes": [

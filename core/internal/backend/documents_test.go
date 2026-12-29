@@ -301,7 +301,12 @@ func readingGoesOnWhereItStopped(t *testing.T, b *Backend) {
 
 	again := call(t, b, "doc.open", map[string]any{"path": path})
 	assert.NotEqual(t, opened["docId"], again["docId"])
-	assert.Equal(t, map[string]any{"page": pageID(again, 3), "y": 120.5, "zoom": 1.25}, again["position"])
+	assert.Equal(t, map[string]any{"page": pageID(again, 3), "y": 120.5, "zoom": 1.25}, again["position"], "no fit was said")
+	fitted := map[string]any{"docId": again["docId"], "page": pageID(again, 3), "y": 120.5, "zoom": 1.25, "fit": "page"}
+	require.Equal(t, true, call(t, b, "position.set", fitted)["ok"])
+	require.Equal(t, true, call(t, b, "doc.close", map[string]any{"docId": again["docId"]})["ok"])
+	third := call(t, b, "doc.open", map[string]any{"path": path})
+	assert.Equal(t, map[string]any{"page": pageID(third, 3), "y": 120.5, "zoom": 1.25, "fit": "page"}, third["position"])
 	await.Until(t, func() bool {
 		for _, item := range call(t, b, "recent.list", nil)["items"].([]any) {
 			if item.(map[string]any)["path"] == path {
@@ -457,7 +462,7 @@ func settingsAreReadAndChanged(t *testing.T, b *Backend) {
 
 func everySettingIsCheckedAndStored(t *testing.T, b *Backend) {
 	defaults := map[string]any{
-		"openIn": "tab", "theme": "auto", "colorSource": "auto", "preset": "purple", "font": "auto", "fontWeight": 400.0, "fontScale": 1.0,
+		"openIn": "tab", "fit": "page", "theme": "auto", "colorSource": "auto", "preset": "purple", "font": "auto", "fontWeight": 400.0, "fontScale": 1.0,
 		"corners": "auto", "radius": 50.0, "motion": "auto", "reduceMotion": false, "duration": 2.0, "spring": 1.0, "ripple": true,
 	}
 	file := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "dpdf", "config.json")
@@ -484,7 +489,7 @@ func everySettingIsCheckedAndStored(t *testing.T, b *Backend) {
 	assert.JSONEq(t, `{"future":[1]}`, stored(), "a default isn't stored")
 
 	chosen := map[string]any{
-		"openIn": "window", "theme": "dark", "colorSource": "preset", "preset": "monochrome", "font": "builtin", "fontWeight": 900.0, "fontScale": 0.75,
+		"openIn": "window", "fit": "width", "theme": "dark", "colorSource": "preset", "preset": "monochrome", "font": "builtin", "fontWeight": 900.0, "fontScale": 0.75,
 		"corners": "custom", "radius": 0.0, "motion": "custom", "reduceMotion": true, "duration": -1.0, "spring": 2.0, "ripple": false,
 	}
 	require.Equal(t, true, call(t, b, "settings.set", chosen)["ok"])
@@ -492,7 +497,7 @@ func everySettingIsCheckedAndStored(t *testing.T, b *Backend) {
 	before := stored()
 
 	for name, wrong := range map[string][]any{
-		"author": {3, nil, []any{"Ada"}}, "openIn": {3, "elsewhere"}, "theme": {"", "Dark", true}, "colorSource": {"shell"}, "preset": {"mauve", nil},
+		"author": {3, nil, []any{"Ada"}}, "openIn": {3, "elsewhere"}, "fit": {"none", 1}, "theme": {"", "Dark", true}, "colorSource": {"shell"}, "preset": {"mauve", nil},
 		"font": {"custom"}, "fontWeight": {99, 901, 450.5, "400"}, "fontScale": {0.74, 1.51, "1"}, "corners": {true}, "radius": {-1, 101, 0.5, "50"},
 		"motion": {"off"}, "reduceMotion": {0, "true", nil}, "duration": {-2, 5, 1.5}, "spring": {-1, 3}, "ripple": {1}, "opacity": {1},
 	} {

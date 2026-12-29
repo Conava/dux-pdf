@@ -100,6 +100,9 @@ kill "$APP"
 wait_until "the first start to end" 10 eval '! kill -0 $APP 2>/dev/null'
 sed -i '$d' "$W/tree/shell.qml"
 printf '\n    AnnotateProbe {\n        window: windowLoader.item\n    }\n}\n' >>"$W/tree/shell.qml"
+# the points clicked and dragged lie where they do at fit width
+mkdir -p "$W/config/dpdf"
+echo '{"fit":"width"}' >"$W/config/dpdf/config.json"
 start_app
 probe() { DPDF_LOG_LEVEL=warn dpdf qs ipc -p "$W/tree" call annotate "$@"; }
 wait_until "the probe" 10 eval '[ "$(probe ready)" = 1 ]'

@@ -7,7 +7,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const source = fs.readFileSync(path.join(__dirname, "../Common/PageGeometry.js"), "utf8").replace(/^\.pragma library$/m, "");
-const G = vm.runInNewContext(source + "\n;({ layout, visible, tilesIn, pageNear, wants, zoomAt, usualSize, fitScale, maxScale, sideways, pageStep, zoomPart })");
+const G = vm.runInNewContext(source + "\n;({ layout, visible, tilesIn, pageNear, wants, zoomAt, usualSize, fitScale, maxScale, sideways, pageStep, zoomPart, fitOf })");
 // Arrays of another context have other prototypes, which strict comparison counts as different.
 const same = (got, want, name) => assert.deepEqual(JSON.parse(JSON.stringify(got)), want, name);
 
@@ -163,4 +163,17 @@ test("a zoom keeps places in step with the scale", () => {
     same(G.zoomPart(1, 4, 0.5), { zoom: 2, moved: 1 / 3 });
     same(G.zoomPart(0.7, 1.3, 1), { zoom: 1.3, moved: 1 });
     same(G.zoomPart(2, 2, 0.25), { zoom: 2, moved: 0.25 }, "without a change of scale the time counts");
+});
+
+test("a document opens at the fit of its place, or else the one chosen last", () => {
+    for (const [place, want, name] of [
+        [null, "page", "without a place, the chosen one"],
+        [{ "fit": "width", "zoom": 3 }, "width", "a place at fit width"],
+        [{ "fit": "page", "zoom": 3 }, "page", "a place at fit page"],
+        [{ "fit": "none", "zoom": 1.5 }, "", "a chosen zoom, though it is the full width"],
+        [{ "fit": "", "zoom": 1.51 }, "width", "an older place about as wide as the view"],
+        [{ "fit": "", "zoom": 1.2 }, "", "an older place at another zoom"],
+    ])
+        assert.equal(G.fitOf(place, 1.5, "page"), want, name);
+    assert.equal(G.fitOf(null, 1.5, "width"), "width");
 });

@@ -44,6 +44,34 @@ func TestPositionsSurviveARestart(t *testing.T) {
 	assert.Equal(t, 2, strings.Count(string(data), `"path"`), "one entry for each path: %s", data)
 }
 
+// Older versions wrote no fit, and only the three known ones are stored.
+func TestAPositionSaysWhichFitItHad(t *testing.T) {
+	sandbox(t)
+	require.NoError(t, os.MkdirAll(filepath.Dir(positionsFile()), 0o700))
+	require.NoError(t, os.WriteFile(positionsFile(),
+		[]byte(`{"entries":[{"path":"file:///old.pdf","page":1,"y":2,"zoom":1.5}]}`), 0o600))
+	m := newModule(t)
+	stored := map[string]Position{}
+	for _, fit := range []string{"width", "page", "none", "sideways"} {
+		m.SetPosition("/"+fit+".pdf", Position{Page: 1, Zoom: 2, Fit: fit})
+	}
+	m.Close()
+
+	again := newModule(t)
+	for _, name := range []string{"old", "width", "page", "none", "sideways"} {
+		got, ok := again.Position("/" + name + ".pdf")
+		require.True(t, ok, name)
+		stored[name] = got
+	}
+	assert.Equal(t, map[string]Position{
+		"old":      {Page: 1, Y: 2, Zoom: 1.5},
+		"width":    {Page: 1, Zoom: 2, Fit: "width"},
+		"page":     {Page: 1, Zoom: 2, Fit: "page"},
+		"none":     {Page: 1, Zoom: 2, Fit: "none"},
+		"sideways": {Page: 1, Zoom: 2},
+	}, stored)
+}
+
 func TestPositionsKeepTheNewest500(t *testing.T) {
 	sandbox(t)
 	m := newModule(t)

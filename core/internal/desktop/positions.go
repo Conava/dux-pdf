@@ -28,6 +28,9 @@ type Position struct {
 	Page int     `json:"page"`
 	Y    float64 `json:"y"`
 	Zoom float64 `json:"zoom"`
+	// Fit is "width" or "page" when the zoom followed the window, "none" for a chosen zoom, and empty in entries of
+	// older versions.
+	Fit string `json:"fit,omitempty"`
 }
 
 // On disk Path is a file URI, because JSON would replace bytes that are not UTF-8.
@@ -175,6 +178,9 @@ func (m *Module) SetPosition(path string, at Position) {
 	}
 	if at.Page < 0 || !(at.Zoom > 0) || math.IsInf(at.Zoom, 0) || math.IsNaN(at.Y) || math.IsInf(at.Y, 0) {
 		return
+	}
+	if at.Fit != "width" && at.Fit != "page" && at.Fit != "none" {
+		at.Fit = ""
 	}
 	m.positions.queue(savedPosition{Path: filepath.Clean(path), Position: at})
 }

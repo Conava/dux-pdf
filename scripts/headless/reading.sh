@@ -520,7 +520,10 @@ theme false
 open_pdf "$W/pdfs/few-larger.pdf"
 wait_rested
 gap=$(probe get pageView pageGap)
-expect "a document opens at the width of most pages" [ "$(probe get pageView geometry.widths.1)" = $(($(probe get pageView viewWidth) - 2 * gap)) ]
+expect "a document opens with a page of the size most have whole" [ "$(probe get pageView geometry.heights.1)" = $(($(probe get pageView viewHeight) - 2 * gap)) ]
+ask fit width
+wait_rested
+expect "fit width goes by the size most pages have" [ "$(probe get pageView geometry.widths.1)" = $(($(probe get pageView viewWidth) - 2 * gap)) ]
 # so large that page 5 lies in the middle of the view at every scale
 ask zoom 300
 ask scrollTo 5

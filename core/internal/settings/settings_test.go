@@ -130,6 +130,17 @@ func TestWindowsDontUndoEachOthersSettings(t *testing.T) {
 	assert.Equal(t, Tab, one.OpenIn())
 }
 
+func TestTheFitChosenLastIsKept(t *testing.T) {
+	path := sandbox(t, "")
+	assert.Equal(t, "page", (&Store{}).All()["fit"])
+	require.NoError(t, (&Store{}).Set(map[string]any{"fit": "width"}))
+	assert.Equal(t, "width", (&Store{}).All()["fit"])
+	assert.Error(t, (&Store{}).Set(map[string]any{"fit": "none"}), "a percentage is not a fit")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"fit":"width"}`, string(data))
+}
+
 func TestSettingsStoredAtTheSameMomentAllArrive(t *testing.T) {
 	sandbox(t, "")
 	reader := &Store{}

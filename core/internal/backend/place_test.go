@@ -20,13 +20,13 @@ func TestClosingADocumentKeepsThePlaceItIsGiven(t *testing.T) {
 	changed := events(t, b, "recent")
 
 	closed := call(t, b, "doc.close", map[string]any{"docId": opened["docId"], "place": map[string]any{
-		"page": pageID(opened, 3), "y": 12.0, "zoom": 1.25,
+		"page": pageID(opened, 3), "y": 12.0, "zoom": 1.25, "fit": "page",
 	}})
 
 	require.Equal(t, true, closed["ok"], closed)
 	at, ok := previewsOf(t, b).desk.Position(path)
 	require.True(t, ok)
-	assert.Equal(t, desktop.Position{Page: 3, Y: 12, Zoom: 1.25}, at)
+	assert.Equal(t, desktop.Position{Page: 3, Y: 12, Zoom: 1.25, Fit: "page"}, at)
 	await.Next(t, changed, "word that the list changed")
 }
 
@@ -41,11 +41,11 @@ func TestQuittingKeepsThePlaceItIsGiven(t *testing.T) {
 	}
 
 	quit := call(t, b, "ui.quit", map[string]any{"confirmed": true, "places": []any{map[string]any{
-		"docId": opened["docId"], "page": pageID(opened, 2), "y": 3.0, "zoom": 2.0,
+		"docId": opened["docId"], "page": pageID(opened, 2), "y": 3.0, "zoom": 2.0, "fit": "width",
 	}}})
 
 	require.Equal(t, true, quit["ok"], quit)
-	assert.Equal(t, desktop.Position{Page: 2, Y: 3, Zoom: 2}, await.Next(t, saved, "the end of the app"))
+	assert.Equal(t, desktop.Position{Page: 2, Y: 3, Zoom: 2, Fit: "width"}, await.Next(t, saved, "the end of the app"))
 }
 
 // Another window holding the list keeps the file from being added, for as long as it likes.

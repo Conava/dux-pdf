@@ -14,6 +14,7 @@ import qs.Modules.Sidebar
 import qs.Modules.View
 import qs.Services
 import qs.Widgets
+import "../Common/PageGeometry.js" as Geometry
 
 FloatingWindow {
     id: window
@@ -109,16 +110,18 @@ FloatingWindow {
         if (!document || document.closed || pageView.pages.length === 0 || pageView.viewHeight < 1)
             return;
         const top = pageView.mapToPage(pageView.currentPageId, Qt.point(0, pageView.pageGap / pageView.pixelRatio));
+        const fit = pageView.fitMode || "none";
         document.place = {
             "page": pageView.currentPage,
             "y": top.y,
             "zoom": pageView.zoom,
-            "fit": pageView.fitMode
+            "fit": fit
         };
         document.sentPlace = {
             "page": pageView.currentPageId,
             "y": top.y,
-            "zoom": pageView.zoom
+            "zoom": pageView.zoom,
+            "fit": fit
         };
         document.request("position.set", Object.assign({}, document.sentPlace), null);
     }
@@ -135,16 +138,14 @@ FloatingWindow {
     }
 
     function restorePlace(): void {
-        pageView.fitMode = "width";
         const place = shownDocument?.place;
+        const fit = Geometry.fitOf(place, pageView.scaleToFit("width", "") / pageView.fullScale, OwnSettings.fit);
+        if (fit !== "")
+            pageView.fitMode = fit;
+        else
+            pageView.zoomTo(place.zoom);
         if (!place)
             return;
-        // Files only remember a zoom. One as good as the full width goes on following the window.
-        const nearFit = Math.abs(place.zoom / pageView.zoom - 1) < 0.01;
-        if (place.fit !== "")
-            pageView.fitMode = place.fit;
-        else if (!nearFit)
-            pageView.zoomTo(place.zoom);
         const page = pageView.pages[place.page];
         if (page)
             pageView.scrollToPage(page[0], place.y);
@@ -153,8 +154,11 @@ FloatingWindow {
     function closeDocument(document: PdfDocument): void {
         if (!document)
             return;
-        if (document === shownDocument)
+        if (document === shownDocument) {
+            // a fit is only known once the zoom is there
+            travel.finishZoom();
             rememberPlace();
+        }
         if (quitting)
             stay();
         finishTyping();
@@ -225,6 +229,7 @@ FloatingWindow {
     }
 
     function quit(dropped: var): void {
+        travel.finishZoom();
         rememberPlace();
         visible = false;
         SessionData.flush();
@@ -797,17 +802,27 @@ FloatingWindow {
                         view: pageView
                     }
 
+                    // Organize takes the dock away, so the room for it stays until the dock is back.
+                    Binding {
+                        target: pageView
+                        property: "bottomReserve"
+                        value: stage.reserve
+                        when: !window.gridOpen && (stage.reserve > 0 || !(window.shownDocument?.editing ?? false))
+                        restoreMode: Binding.RestoreNone
+                    }
+
                     PageView {
                         id: pageView
 
                         objectName: "pageView"
-                        bottomReserve: stage.reserve
                         anchors.fill: parent
                         visible: !window.gridOpen
                         document: window.shownDocument
                         suspended: window.suspended || window.switching || window.reloading || window.gridOpen
                         onScrollYChanged: placeTimer.restart()
                         onZoomChanged: placeTimer.restart()
+                        // a fit can change at the same zoom
+                        onFitModeChanged: placeTimer.restart()
                         // let go of while it still has its document, or the bindings warn when the window closes
                         Component.onDestruction: EditState.view = null
                     }

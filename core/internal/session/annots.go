@@ -655,7 +655,11 @@ func (s *Session) Document() map[string]any {
 		answer["editBlock"] = "permissions"
 	}
 	if at := s.position; at != nil && at.Page < len(s.history.State().Pages) {
-		answer["position"] = map[string]any{"page": s.history.State().Pages[at.Page].ID, "y": at.Y, "zoom": at.Zoom}
+		position := map[string]any{"page": s.history.State().Pages[at.Page].ID, "y": at.Y, "zoom": at.Zoom}
+		if at.Fit != "" {
+			position["fit"] = at.Fit
+		}
+		answer["position"] = position
 	}
 	return answer
 }

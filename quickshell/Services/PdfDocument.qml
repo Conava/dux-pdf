@@ -142,7 +142,7 @@ QtObject {
                 "page": page,
                 "y": position.y,
                 "zoom": position.zoom,
-                "fit": ""
+                "fit": position.fit ?? ""
             };
         stage = "ready";
     }

@@ -10,6 +10,7 @@ const SPEC = {
         read: value => typeof value === "string" ? cleanName(value) : undefined
     },
     openIn: oneOf("tab", "window"),
+    fit: oneOf("page", "width"),
     theme: oneOf("auto", "light", "dark"),
     colorSource: oneOf("auto", "preset"),
     preset: oneOf(...StockTheme.presetNames()),

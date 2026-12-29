@@ -300,7 +300,7 @@ func (m *desktopModule) recentList(_ context.Context, w *ipc.ConnWriter, req ipc
 
 func keepPlace(desk *desktop.Module, docID string, at map[string]any) bool {
 	return desk.SetPagePosition(docID, params.StringOpt(at, "page", ""),
-		params.FloatOpt(at, "y", 0), params.FloatOpt(at, "zoom", 0))
+		params.FloatOpt(at, "y", 0), params.FloatOpt(at, "zoom", 0), params.StringOpt(at, "fit", ""))
 }
 
 func (m *desktopModule) setPosition(_ context.Context, w *ipc.ConnWriter, req ipc.Request, _ *ipc.Subscriber) {

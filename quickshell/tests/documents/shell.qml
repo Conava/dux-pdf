@@ -1817,6 +1817,8 @@ ShellRoot {
             "the pages don't move while the bar comes and goes": [() => {
                     openLong(6);
                     const view = pagesOf();
+                    // at fit page the pages change size with the room they have
+                    view.fitMode = "width";
                     view.scrollToPage("a3", 50);
                     kept = placeInWindow();
                     Backend.handlers.doc(state(2, {

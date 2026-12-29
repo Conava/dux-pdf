@@ -196,6 +196,16 @@ function fitScale(mode, size, viewWidth, viewHeight, margin) {
     return Math.min(across, Math.max(1, viewHeight - 2 * margin) / Math.max(1, size[1]));
 }
 
+// "width", "page" or "" for a zoom. place is where a document was left, chosen the fit for one without.
+function fitOf(place, widthZoom, chosen) {
+    if (!place)
+        return chosen;
+    if (place.fit === "width" || place.fit === "page")
+        return place.fit;
+    // Places of older versions have only a zoom, and one as good as the full width goes on following the window.
+    return place.fit !== "none" && Math.abs(place.zoom / widthZoom - 1) < 0.01 ? "width" : "";
+}
+
 // [least, most] for the left edge of the view. The range grows over a quarter of the view as a page wider than it comes
 // in, so the view is back in the center when that page leaves.
 function sideways(l, top, bottom, margin, viewWidth) {

@@ -31,6 +31,7 @@ var keys = map[string]key{
 		return clean(name), ok
 	}, "a text"},
 	"openIn":       oneOf(Tab, Window),
+	"fit":          oneOf("page", "width"),
 	"theme":        oneOf("auto", "light", "dark"),
 	"colorSource":  oneOf("auto", "preset"),
 	"preset":       oneOf("purple", "blue", "green", "orange", "red", "cyan", "pink", "amber", "coral", "monochrome"),

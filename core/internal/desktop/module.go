@@ -86,7 +86,7 @@ func (m *Module) SetLocator(locate Locator) {
 	m.locate = locate
 }
 
-func (m *Module) SetPagePosition(docID, pageID string, y, zoom float64) bool {
+func (m *Module) SetPagePosition(docID, pageID string, y, zoom float64, fit string) bool {
 	m.mu.Lock()
 	locate := m.locate
 	m.mu.Unlock()
@@ -97,7 +97,7 @@ func (m *Module) SetPagePosition(docID, pageID string, y, zoom float64) bool {
 	if !ok || path == "" {
 		return false
 	}
-	m.SetPosition(path, Position{Page: page, Y: y, Zoom: zoom})
+	m.SetPosition(path, Position{Page: page, Y: y, Zoom: zoom, Fit: fit})
 	m.RecentChanged()
 	return true
 }

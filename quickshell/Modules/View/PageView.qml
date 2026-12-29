@@ -425,10 +425,17 @@ Item {
 
     onGeometryChanged: applyGeometry()
     onSuspendedChanged: refresh()
+    // The reserve only lengthens the scroll range, for the end to come out from under what lies over the view.
     onBottomReserveChanged: {
+        // taken first, as Flickable pulls the view back as soon as its content gets shorter
+        const from = [flickable.contentX, flickable.contentY];
+        const out = scrollY > Math.max(0, fullHeight() - viewHeight);
         flickable.contentHeight = fullHeight() / pixelRatio;
-        if (scrollY > Math.max(0, fullHeight() - viewHeight))
-            scrollTo(scrollX, scrollY);
+        if (!out)
+            return;
+        scrollTo(scrollX, scrollY);
+        if (!Style.reduceMotion && !suspended)
+            glide.startFrom(from[0], from[1]);
     }
     onScrollYChanged: {
         direction = scrollY < lastScrollY ? -1 : 1;

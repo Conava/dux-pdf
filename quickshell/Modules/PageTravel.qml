@@ -1,4 +1,5 @@
 import QtQuick
+import qs.Common
 import qs.DCommon.Common
 import qs.Modules.View
 import "../Common/PageGeometry.js" as Geometry
@@ -116,7 +117,9 @@ Item {
         startZoom(zoom);
     }
 
+    // every way of choosing a fit comes here, and documents without a place open at the last one
     function fit(mode: string): void {
+        OwnSettings.set("fit", mode);
         const page = view.pages[view.currentPage];
         if (!page)
             return;
