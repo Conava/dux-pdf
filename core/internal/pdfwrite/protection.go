@@ -20,6 +20,9 @@ type Report struct {
 	Annots     []int  // entries on each page, unlisted ones like popups and links included
 	Missing    []int  // of these, the ones that are no annotation
 	Shared     []bool // whether the page is in the file at several places, so a change shows at all of them
+	Shown      []Shown
+	Inherits   bool // a page has something from the page tree that it could lose
+	Gaps       bool // a page has entries that lead nowhere, which would cost a copy of it more than them
 	Encryption string
 	Metadata   []StoredMetadata
 }
@@ -37,6 +40,15 @@ func Inspect(ctx context.Context, data source, password string) (Report, error) 
 
 func (f *file) report() (report Report, err error) {
 	report.Annots, report.Missing, report.Shared = make([]int, len(f.pages)), make([]int, len(f.pages)), make([]bool, len(f.pages))
+	report.Shown = make([]Shown, len(f.pages))
+	tree, err := f.branches()
+	if err != nil {
+		return Report{}, err
+	}
+	if report.Inherits, err = tree.inherits(); err != nil {
+		return Report{}, err
+	}
+	counter := counter{tree, map[int]Shown{}, map[int]int{}}
 	places, counted := map[int]int{}, map[int]int{} // counted has the first page that is the same
 	for _, ref := range f.pages {
 		places[ref.ObjectNumber.Value()]++
@@ -44,13 +56,25 @@ func (f *file) report() (report Report, err error) {
 	for page, ref := range f.pages {
 		report.Shared[page] = places[ref.ObjectNumber.Value()] > 1
 		if first, ok := counted[ref.ObjectNumber.Value()]; ok {
-			report.Annots[page], report.Missing[page] = report.Annots[first], report.Missing[first]
+			report.Annots[page], report.Missing[page], report.Shown[page] = report.Annots[first], report.Missing[first], report.Shown[first]
 			continue
 		}
-		_, list, err := f.annots(page)
+		d, list, err := f.annots(page)
 		if err != nil {
 			return Report{}, err
 		}
+		if report.Shown[page], err = counter.shown(d); err != nil {
+			return Report{}, err
+		}
+		_, gaps, err := f.gapless(d)
+		if err != nil {
+			return Report{}, err
+		}
+		dead, err := f.dead(d)
+		if err != nil {
+			return Report{}, err
+		}
+		report.Gaps = report.Gaps || gaps || len(dead) > 0
 		report.Annots[page] = len(list)
 		for _, o := range list {
 			found, err := f.Dereference(o)

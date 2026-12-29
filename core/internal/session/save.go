@@ -27,7 +27,8 @@ const (
 	CodeAccess  = "EACCES"
 	CodeSpace   = "NOSPACE"
 	CodeIO      = "EIO"
-	CodeReopen  = "REOPEN" // what was opened can't be read any more
+	CodeUnbuilt = "UNBUILT" // no right file can be made of the document, wherever it goes
+	CodeReopen  = "REOPEN"  // what was opened can't be read any more
 )
 
 type SaveOptions struct {
@@ -271,13 +272,16 @@ func (s *Session) add(ctx context.Context, state *doc.State, files map[string]*e
 		return nil, err
 	}
 	if written.Rebuilt || written.Signatures != info.Signatures {
-		return nil, newError(CodeIO, "the added part can't be read back")
+		return nil, newError(CodeUnbuilt, "the added part can't be read back")
 	}
 	if err := sameProtection(info, written); err != nil {
 		return nil, err
 	}
 	originals := inspections{s.base: func() (pdfwrite.Report, error) { return original, nil }}
-	return data, s.compare(ctx, state, files, data, originals, result, true)
+	if err := s.compare(ctx, state, files, data, originals, result, true); err != nil {
+		return nil, err
+	}
+	return data, s.complete(ctx, state, files, originals, result)
 }
 
 func (s *Session) rewrite(ctx context.Context, state *doc.State, files map[string]*engine.Source, changes pdfwrite.Changes, edited bool, info engine.DocInfo, removed func(*removal, []byte)) ([]byte, error) {
@@ -305,7 +309,7 @@ func (s *Session) rewrite(ctx context.Context, state *doc.State, files map[strin
 		if base, err = redaction.prepare(ctx, part{s.base, 0}, base, kept); err != nil {
 			return nil, err
 		}
-	} else if info.Encrypted || slices.Contains(kept, false) {
+	} else if info.Encrypted || slices.Contains(kept, false) || s.reorders(state) && loses(originals[s.base]) {
 		base, changes.Metadata, err = s.prepared(ctx, base, pdfwrite.Preparation{Encrypted: info.Encrypted, Kept: kept, TakeMetadata: info.Encrypted})
 		if err != nil {
 			return nil, err
@@ -355,7 +359,7 @@ func (s *Session) rewrite(ctx context.Context, state *doc.State, files map[strin
 	case errors.Is(err, pdfwrite.ErrTooLarge):
 		return nil, tooLarge(err)
 	case err != nil && (edited || len(origins)+len(changes.Metadata) > 0):
-		return nil, newError(CodeIO, "add the changes: %v", err)
+		return nil, newError(CodeUnbuilt, "add the changes: %v", err)
 	case err != nil:
 		log.Warnf("%s is saved without a new date of change: %v", s.ID, err)
 		data = pages
@@ -392,6 +396,15 @@ func (s *Session) rewrite(ctx context.Context, state *doc.State, files map[strin
 	if err := s.compare(ctx, state, files, data, originals, result, true); err != nil {
 		return data, err
 	}
+	if redaction != nil {
+		result = func() (pdfwrite.Report, error) { return redaction.report, nil }
+	}
+	if _, err := result(); err != nil && s.reorders(state) {
+		return data, newError(CodeUnbuilt, "nobody can tell whether all pages kept their content: %v", err)
+	}
+	if err := s.complete(ctx, state, files, originals, result); err != nil {
+		return data, err
+	}
 	return data, proving()
 }
 
@@ -422,6 +435,25 @@ func (s *Session) imported(state *doc.State) []bool {
 	return imported
 }
 
+// reorders says whether a page is at another place among the others of the file, or one of another file is among them.
+func (s *Session) reorders(state *doc.State) bool {
+	last := -1
+	for i, imported := range s.imported(state) {
+		if imported || state.Pages[i].Index < last {
+			return true
+		}
+		last = state.Pages[i].Index
+	}
+	return false
+}
+
+// loses says whether PDFium would take something from pages of a file whose order changes. When only PDFium can read the
+// file nobody knows.
+func loses(original inspection) bool {
+	report, err := original()
+	return err != nil || report.Inherits
+}
+
 func (s *Session) keptPages(ctx context.Context, state *doc.State, base *engine.Source) ([]bool, error) {
 	boxes, _, err := s.store.describe(ctx, base)
 	if err != nil {
@@ -440,7 +472,7 @@ func (s *Session) keptPages(ctx context.Context, state *doc.State, base *engine.
 func (s *Session) toCopyFrom(ctx context.Context, file *engine.Source, original inspection, encrypted bool) (*engine.Source, error) {
 	report, err := original()
 	missing := slices.ContainsFunc(report.Missing, func(count int) bool { return count > 0 })
-	if err == nil && !missing && (!encrypted || len(report.Metadata) == 0) {
+	if err == nil && !missing && !report.Gaps && (!encrypted || len(report.Metadata) == 0) {
 		return engine.NewSource(file.Reader(), file.Size(), file.Password())
 	}
 	_, info, err := s.store.describe(ctx, file)
@@ -469,9 +501,9 @@ func (s *Session) prepared(ctx context.Context, file *engine.Source, p pdfwrite.
 	case errors.Is(err, pdfwrite.ErrTooLarge):
 		return nil, nil, tooLarge(err)
 	case errors.Is(err, pdfwrite.ErrNoID):
-		return nil, nil, newError(CodeIO, "pages of this file can't be changed: %v", err)
+		return nil, nil, newError(CodeUnbuilt, "pages of this file can't be changed: %v", err)
 	case err != nil && p.TakeMetadata:
-		return nil, nil, newError(CodeIO, "the descriptions in the file can't be encrypted: %v", err)
+		return nil, nil, newError(CodeUnbuilt, "the descriptions in the file can't be encrypted: %v", err)
 	case err != nil:
 		log.Warnf("%s: a file is used as it is, with form values and tags of deleted pages: %v", s.ID, err)
 		data = file.Reader()
@@ -502,7 +534,7 @@ func tooLarge(err error) error { return newError(engine.CodeTooLarge, "%v", err)
 
 func sameProtection(before, after engine.DocInfo) error {
 	if before.Encrypted != after.Encrypted || before.Permissions != after.Permissions {
-		return newError(CodeIO, "the new file isn't protected like the opened one")
+		return newError(CodeUnbuilt, "the new file isn't protected like the opened one")
 	}
 	return nil
 }
@@ -626,7 +658,7 @@ func (s *Session) verify(ctx context.Context, state *doc.State, data []byte, pas
 		return info, err
 	}
 	if len(boxes) != len(state.Pages) {
-		return info, newError(CodeIO, "the new file has %d pages instead of %d", len(boxes), len(state.Pages))
+		return info, newError(CodeUnbuilt, "the new file has %d pages instead of %d", len(boxes), len(state.Pages))
 	}
 	info = engine.WithSignatures(ctx, file, info)
 	imported := s.imported(state)
@@ -634,7 +666,7 @@ func (s *Session) verify(ctx context.Context, state *doc.State, data []byte, pas
 	for i, page := range state.Pages {
 		width, height := page.Size()
 		if math.Abs(boxes[i].Width-width) > tolerance || math.Abs(boxes[i].Height-height) > tolerance {
-			return info, newError(CodeIO, "page %d of the new file has the wrong size", i+1)
+			return info, newError(CodeUnbuilt, "page %d of the new file has the wrong size", i+1)
 		}
 		if !touched(page) {
 			continue
@@ -658,7 +690,7 @@ func (s *Session) verify(ctx context.Context, state *doc.State, data []byte, pas
 			}
 		}
 		if !holds(<-read, count, page) {
-			return info, newError(CodeIO, "page %d of the new file lacks annotations", i+1)
+			return info, newError(CodeUnbuilt, "page %d of the new file lacks annotations", i+1)
 		}
 	}
 	return info, s.verifyForm(ctx, state, data, password)
@@ -764,16 +796,16 @@ func (s *Session) compare(ctx context.Context, state *doc.State, files map[strin
 	case errors.Is(writtenErr, pdfwrite.ErrTooLarge):
 		return tooLarge(writtenErr)
 	case writtenErr != nil && readable:
-		return newError(CodeIO, "the new file can't be read by others: %v", writtenErr)
+		return newError(CodeUnbuilt, "the new file can't be read by others: %v", writtenErr)
 	case writtenErr == nil && readable && protected && written.Encryption != base.Encryption:
-		return newError(CodeIO, "the new file is encrypted in another way than the opened one")
+		return newError(CodeUnbuilt, "the new file is encrypted in another way than the opened one")
 	case writtenErr == nil && len(written.Annots) != len(state.Pages):
-		return newError(CodeIO, "the new file has %d pages instead of %d for others", len(written.Annots), len(state.Pages))
+		return newError(CodeUnbuilt, "the new file has %d pages instead of %d for others", len(written.Annots), len(state.Pages))
 	case writtenErr != nil:
 		log.Warnf("%s: only PDFium can read the new file: %v", s.ID, writtenErr)
 	}
 	if pdfwrite.Reveals(slices.Collect(maps.Values(reports)), written) {
-		return newError(CodeIO, "the new file would show a description without its password")
+		return newError(CodeUnbuilt, "the new file would show a description without its password")
 	}
 	imported := s.imported(state)
 	for i, page := range state.Pages {
@@ -787,13 +819,57 @@ func (s *Session) compare(ctx context.Context, state *doc.State, files map[strin
 		}
 		// A page nobody touched is checked too, since a new file has a copy of it.
 		if written.Annots[i] != expected {
-			return newError(CodeIO, "page %d of the new file has %d annotations", i+1, written.Annots[i])
+			return newError(CodeUnbuilt, "page %d of the new file has %d annotations", i+1, written.Annots[i])
 		}
 	}
 	if len(reports) < len(files) || writtenErr != nil {
 		return s.comparePictures(ctx, state, files, data, files[s.base].Password())
 	}
 	return nil
+}
+
+// complete fails when a page has less content than in its file, or fewer fonts, pictures or the like to show it with. A
+// page that was redacted is meant to. The pictures of pages don't tell, since PDFium puts another font in the place of a
+// missing one.
+func (s *Session) complete(ctx context.Context, state *doc.State, files map[string]*engine.Source, originals inspections, result inspection) error {
+	written, err := result()
+	if err != nil || len(written.Shown) != len(state.Pages) {
+		return ctx.Err() // compare has decided about it
+	}
+	wholes := map[string]pdfwrite.Report{}
+	for i, page := range state.Pages {
+		if page.Redacted != nil {
+			continue
+		}
+		original, err := originals[page.Source]()
+		if err == nil && (page.Index >= len(original.Shown) || !written.Shown[i].Lacks(original.Shown[page.Index])) {
+			continue
+		}
+		// In a damaged file the other reader may find more than PDFium, which has shown the page without it all along.
+		whole, known := wholes[page.Source]
+		if !known {
+			if whole, err = s.inspectWhole(ctx, files[page.Source]); ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err != nil {
+				log.Warnf("%s: nobody can tell what is on the pages of source %s: %v", s.ID, page.Source, err)
+			}
+			wholes[page.Source] = whole
+		}
+		if page.Index < len(whole.Shown) && written.Shown[i].Lacks(whole.Shown[page.Index]) || original.Shown != nil && whole.Shown == nil {
+			return newError(CodeUnbuilt, "page %d of the new file has lost something of its content", i+1)
+		}
+	}
+	return nil
+}
+
+// inspectWhole tells what PDFium finds in a file.
+func (s *Session) inspectWhole(ctx context.Context, file *engine.Source) (pdfwrite.Report, error) {
+	whole, err := s.putTogether(ctx, file)
+	if err != nil {
+		return pdfwrite.Report{}, err
+	}
+	return pdfwrite.Inspect(ctx, whole, file.Password())
 }
 
 const (
@@ -820,7 +896,7 @@ func (s *Session) comparePictures(ctx context.Context, state *doc.State, files m
 			return err
 		}
 		if !same {
-			return newError(CodeIO, "page %d of the new file looks different", at+1)
+			return newError(CodeUnbuilt, "page %d of the new file looks different", at+1)
 		}
 	}
 	return nil

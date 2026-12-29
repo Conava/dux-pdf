@@ -916,7 +916,7 @@ func TestAPageChangeWithoutAnIdentifierIsRefused(t *testing.T) {
 	before := contents(t, s.Snapshot().Path)
 	edit(t, s, rotateFirst)
 	_, err := s.Save(t.Context(), SaveOptions{})
-	assert.Equal(t, CodeIO, code(err))
+	assert.Equal(t, CodeUnbuilt, code(err))
 	assert.ErrorContains(t, err, "no identifier")
 	assert.Equal(t, before, contents(t, s.Snapshot().Path))
 }
@@ -1397,7 +1397,7 @@ func TestAResultOnlyPDFiumCanReadIsNotWritten(t *testing.T) {
 		before := contents(t, s.Snapshot().Path)
 		edit(t, s, rotateFirst)
 		_, err := s.Save(t.Context(), SaveOptions{})
-		assert.Equal(t, CodeIO, code(err))
+		assert.Equal(t, CodeUnbuilt, code(err))
 		assert.ErrorContains(t, err, want)
 		assert.Equal(t, before, contents(t, s.Snapshot().Path))
 	}

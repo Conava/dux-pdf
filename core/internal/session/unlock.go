@@ -138,7 +138,7 @@ func (s *Session) unrestricted(ctx context.Context, snap Snapshot) ([]byte, erro
 		if data, err = pdfwrite.Encrypt(ctx, data, password); errors.Is(err, pdfwrite.ErrTooLarge) {
 			return nil, tooLarge(err)
 		} else if err != nil {
-			return nil, newError(CodeIO, "put the password back: %v", err)
+			return nil, newError(CodeUnbuilt, "put the password back: %v", err)
 		}
 		if err := s.needsPassword(ctx, data); err != nil {
 			return nil, err
@@ -150,12 +150,15 @@ func (s *Session) unrestricted(ctx context.Context, snap Snapshot) ([]byte, erro
 		return nil, err
 	}
 	if info.Restricted() {
-		return nil, newError(CodeIO, "the new file still has restrictions")
+		return nil, newError(CodeUnbuilt, "the new file still has restrictions")
 	}
 	if info.Encrypted != (password != "") {
-		return nil, newError(CodeIO, "the new file isn't encrypted as it should be")
+		return nil, newError(CodeUnbuilt, "the new file isn't encrypted as it should be")
 	}
-	return data, s.compare(ctx, snap.State, files, data, originals, result, false)
+	if err := s.compare(ctx, snap.State, files, data, originals, result, false); err != nil {
+		return nil, err
+	}
+	return data, s.complete(ctx, snap.State, files, originals, result)
 }
 
 // withValues adds the filled fields, which are all that can be changed in a file with restrictions.
@@ -178,7 +181,7 @@ func (s *Session) withValues(ctx context.Context, state *doc.State, data []byte)
 	case errors.Is(err, pdfwrite.ErrTooLarge):
 		return nil, tooLarge(err)
 	case err != nil:
-		return nil, newError(CodeIO, "add the values of the form: %v", err)
+		return nil, newError(CodeUnbuilt, "add the values of the form: %v", err)
 	}
 	return data, nil
 }
@@ -190,7 +193,7 @@ func (s *Session) needsPassword(ctx context.Context, data []byte) error {
 	}
 	defer s.store.Engine.Forget(file)
 	if _, _, err := s.store.describe(ctx, file); engine.CodeOf(err) != engine.CodePassword {
-		return newError(CodeIO, "the new file opens without its password: %v", err)
+		return newError(CodeUnbuilt, "the new file opens without its password: %v", err)
 	}
 	return nil
 }

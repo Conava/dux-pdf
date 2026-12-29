@@ -233,10 +233,14 @@ func (c *copies) page(from, to int) error {
 	return errors.Join(c.pair(originals, resources, "", 0), c.pair(original["Annots"], copied["Annots"], "", 0))
 }
 
+// inherited looks past entries that lead nowhere, as readers do.
 func (f *file) inherited(page types.Dict, key string) (types.Object, error) {
 	for range maxDepth {
-		if page == nil || page[key] != nil {
-			return page[key], nil
+		if page == nil {
+			return nil, nil
+		}
+		if there, err := found[types.Object](f, page[key]); there != nil || err != nil {
+			return page[key], err
 		}
 		parent, err := f.DereferenceDict(page["Parent"])
 		if err != nil {

@@ -43,6 +43,8 @@ var ErrNoID = errors.New("the encrypted file has no identifier")
 // For pages that aren't kept, that is their form fields, annotations, text for screen readers, labels, names and entries
 // in the table of contents. PDFium removes the pages themselves. In a file that pages are copied from, missing
 // annotations become empty entries, so that the others keep their places. Append removes those.
+//
+// Pages that are kept get what they inherit as entries of their own. Those to copy lose content that leads nowhere.
 func Prepare(ctx context.Context, data *io.SectionReader, password string, p Preparation) (out *io.SectionReader, taken Metadata, err error) {
 	out, err = sharing(ctx, shareOf(data.Size()), func(ctx context.Context) (*io.SectionReader, error) {
 		w, err := open(ctx, data, password, p.Encrypted)
@@ -54,8 +56,10 @@ func Prepare(ctx context.Context, data *io.SectionReader, password string, p Pre
 			if p.Encrypted && w.E.R <= mixesID && len(w.ID) == 0 {
 				return nil, ErrNoID
 			}
-			err = w.withoutPages(p.Kept, p)
-		} else if err = w.emptyMissing(); err == nil {
+			if err = w.withoutPages(p.Kept, p); err == nil {
+				err = w.spellOut(p.Kept)
+			}
+		} else if err = errors.Join(w.emptyMissing(), w.closeGaps()); err == nil {
 			err = w.withoutPages(slices.Repeat([]bool{true}, len(w.pages)), p)
 		}
 		if err != nil {

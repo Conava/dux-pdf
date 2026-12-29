@@ -59,6 +59,7 @@ type removal struct {
 	before  *engine.Source     // the file with all of its pages, before it was cleaned
 	guessed []int              // see pdfwrite.Cleaned
 	wrote   pdfwrite.Wrote
+	report  pdfwrite.Report // about before
 }
 
 func (s *Session) removal(ctx context.Context, state *doc.State) (*removal, error) {
@@ -364,7 +365,7 @@ func (r *removal) finish(ctx context.Context, data []byte, password string, encr
 	if err != nil {
 		return nil, err
 	}
-	r.guessed, r.wrote = cleaned.Guessed, cleaned.Wrote
+	r.guessed, r.wrote, r.report = cleaned.Guessed, cleaned.Wrote, cleaned.Before
 	file, err := engine.NewSource(cleaned.File, cleaned.File.Size(), password)
 	if err != nil {
 		return nil, err

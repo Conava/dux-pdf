@@ -23,6 +23,8 @@ type Cleaned struct {
 	Guessed []int
 	// Wrote are the parts of fonts and the contents of pages that were made here.
 	Wrote Wrote
+	// Before is about the file as it was given.
+	Before Report
 }
 
 // Wrote are streams by their object number, with a fingerprint of the bytes that were written there.
@@ -38,6 +40,9 @@ func Clean(ctx context.Context, data *io.SectionReader, password string, encrypt
 	return sharing(ctx, shareOf(data.Size()), func(ctx context.Context) (Cleaned, error) {
 		w, err := open(ctx, data, password, encrypted)
 		if err != nil {
+			return Cleaned{}, err
+		}
+		if cleaned.Before, err = w.report(); err != nil {
 			return Cleaned{}, err
 		}
 		const mixesID = 4 // the last revision whose key depends on it

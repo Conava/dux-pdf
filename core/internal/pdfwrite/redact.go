@@ -443,7 +443,9 @@ func (p *pruner) ownResources(kept func(page int) bool) error {
 		if err != nil {
 			return err
 		}
-		if d["Resources"] != nil {
+		if own, err := found[types.Object](p.file, d["Resources"]); err != nil {
+			return err
+		} else if own != nil {
 			continue
 		}
 		inherited, err := p.inherited(d, "Resources")

@@ -374,7 +374,7 @@ func (s *Session) verifyForm(ctx context.Context, state *doc.State, data []byte,
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return newError(CodeIO, "the form of the new file can't be read")
+		return newError(CodeUnbuilt, "the form of the new file can't be read")
 	}
 	for i, page := range state.Pages {
 		filled := map[int]*doc.Field{}
@@ -396,12 +396,12 @@ func (s *Session) verifyForm(ctx context.Context, state *doc.State, data []byte,
 		})
 		after := placesOf(&written, i)
 		if len(before) != len(after) {
-			return newError(CodeIO, "page %d of the new file lacks fields", i+1)
+			return newError(CodeUnbuilt, "page %d of the new file lacks fields", i+1)
 		}
 		for at, spot := range before {
 			index := original.Fields[spot.Field].Places[spot.Place].Index
 			if f := filled[index]; f != nil && !slices.Equal(f.Values, written.Fields[after[at].Field].Values) {
-				return newError(CodeIO, "page %d of the new file has another value in a field", i+1)
+				return newError(CodeUnbuilt, "page %d of the new file has another value in a field", i+1)
 			}
 		}
 	}
