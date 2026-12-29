@@ -38,6 +38,8 @@ type Env struct {
 	Insert    func(from InsertFrom) (Insertion, error)
 	// Copied is the page as it looked at that revision, nil when no state has it like that.
 	Copied func(page string, rev int) *Page
+	// Paint chooses the black boxes of a redaction. Without it each is as large as its area.
+	Paint func(*RedactApply) error
 }
 
 const (

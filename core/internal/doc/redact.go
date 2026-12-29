@@ -15,14 +15,53 @@ type Redacted struct {
 	Areas [][4]float64 `json:"areas"` // in user space: left, bottom, right, top
 	// Picture says that the page becomes a picture, since only the content in the areas can't be removed.
 	Picture bool `json:"picture,omitzero"`
+	// Paint has the areas of text whose black box is longer or shorter than they are, so that its length doesn't tell
+	// which word was there.
+	Paint []Painted `json:"paint,omitempty"`
 }
 
-// Black returns the areas, which are drawn black.
+// Painted says what is black for an area.
+type Painted struct {
+	Area  [4]float64 `json:"area"`
+	Black [4]float64 `json:"black"`
+	// Fill is the color of the page behind the text, for what Black leaves of the area. Only the screen needs it, which
+	// draws over the old content. A saved file has nothing there.
+	Fill *[3]uint8 `json:"fill,omitempty"`
+}
+
+// Black returns what is drawn black, one box for each area.
 func (r *Redacted) Black() [][4]float64 {
 	if r == nil {
 		return nil
 	}
-	return r.Areas
+	// A picture has its whole areas black, or the old letters would show beside a shorter box.
+	if r.Picture || len(r.Paint) == 0 {
+		return r.Areas
+	}
+	boxes := make(map[[4]float64][4]float64, len(r.Paint))
+	for _, p := range r.Paint {
+		boxes[p.Area] = p.Black
+	}
+	black := slices.Clone(r.Areas)
+	for i, area := range black {
+		if box, found := boxes[area]; found {
+			black[i] = box
+		}
+	}
+	return black
+}
+
+// Fills returns the areas that need the color of the page behind their black box.
+func (r *Redacted) Fills() (fills []Painted) {
+	if r == nil || r.Picture {
+		return nil
+	}
+	for _, p := range r.Paint {
+		if p.Fill != nil {
+			fills = append(fills, p)
+		}
+	}
+	return fills
 }
 
 // StruckPage is a page of a source.
@@ -56,7 +95,9 @@ func (r *Redacted) with(more Redacted) *Redacted {
 	if r == nil {
 		return &more
 	}
-	return &Redacted{Areas: slices.Concat(r.Areas, more.Areas), Picture: r.Picture || more.Picture}
+	return &Redacted{
+		Areas: slices.Concat(r.Areas, more.Areas), Picture: r.Picture || more.Picture, Paint: slices.Concat(r.Paint, more.Paint),
+	}
 }
 
 func (r *Redacted) check() error {
@@ -66,10 +107,21 @@ func (r *Redacted) check() error {
 	if len(r.Areas) > maxAreas {
 		return newError(CodeTooMany, "a page has more than %d areas to redact", maxAreas)
 	}
+	if len(r.Paint) > len(r.Areas) {
+		return newError(CodeInvalid, "a page has more black boxes than areas")
+	}
+	unusable := func(box [4]float64) bool {
+		return !rectHasArea(box) || slices.ContainsFunc(box[:], func(n float64) bool { return !(math.Abs(n) <= maxCoordinate) })
+	}
+	areas := make(map[[4]float64]bool, len(r.Areas))
 	for _, area := range r.Areas {
-		if !rectHasArea(area) || slices.ContainsFunc(area[:], func(n float64) bool { return !(math.Abs(n) <= maxCoordinate) }) {
-			return newError(CodeInvalid, "an area to redact has no usable place")
-		}
+		areas[area] = true
+	}
+	if slices.ContainsFunc(r.Paint, func(p Painted) bool { return !areas[p.Area] }) {
+		return newError(CodeInvalid, "a black box belongs to no area")
+	}
+	if slices.ContainsFunc(r.Areas, unusable) || slices.ContainsFunc(r.Paint, func(p Painted) bool { return unusable(p.Black) }) {
+		return newError(CodeInvalid, "an area to redact has no usable place")
 	}
 	return nil
 }
@@ -214,6 +266,11 @@ func NewRedactApply(env Env, asPicture []string) (*RedactApply, error) {
 	}
 	if len(op.Pages) == 0 {
 		return nil, newError(CodeInvalid, "nothing is marked for redaction")
+	}
+	if env.Paint != nil {
+		if err := env.Paint(op); err != nil {
+			return nil, err
+		}
 	}
 	for _, id := range asPicture {
 		if !slices.ContainsFunc(op.Pages, func(p RedactedPage) bool { return p.Page == id }) {

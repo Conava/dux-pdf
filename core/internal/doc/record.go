@@ -9,8 +9,9 @@ import (
 )
 
 // Version 1 had no dashes and callouts, version 2 no copies of pages, version 3 no replies, version 4 no filled fields,
-// version 5 no redaction, version 6 no bends, endings and clouds of text boxes. Their records are read as they are.
-const recordVersion = 7
+// version 5 no redaction, version 6 no bends, endings and clouds of text boxes, version 7 no black boxes that differ from
+// their areas. Their records are read as they are.
+const recordVersion = 8
 
 type Action string
 

@@ -17,8 +17,10 @@ import (
 	removal "github.com/Conava/dux-pdf/core/internal/redact"
 )
 
-// Content is what a page shows without what was in its areas, which are black.
+// Content is what a page shows without what was in its areas, with the black boxes of Stripping.Black.
 type Content struct {
+	// Drawn has places around drawings and images that something was removed from.
+	Drawn [][4]float64
 	// Changed has places outside of the areas that may look different, as left, bottom, right, top.
 	Changed [][4]float64
 	// Unseen has places of removed letters that nobody could see, behind a clip or beside the page.
@@ -33,6 +35,8 @@ var stripPage = removal.Strip // tests replace it
 // Stripping says what Strip is to do. Pages are given by their places in the file.
 type Stripping struct {
 	Areas map[int][][4]float64
+	// Black has what is drawn black on a page. A page that isn't in it gets its areas black.
+	Black map[int][][4]float64
 	// Struck are the areas of all pages that something was redacted on, also of those that become pictures or are gone.
 	Struck map[int][][4]float64
 	Others []int // the pages that the document shows as they are
@@ -49,7 +53,11 @@ func Strip(ctx context.Context, data *io.SectionReader, password string, what St
 			return struct{}{}, err
 		}
 		for _, page := range slices.Sorted(maps.Keys(what.Areas)) {
-			content, err := f.strip(page, what.Areas[page])
+			black, chosen := what.Black[page]
+			if !chosen {
+				black = what.Areas[page]
+			}
+			content, err := f.strip(page, what.Areas[page], black)
 			switch {
 			case errors.Is(err, removal.ErrUnsure):
 				refused[page] = err
@@ -199,7 +207,7 @@ func (f *file) placesIn(tree map[int]bool, what Stripping, done map[int]*Content
 		content, areas := done[page], what.Struck[page]
 		if content == nil || !slices.Equal(areas, what.Areas[page]) {
 			var err error
-			if content, err = f.strip(page, areas); errors.Is(err, removal.ErrUnsure) {
+			if content, err = f.strip(page, areas, nil); errors.Is(err, removal.ErrUnsure) {
 				if err := f.guessPlaces(tree, page, areas, found); err != nil {
 					return nil, err
 				}
@@ -374,7 +382,7 @@ func toMarks(areas [][4]float64) []removal.Area {
 	return marks
 }
 
-func (f *file) strip(page int, areas [][4]float64) (*Content, error) {
+func (f *file) strip(page int, areas, black [][4]float64) (*Content, error) {
 	if page < 0 || page >= len(f.pages) {
 		return nil, fmt.Errorf("no page %d to redact", page+1)
 	}
@@ -390,13 +398,16 @@ func (f *file) strip(page int, areas [][4]float64) (*Content, error) {
 	if err != nil {
 		return nil, err
 	}
-	result.Content = append(result.Content, blackened(areas)...)
 	if result.Removed {
 		if err := tellsNothing(f.ctx, from, result, toMarks(areas)); err != nil {
 			return nil, err
 		}
 	}
-	c := &Content{Changed: result.Changed, Unseen: result.Unseen, stripped: result}
+	// The boxes come last: how long they are is chosen, so they tell nothing about what was there.
+	if len(black) > 0 {
+		result.Content = append(result.Content, blackened(black)...)
+	}
+	c := &Content{Changed: result.Changed, Unseen: result.Unseen, Drawn: result.Drawn, stripped: result}
 	c.uses(result.Resources)
 	for _, stream := range result.New {
 		c.uses(stream.Dict)

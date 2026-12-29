@@ -41,6 +41,7 @@ func (w *walker) textOperator(op keyword, args []any, n []float64, raw []byte) (
 			unsure("text inside of text")
 		}
 		*t = textState{on: true, line: identity, here: identity}
+		w.parts++
 	case "ET":
 		if !t.on {
 			unsure("an end of text without a start")
@@ -67,6 +68,7 @@ func (w *walker) textOperator(op keyword, args []any, n []float64, raw []byte) (
 		if !t.on {
 			unsure("a place for text outside of text")
 		}
+		w.parts++
 		switch op {
 		case "TD":
 			w.st.leading = -n[1]
@@ -86,11 +88,13 @@ func (w *walker) textOperator(op keyword, args []any, n []float64, raw []byte) (
 		return true
 	case "'":
 		move(0, -w.st.leading)
+		w.parts++
 		w.nextLine(args[0])
 		return true
 	case `"`:
 		w.st.wordSpacing, w.st.spacing = n[0], n[1]
 		move(0, -w.st.leading)
+		w.parts++
 		w.step(piece{raw: append(appendNumber(nil, n[0], 6), " Tw"...), kind: isSetting, needs: setsWords})
 		w.step(piece{raw: append(appendNumber(nil, n[1], 6), " Tc"...), kind: isSetting, needs: setsSpacing})
 		w.nextLine(args[2])
@@ -161,7 +165,15 @@ func (w *walker) show(parts Array, raw []byte) {
 				if g.space {
 					advance += w.st.wordSpacing * w.st.stretch
 				}
+				number := w.glyphs
+				w.glyphs++
 				in := w.covers(place, x, t.slack, use, g)
+				noted := func(kind spotKind) {
+					if len(w.marks) > 0 {
+						w.unplaced = w.unplaced || g.slack > 0 || t.slack > 0
+						w.note(number, t.here, x, use, g, kind)
+					}
+				}
 				for _, m := range w.marked {
 					m.glyphs++
 				}
@@ -171,7 +183,11 @@ func (w *walker) show(parts Array, raw []byte) {
 				if !in && (w.st.reaches || len(w.st.uses) > 0) {
 					box = w.onPage(t.here, x, g)
 				}
-				if !in && w.st.reaches && w.st.mode < 4 && !use.unnamed && w.goesUnseen(box) {
+				if !in && w.drop[number] && w.st.mode < 4 && !use.unnamed {
+					removed, use.cut = true, true
+					gap += advance
+				} else if !in && w.st.reaches && w.st.mode < 4 && !use.unnamed && w.goesUnseen(box) {
+					noted(unseenSpot)
 					w.unseen = withPlace(w.unseen, box)
 					removed, use.cut = true, true
 					gap += advance
@@ -192,10 +208,12 @@ func (w *walker) show(parts Array, raw []byte) {
 						// Nothing else may keep the table with the word.
 						w.replace(use.dict["ToUnicode"])
 					}
+					noted(takenSpot)
 					removed, use.cut = true, true
 					gap += advance
 					gone = gone.union(w.onPage(t.here, x, g))
 				} else {
+					noted(shownSpot)
 					put(code)
 					shown = shown.union(w.around(use, box, g))
 					use.codes[string(code)] = true

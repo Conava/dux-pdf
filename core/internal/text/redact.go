@@ -9,10 +9,11 @@ import (
 
 // withoutRedacted leaves out the characters whose middle is in an area, and those that may be in one.
 func withoutRedacted(t engine.PageText, redacted *doc.Redacted) engine.PageText {
-	areas := redacted.Black()
-	if len(areas) == 0 {
+	if redacted == nil {
 		return t
 	}
+	// All of the marked areas, also where the black box is shorter.
+	areas := redacted.Areas
 	var left engine.PageText
 	for i, r := range t.Runes {
 		b := t.Boxes[i]

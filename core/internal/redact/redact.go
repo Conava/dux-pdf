@@ -79,6 +79,8 @@ type Result struct {
 	Changed [][4]float64
 	// Unseen has the places of removed letters that a clip or the edge of the page hid.
 	Unseen [][4]float64
+	// Drawn has places around drawings and images that something was removed from.
+	Drawn [][4]float64
 	// Words are the areas that had text. A drawing right above or below may not show where its letters were.
 	Words []Words
 	// Marked has the places in images and forms that were in an area, in the coordinates of the image or form.
@@ -201,6 +203,17 @@ func (w *walker) watch(value any, at matrix, d Dict) {
 
 // Strip is safe for concurrent use as long as page.Object is.
 func Strip(ctx context.Context, page Page, areas []Area) (result Result, err error) {
+	result, goes, err := strip(ctx, page, areas, nil)
+	if err != nil || len(goes) == 0 {
+		return result, err
+	}
+	// Which spaces go is only known after all of the content.
+	result, _, err = strip(ctx, page, areas, goes)
+	return result, err
+}
+
+// strip is Strip without the letters in drop, by their place among all letters. goes are the spaces that should be in it.
+func strip(ctx context.Context, page Page, areas []Area, drop map[int]bool) (result Result, goes map[int]bool, err error) {
 	defer func() {
 		switch problem := recover().(type) {
 		case nil:
@@ -216,29 +229,32 @@ func Strip(ctx context.Context, page Page, areas []Area) (result Result, err err
 	r := newRun(ctx, page)
 	r.marked = map[Ref][][4]float64{}
 	if len(areas) > maxAreas {
-		return Result{}, fmt.Errorf("%d areas, the limit is %d", len(areas), maxAreas)
+		return Result{}, nil, fmt.Errorf("%d areas, the limit is %d", len(areas), maxAreas)
 	}
 	for _, area := range areas {
 		m, ok := newMark(area)
 		if !ok {
-			return Result{}, errors.New("an area is empty")
+			return Result{}, nil, errors.New("an area is empty")
 		}
 		r.marks = append(r.marks, m)
 	}
-	r.areas = areas
+	r.areas, r.drop = areas, drop
 	if err := ctx.Err(); err != nil {
-		return Result{}, err
+		return Result{}, nil, err
 	}
 	w := r.goThrough(page)
 	resources := w.scope.rebuilt()
 	result = Result{
-		Content: w.written(), Resources: resources, New: r.usedStreams(resources), Removed: r.removed, Changed: r.changed, Unseen: r.unseen, Marked: r.marked, Words: r.words(),
+		Content: w.written(), Resources: resources, New: r.usedStreams(resources), Removed: r.removed, Changed: r.changed, Unseen: r.unseen, Drawn: r.drawn, Marked: r.marked, Words: r.words(),
 	}
 	r.checkReplaced(result)
 	result.Replaced = slices.SortedFunc(maps.Keys(r.replaced), func(a, b Ref) int {
 		return cmp.Or(cmp.Compare(a.Number, b.Number), cmp.Compare(a.Generation, b.Generation))
 	})
-	return result, nil
+	if drop == nil {
+		goes = r.trailing()
+	}
+	return result, goes, nil
 }
 
 // usedStreams returns the new streams that are still used. One of them can have been for something that went later.
@@ -334,11 +350,18 @@ type run struct {
 	removed bool
 	changed [][4]float64
 	unseen  [][4]float64
+	drawn   [][4]float64
 	// Objects of the file that a new one took the place of, and those that are shown as they are. One can be both.
 	replaced, shown map[Ref]bool
 	marked          map[Ref][][4]float64
 	watched         *Watched
 	under           []mark // of areas that nothing is removed from
+
+	// For trailing.
+	glyphs, parts int
+	spots         []spot
+	unplaced      bool // it isn't known for all letters where they are
+	drop          map[int]bool
 }
 
 func (r *run) replace(value any) {
@@ -366,6 +389,12 @@ func (r *run) took(box rect) {
 		return
 	}
 	r.changed = withPlace(r.changed, box)
+}
+
+// tookDrawing is took for what isn't a letter. box is where it was.
+func (r *run) tookDrawing(box, changed rect) {
+	r.drawn = withPlace(r.drawn, box)
+	r.took(changed)
 }
 
 func withPlace(places [][4]float64, box rect) [][4]float64 {

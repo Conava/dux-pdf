@@ -251,6 +251,7 @@ func (s *Session) env(ctx context.Context, state *doc.State) doc.Env {
 			height, err := appearance.TextHeight(a)
 			return height, DrawError(err)
 		},
+		Paint: func(op *doc.RedactApply) error { return s.paint(ctx, state, op) },
 	}
 }
 

@@ -434,7 +434,7 @@ func (w *walker) tookBeside(box rect, turned bool) {
 	if turned {
 		box = box.turned()
 	}
-	w.took(box.grown(1))
+	w.tookDrawing(box, box.grown(1))
 }
 
 func boxPath(b rect) subpath {

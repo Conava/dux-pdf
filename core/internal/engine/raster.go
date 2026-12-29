@@ -9,6 +9,7 @@ import (
 	"image/jpeg"
 	"math"
 	"slices"
+	"unicode"
 )
 
 const (
@@ -229,18 +230,31 @@ const (
 // CheckRedaction draws and reads both pages again. It fails when something is left in an area, and when the rest looks
 // different. Annotations don't count.
 func CheckRedaction(ctx context.Context, e Engine, original *Source, from int, result *Source, to int, areas [][4]float64) error {
-	return checkRedaction(ctx, e, original, from, nil, result, to, areas, nil, nil)
+	return checkRedaction(ctx, e, original, from, nil, result, to, areas, nil, nil, nil)
 }
 
 // CheckRemoval is CheckRedaction for a page that isn't a picture. It fails too when text outside of the areas is gone
 // from before, which has the same pages as result, only with the old numbers of characters. Some fonts don't say what
 // their characters mean, and then programs take these numbers for it. changed has places that may look different, and
-// unseen those of removed letters that weren't visible.
-func CheckRemoval(ctx context.Context, e Engine, original *Source, from int, before, result *Source, to int, areas, changed, unseen [][4]float64) error {
-	return checkRedaction(ctx, e, original, from, before, result, to, areas, changed, unseen)
+// unseen those of removed letters that weren't visible. painted has the areas whose black box differs from them.
+func CheckRemoval(
+	ctx context.Context, e Engine, original *Source, from int, before, result *Source, to int, areas, changed, unseen [][4]float64,
+	painted ...Painted,
+) error {
+	return checkRedaction(ctx, e, original, from, before, result, to, areas, changed, unseen, painted)
 }
 
-func checkRedaction(ctx context.Context, e Engine, original *Source, from int, readable, result *Source, to int, areas, changed, unseen [][4]float64) error {
+// Painted is an area with a black box of another length. Behind is the color that the page has in what the box leaves of
+// the area, nil when it covers all of it.
+type Painted struct {
+	Area, Black [4]float64
+	Behind      *[3]uint8
+}
+
+func checkRedaction(
+	ctx context.Context, e Engine, original *Source, from int, readable, result *Source, to int, areas, changed, unseen [][4]float64,
+	painted []Painted,
+) error {
 	text := readable != nil
 	areas, err := orderedAreas(areas)
 	if err != nil {
@@ -259,19 +273,29 @@ func checkRedaction(ctx context.Context, e Engine, original *Source, from int, r
 		if err != nil {
 			return look{}, err
 		}
-		l := look{pixelSize: size, covered: size.cover(areas, changed), block: checkedBlock / parts}
+		black, around := boxesOf(areas, painted)
+		l := look{pixelSize: size, covered: size.cover(black, append(around, changed...)), block: checkedBlock / parts}
+		var beyond [][4]float64
+		beyond, l.behind = size.beyond(painted, slices.Concat(areas, changed))
+		l.even = true
 		if text {
 			page, err := g.Text(from)
 			if err != nil {
 				return look{}, err
 			}
 			l.count(page, slices.Concat(areas, changed, unseen))
+			if below(page, beyond, slices.Concat(areas, changed, unseen)) {
+				return look{}, errors.New("a black box covers a character outside of the redacted areas")
+			}
 		}
 		err = l.draw(ctx, g, from, box.Rotation)
 		return l, err
 	})
 	if err != nil {
 		return err
+	}
+	if before.other {
+		return errors.New("a black box covers something outside of the redacted areas")
 	}
 	if text {
 		read, err := onDocument(ctx, e, readable, func(g guarded) (PageText, error) { return g.Text(to) })
@@ -302,7 +326,7 @@ func checkRedaction(ctx context.Context, e Engine, original *Source, from int, r
 				return look{}, errors.New("a character is left in a redacted area")
 			}
 		}
-		l := look{pixelSize: before.pixelSize, covered: before.covered, block: before.block}
+		l := look{pixelSize: before.pixelSize, covered: before.covered, behind: before.pixelSize.behind(areas, painted), block: before.block}
 		err = l.draw(ctx, g, to, box.Rotation)
 		return l, err
 	})
@@ -311,6 +335,8 @@ func checkRedaction(ctx context.Context, e Engine, original *Source, from int, r
 		return err
 	case after.bright:
 		return errors.New("a redacted area isn't black")
+	case after.other:
+		return errors.New("something is left beside a black box")
 	case !before.like(after):
 		return errors.New("a redacted page looks different outside of its areas")
 	}
@@ -360,6 +386,105 @@ func (s pixelSize) cover(areas, changed [][4]float64) []coverage {
 	return found
 }
 
+// boxesOf returns what is black. around has what else is left out of the comparison: the areas that their box doesn't
+// cover.
+func boxesOf(areas [][4]float64, painted []Painted) (black, around [][4]float64) {
+	boxes := make(map[[4]float64][4]float64, len(painted))
+	for _, p := range painted {
+		boxes[p.Area] = p.Black
+	}
+	black = slices.Clone(areas)
+	for i, a := range black {
+		if box, found := boxes[a]; found {
+			black[i], around = box, append(around, a)
+		}
+	}
+	return black, around
+}
+
+type behindPixel struct {
+	at    int
+	color [3]uint8
+	part  int // for an even part, which has the color of its first pixel
+}
+
+// beyond returns the parts of black boxes that are outside their areas, and their pixels without those of places that
+// may look different.
+func (s pixelSize) beyond(painted []Painted, places [][4]float64) (parts [][4]float64, pixels []behindPixel) {
+	for _, p := range painted {
+		for side := range 4 {
+			part := p.Black
+			if outer := p.Black[side] - p.Area[side]; side < 2 && outer < 0 {
+				part[side+2] = p.Area[side]
+			} else if side >= 2 && outer > 0 {
+				part[side-2] = p.Area[side]
+			} else {
+				continue
+			}
+			left, top, right, bottom := s.span(part)
+			for y := top + 1; y < bottom-1; y++ {
+				for x := left + 1; x < right-1; x++ {
+					if !slices.ContainsFunc(places, func(a [4]float64) bool {
+						l, t, r, b := s.span(a)
+						return x >= l-1 && x <= r && y >= t-1 && y <= b
+					}) {
+						pixels = append(pixels, behindPixel{at: y*s.w + x, part: len(parts)})
+					}
+				}
+			}
+			parts = append(parts, part)
+		}
+	}
+	slices.SortFunc(pixels, func(a, b behindPixel) int { return a.at - b.at })
+	return parts, pixels
+}
+
+// below says whether a character outside of the places is in one of the parts.
+func below(text PageText, parts, places [][4]float64) bool {
+	const edge = 0.5
+	for i, r := range text.Runes {
+		b := text.Boxes[i]
+		if r <= ' ' || unicode.IsSpace(r) || b == ([4]float64{}) || touches(b, places) {
+			continue
+		}
+		for _, p := range parts {
+			if min(b[2], p[2])-max(b[0], p[0]) > edge && min(b[3], p[3])-max(b[1], p[1]) > min(b[3]-b[1], p[3]-p[1])/4 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// behind returns the pixels that have to show the page's own color, without those at an edge and those that the box of
+// another area covers.
+func (s pixelSize) behind(areas [][4]float64, painted []Painted) (pixels []behindPixel) {
+	const clear = 2
+	black, _ := boxesOf(areas, painted)
+	spans := make([][4]int, len(black))
+	for i, b := range black {
+		spans[i][0], spans[i][1], spans[i][2], spans[i][3] = s.span(b)
+	}
+	covered := func(x, y int) bool {
+		return slices.ContainsFunc(spans, func(b [4]int) bool { return x >= b[0]-clear && x < b[2]+clear && y >= b[1]-clear && y < b[3]+clear })
+	}
+	for _, p := range painted {
+		if p.Behind == nil {
+			continue
+		}
+		left, top, right, bottom := s.span(p.Area)
+		for y := top + clear; y < bottom-clear; y++ {
+			for x := left + clear; x < right-clear; x++ {
+				if !covered(x, y) {
+					pixels = append(pixels, behindPixel{at: y*s.w + x, color: *p.Behind})
+				}
+			}
+		}
+	}
+	slices.SortFunc(pixels, func(a, b behindPixel) int { return a.at - b.at })
+	return pixels
+}
+
 // look has the sums of the colors in each block of a page, without its areas.
 type look struct {
 	pixelSize
@@ -367,7 +492,11 @@ type look struct {
 	covered []coverage
 	sums    [][3]int
 	counts  []int
-	bright  bool // somewhere in an area
+	bright  bool // somewhere in a black box
+	behind  []behindPixel
+	other   bool // somewhere beside a black box
+	even    bool // behind has parts that are to be of one color, whichever it is
+	firsts  map[int][3]uint8
 	outside map[rune]int
 }
 
@@ -402,6 +531,26 @@ func (l *look) draw(ctx context.Context, d Doc, page, turned int) error {
 	return l.bands(ctx, d, page, turned, func(top int, pixels []byte) error {
 		for y := range len(pixels) / 4 / l.w {
 			row, how := pixels[4*y*l.w:][:4*l.w], l.covered[(top+y)*l.w:][:l.w]
+			first, _ := slices.BinarySearchFunc(l.behind, (top+y)*l.w, func(p behindPixel, at int) int { return p.at - at })
+			for _, p := range l.behind[first:] {
+				if p.at >= (top+y+1)*l.w {
+					break
+				}
+				x := p.at % l.w
+				if l.even {
+					if _, ok := l.firsts[p.part]; !ok {
+						if l.firsts == nil {
+							l.firsts = map[int][3]uint8{}
+						}
+						l.firsts[p.part] = [3]uint8{row[4*x+2], row[4*x+1], row[4*x]}
+					}
+					p.color = l.firsts[p.part]
+				}
+				for i := range p.color {
+					// PDFium draws blue first.
+					l.other = l.other || math.Abs(float64(row[4*x+i])-float64(p.color[2-i])) > mostDifferent
+				}
+			}
 			for from := 0; from < l.w; from += l.block {
 				count, sum := 0, [3]int{}
 				for x := from; x < min(from+l.block, l.w); x++ {

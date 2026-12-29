@@ -207,7 +207,7 @@ func (s *Session) drawChanged(ctx context.Context, state *doc.State, op doc.Oper
 			return nil, err
 		}
 		_, draw := page.Layer()
-		data, err := appearance.LayerWithin(ctx, maxLayerBytes, file.box.Crop, draw, page.Redacted.Black()...)
+		data, err := appearance.LayerRedacted(ctx, maxLayerBytes, file.box.Crop, draw, page.Redacted)
 		if err != nil {
 			return nil, DrawError(err)
 		}
@@ -255,7 +255,7 @@ func (s *Session) layer(page *doc.Page) (hide []int, layer []byte) {
 		log.Warnf("box of page %s: %v", page.ID, err)
 		return hide, undrawable
 	}
-	data, err := appearance.LayerWithin(s.ctx, math.MaxInt, file.box.Crop, draw, black...)
+	data, err := appearance.LayerRedacted(s.ctx, math.MaxInt, file.box.Crop, draw, page.Redacted)
 	if err != nil {
 		if s.ctx.Err() == nil {
 			log.Errorf("annotations of page %s: %v", page.ID, err)

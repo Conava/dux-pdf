@@ -103,7 +103,8 @@ func redactedAlike(a, b *doc.Page) bool {
 	if a.Redacted == nil || b.Redacted == nil {
 		return a.Redacted == b.Redacted
 	}
-	return a.Redacted.Picture == b.Redacted.Picture && slices.Equal(a.Redacted.Areas, b.Redacted.Areas) && slices.Equal(a.Deleted, b.Deleted)
+	return a.Redacted.Picture == b.Redacted.Picture && slices.Equal(a.Redacted.Areas, b.Redacted.Areas) &&
+		slices.Equal(a.Redacted.Black(), b.Redacted.Black()) && slices.Equal(a.Deleted, b.Deleted)
 }
 
 // wholeForm is formOf, but it has a damaged file put together first when nothing else can read its form.
@@ -275,6 +276,7 @@ func (r *removal) without(ctx context.Context, p part, file *engine.Source, encr
 // redactions has what each redacted page of a part shows instead.
 func (r *removal) redactions(ctx context.Context, p part, file *engine.Source) (map[int]pdfwrite.Redaction, error) {
 	redactions, areas, struck := map[int]pdfwrite.Redaction{}, map[int][][4]float64{}, map[int][][4]float64{}
+	black := map[int][][4]float64{}
 	for i, page := range r.state.Pages {
 		if r.parts[i] != p || page.Redacted == nil {
 			continue
@@ -288,7 +290,7 @@ func (r *removal) redactions(ctx context.Context, p part, file *engine.Source) (
 		}
 		redactions[page.Index] = pdfwrite.Redaction{Annots: page.Deleted}
 		if !page.Redacted.Picture {
-			areas[page.Index] = page.Redacted.Areas
+			areas[page.Index], black[page.Index] = page.Redacted.Areas, page.Redacted.Black()
 			continue
 		}
 		picture, err := engine.Raster(ctx, r.store.Engine, file, page.Index, page.Redacted.Areas)
@@ -319,7 +321,7 @@ func (r *removal) redactions(ctx context.Context, p part, file *engine.Source) (
 		}
 	}
 	slices.Sort(others)
-	contents, not, also, err := pdfwrite.Strip(ctx, file.Reader(), file.Password(), pdfwrite.Stripping{Areas: areas, Struck: struck, Others: slices.Compact(others)})
+	contents, not, also, err := pdfwrite.Strip(ctx, file.Reader(), file.Password(), pdfwrite.Stripping{Areas: areas, Black: black, Struck: struck, Others: slices.Compact(others)})
 	var partly *pdfwrite.PartlyShown
 	if errors.As(err, &partly) {
 		pages, err := r.showing(ctx, p, partly.Pages, false)
@@ -462,7 +464,7 @@ func (r *removal) prove(ctx context.Context, data []byte, password string) error
 		if content == nil {
 			err = engine.CheckRedaction(ctx, r.store.Engine, original, page.Index, result, i, page.Redacted.Areas)
 		} else {
-			err = engine.CheckRemoval(ctx, r.store.Engine, original, page.Index, r.before, result, i, page.Redacted.Areas, content.Changed, content.Unseen)
+			err = engine.CheckRemoval(ctx, r.store.Engine, original, page.Index, r.before, result, i, page.Redacted.Areas, content.Changed, content.Unseen, checked(page.Redacted)...)
 		}
 		switch {
 		case ctx.Err() != nil:
@@ -612,13 +614,20 @@ func (s *Session) CheckRedaction(ctx context.Context) (RedactionCheck, error) {
 		stopSearch()
 		var failed *unkeepable
 		if errors.As(err, &failed) && ctx.Err() == nil {
-			before := len(pictures)
+			before, exact := len(pictures), false
 			for _, page := range op.Pages {
+				// A black box of another length than its area is tried as large as the area first.
+				if slices.Contains(failed.pages, page.Page) && len(page.Paint) > 0 {
+					at := state.Page(page.Page)
+					s.keepExact(at.Source, at.Index, page.Paint)
+					exact = true
+					continue
+				}
 				if slices.Contains(failed.pages, page.Page) && !slices.Contains(pictures, page.Page) {
 					pictures = append(pictures, page.Page)
 				}
 			}
-			if len(pictures) > before {
+			if exact || len(pictures) > before {
 				log.Infof("%s: %v", s.ID, failed)
 				continue
 			}

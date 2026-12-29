@@ -276,7 +276,8 @@ func (w *walker) blacken(p *picture) {
 	onPage := matrix{1 / float64(p.width), 0, 0, -1 / float64(p.height), 0, 1}.then(w.st.ctm)
 	for _, m := range w.onImage(p.width, p.height) {
 		shape := m.cut(rect{0, 0, float64(p.width), float64(p.height)}.corners())
-		w.took(onPage.box(bounds(shape).grown(reach)))
+		place := onPage.box(bounds(shape).grown(reach))
+		w.tookDrawing(place, place)
 		// The rounding errors of a border that lies between two pixels shouldn't take one more.
 		const exact = 1e-6
 		box := bounds(shape)

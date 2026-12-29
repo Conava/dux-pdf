@@ -26,6 +26,18 @@ var ErrTooLarge = errors.New("the annotations take too much space to draw")
 // LayerWithin is Layer that ends with ctx, or once the annotations take more than so many bytes. Thousands of them can
 // take long to lay out.
 func LayerWithin(ctx context.Context, most int, crop [4]float64, annots []doc.Annot, black ...[4]float64) ([]byte, error) {
+	return layerWithin(ctx, most, crop, annots, nil, black)
+}
+
+// LayerRedacted is LayerWithin for a redacted page. Where a black box is shorter than its area, the rest gets the color
+// of the page, over the old content that it hides.
+func LayerRedacted(ctx context.Context, most int, crop [4]float64, annots []doc.Annot, redacted *doc.Redacted) ([]byte, error) {
+	return layerWithin(ctx, most, crop, annots, redacted.Fills(), redacted.Black())
+}
+
+func layerWithin(
+	ctx context.Context, most int, crop [4]float64, annots []doc.Annot, fills []doc.Painted, black [][4]float64,
+) ([]byte, error) {
 	if !writable(crop[:]) {
 		return nil, errNumber
 	}
@@ -33,6 +45,18 @@ func LayerWithin(ctx context.Context, most int, crop [4]float64, annots []doc.An
 	catalog, tree, page := f.reserve(), f.reserve(), f.reserve()
 	decoded := pictures{}
 	var names, content strings.Builder
+	for _, fill := range fills {
+		if !writable(fill.Area[:]) || fill.Fill == nil {
+			return nil, errNumber
+		}
+		var color [3]float64
+		for i, c := range fill.Fill {
+			color[i] = float64(c) / 255
+		}
+		a := fill.Area
+		fmt.Fprintf(&content, "q %s rg %s re f Q\n", strings.Trim(numbers(color[:]), "[]"),
+			strings.Trim(numbers([]float64{a[0], a[1], a[2] - a[0], a[3] - a[1]}), "[]"))
+	}
 	for i, area := range black {
 		if !writable(area[:]) {
 			return nil, errNumber

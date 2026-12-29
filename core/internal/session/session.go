@@ -102,8 +102,9 @@ type Session struct {
 	printing bool  // the print dialog is open, or what it chose is being made
 	// redacting says that the document is being saved without what was redacted, so nothing may change.
 	redacting bool
-	proven    *proven             // of the last check, nil when it doesn't fit any more
-	stopCheck *context.CancelFunc // of the running check of a redaction, nil when there is none
+	proven    *proven                    // of the last check, nil when it doesn't fit any more
+	boxes     map[markedArea]doc.Painted // that were chosen for marks, see paint
+	stopCheck *context.CancelFunc        // of the running check of a redaction, nil when there is none
 	sources   map[string]*source
 	// lastSource numbers the sources, since an id must not come back.
 	lastSource int

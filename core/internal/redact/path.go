@@ -463,7 +463,7 @@ func (w *walker) paint(op keyword) {
 		w.step(piece{raw: slices.Concat(path.raw, []byte(op)), kind: isShown, needs: needs})
 	default:
 		w.touched()
-		w.took(nowhere)
+		w.tookDrawing(shown, nowhere)
 		for _, m := range w.beyond(w.st.ctm.box(box), 1+margin) {
 			marks = append(marks, m.in(w.st.ctm))
 		}
@@ -484,6 +484,7 @@ func (w *walker) paint(op keyword) {
 		}
 	} else if crossed(true) {
 		w.touched()
+		w.tookDrawing(w.st.ctm.box(box), nowhere) // the background ends at the area now, so the black box does too
 		left := w.filledOutside(path.parts, marks)
 		if len(left) == 0 {
 			left = []subpath{{start: point{}, edges: []edge{line(point{}, point{})}, closed: true}}

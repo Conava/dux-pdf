@@ -260,7 +260,7 @@ func TestPlainPathsAreStoredAsTheyAlwaysWere(t *testing.T) {
 			payload, _, ok := k.open(frame, place(logFile, i))
 			require.True(t, ok)
 			// Apart from the version, records are still written as the first one had them.
-			log = append(log, strings.Replace(string(payload), `{"record":{"v":7,`, `{"record":{"v":1,`, 1))
+			log = append(log, strings.Replace(string(payload), `{"record":{"v":8,`, `{"record":{"v":1,`, 1))
 		}
 		require.Equal(t, plainLog, log)
 		about, err := folder.read(aboutFile, maxAbout)

@@ -27,6 +27,7 @@ A document opens in browse mode, for reading and quick highlights. Edit mode has
 ## Redaction
 
 - Mark text or areas in edit mode and apply: what is marked is removed for good, and the rest of the page can still be selected and searched.
+- The black box over marked text is randomly a bit longer or shorter than the words. Words right next to it can still show how long they were.
 - The first save afterwards asks for a name. Titles, the table of contents, attachments, layers and scripts stay, and the app says so before.
 
 ## Pages

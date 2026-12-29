@@ -1,9 +1,11 @@
 package doc
 
 import (
+	"encoding/json/v2"
 	"math"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -92,4 +94,30 @@ func TestARedactionWithoutAPlaceIsRefused(t *testing.T) {
 	require.Equal(t, CodeInvalid, codeOf(err), "a page without marks")
 	apply(t, h, object{"type": "redact.apply", "picture": []string{page}})
 	require.True(t, h.State().Pages[0].Redacted.Picture)
+}
+
+func TestARecordKeepsTheBlackBoxesAndOlderOnesHaveNone(t *testing.T) {
+	area, box := [4]float64{10, 20, 60, 34}, [4]float64{12, 20, 63, 34}
+	op := &RedactApply{Pages: []RedactedPage{{Page: "p1", Redacted: Redacted{
+		Areas: [][4]float64{area}, Paint: []Painted{{Area: area, Black: box, Fill: &[3]uint8{255, 255, 255}}},
+	}}}}
+	line, err := json.Marshal(Record{Action: ActionApply, Op: op})
+	require.NoError(t, err)
+	var read Record
+	require.NoError(t, json.Unmarshal(line, &read))
+	page := read.Op.(*RedactApply).Pages[0]
+	assert.Equal(t, [][4]float64{box}, page.Black())
+	assert.Equal(t, [][4]float64{area}, page.Areas)
+	page.Picture = true
+	assert.Equal(t, [][4]float64{area}, page.Black(), "a picture would show the old letters beside a shorter box")
+
+	old := `{"v":7,"action":"apply","type":"redact.apply","op":{"pages":[{"page":"p1","areas":[[10,20,60,34]]}]}}`
+	require.NoError(t, json.Unmarshal([]byte(old), &read))
+	assert.Equal(t, [][4]float64{area}, read.Op.(*RedactApply).Pages[0].Black())
+}
+
+func TestABlackBoxWithoutItsAreaIsRefused(t *testing.T) {
+	area := [4]float64{10, 20, 60, 34}
+	page := Redacted{Areas: [][4]float64{area}, Paint: []Painted{{Area: [4]float64{10, 40, 60, 54}, Black: area}}}
+	assert.Error(t, page.check())
 }
