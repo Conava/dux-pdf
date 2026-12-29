@@ -104,6 +104,11 @@ QtObject {
             const inside = at.x >= 0 && at.y >= 0 && at.x + menu.width <= window.width && at.y + menu.height <= window.height;
             return [inside ? "inside" : "outside", menu.choices.length, menu.contentItem.contentItem.children.length].join(" ");
         }
+        // 1 while the tint of the fields is one that shows on white paper
+        function faint(): string {
+            const t = FormState.tint;
+            return 0.299 * t.r + 0.587 * t.g + 0.114 * t.b < 0.85 ? "1" : "0";
+        }
         function toast(): string {
             return ToastService.active ? ToastService.message : "";
         }
@@ -161,6 +166,10 @@ QtObject {
         function fieldShape(): string {
             const found = root.all(root.content, item => item.objectName === "fieldPointer" && item.containsMouse, [])[0];
             return found ? String(found.cursorShape) : "";
+        }
+        // 1 while the keyboard is in something that is typed into
+        function keyboard(): string {
+            return root.content?.Window.activeFocusItem?.cursorPosition !== undefined ? "1" : "0";
         }
         function label(): string {
             return root.all(root.content, item => item.objectName === "fieldLabel" && item.wanted, [])[0]?.label ?? "";

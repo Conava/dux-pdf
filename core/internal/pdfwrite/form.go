@@ -1,6 +1,7 @@
 package pdfwrite
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -92,6 +93,7 @@ type formReader struct {
 	resets       []reset
 	locks        []types.Dict
 	chosen       map[doc.Spot]string // the state a button has now, where the file says it
+	needed       bool                // the file asks the viewer to draw the values
 }
 
 type fieldKey struct {
@@ -130,6 +132,8 @@ func (r *formReader) read() {
 	if r.common = as[types.Dict](r, catalog["AcroForm"]); r.common == nil {
 		return
 	}
+	needed, _ := r.at(r.common["NeedAppearances"]).(types.Boolean)
+	r.needed = needed.Value()
 	r.walk(r.list(r.common["Fields"]), nil, 0)
 	for page := range r.pages {
 		r.page(page)
@@ -647,8 +651,13 @@ func (r *formReader) place(field int, n, owner *formNode, page, index int) {
 	}
 	if f.Type == doc.Checkbox || f.Type == doc.Radio {
 		r.button(&p, n, field)
-	} else {
-		_, p.Drawn = r.at(as[types.Dict](r, n.dict["AP"])["N"]).(types.StreamDict)
+	} else if look, ok := r.at(as[types.Dict](r, n.dict["AP"])["N"]).(types.StreamDict); !r.needed {
+		p.Drawn = ok
+	} else if f.Type == doc.ListField {
+		// Its options show also when none is chosen, and no look tells which one is.
+		p.Stale = len(f.Options) > 0
+	} else if ok {
+		r.trust(&p, look, f)
 	}
 	f.Places = append(f.Places, p)
 	for len(r.form.Pages) <= page {
@@ -672,7 +681,11 @@ func (r *formReader) finish() {
 			f.Label = f.Name
 		}
 		if f.Type == doc.Checkbox || f.Type == doc.Radio {
+			written := slices.Clone(f.Values)
 			f.Values = r.state(i)
+			if r.needed {
+				r.compare(i, written)
+			}
 		}
 		r.sorted = append(r.sorted, i)
 	}
@@ -685,6 +698,15 @@ func (r *formReader) finish() {
 // state is what the buttons show. The value of the field only counts where they don't say it.
 func (r *formReader) state(field int) []string {
 	f := &r.form.Fields[field]
+	if r.needed && len(f.Values) > 0 {
+		// The viewer draws the buttons, so the value counts and not the state that the file shows.
+		if f.Values[0] == stateOff {
+			return nil
+		}
+		if on := stateOf(f, f.Values[0]); on != "" {
+			return []string{on}
+		}
+	}
 	said := false
 	for i, p := range f.Places {
 		now, ok := r.chosen[doc.Spot{Field: field, Place: i}]
@@ -700,6 +722,45 @@ func (r *formReader) state(field int) []string {
 		return nil
 	}
 	return f.Values
+}
+
+// stateOf is the state of a button that stands for value, empty for none. Some programs call the only state of a box
+// something else than its value.
+func stateOf(f *doc.FormField, value string) string {
+	only := ""
+	for _, p := range f.Places {
+		if p.On == value {
+			return value
+		}
+		if only == "" {
+			only = p.On
+		} else if only != p.On {
+			only = "-"
+		}
+	}
+	if f.Type != doc.Checkbox || only == "-" || value == stateOff {
+		return ""
+	}
+	return only
+}
+
+// compare marks the places of a button that the file shows in another state than the one it holds. A default that is
+// written like the value was stands for the same state.
+func (r *formReader) compare(field int, written []string) {
+	f := &r.form.Fields[field]
+	if len(f.Default) > 0 && slices.Equal(f.Default, written) {
+		if on := stateOf(f, f.Default[0]); on != "" {
+			f.Default = []string{on}
+		}
+	}
+	for i := range f.Places {
+		p := &f.Places[i]
+		want := stateOff
+		if len(f.Values) > 0 && p.On == f.Values[0] {
+			want = p.On
+		}
+		p.Stale = cmp.Or(r.chosen[doc.Spot{Field: field, Place: i}], stateOff) != want
+	}
 }
 
 // named returns the fields with this name, or else those below it.

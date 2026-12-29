@@ -18,6 +18,8 @@ Popup {
 
     signal picked(string value)
     signal tabbed(bool back)
+    // Before closing, or a key that comes while it closes goes to the window.
+    signal handedBack
 
     // below the field, or above it where there is more room, and inside the window either way
     function place(): void {
@@ -48,6 +50,7 @@ Popup {
 
     function accept(): void {
         const option = choices[rows.currentIndex];
+        handedBack();
         close();
         if (option)
             picked(option.export);
@@ -129,8 +132,8 @@ Popup {
             event.accepted = true;
             switch (event.key) {
             case Qt.Key_Escape:
-                // the popup closes itself
-                event.accepted = false;
+                root.handedBack();
+                root.close();
                 return;
             case Qt.Key_Down:
                 root.step(currentIndex + 1);

@@ -121,6 +121,8 @@ type Place struct {
 	States []string
 	// Drawn says that the file has a look for this place of a field that holds text.
 	Drawn bool
+	// Stale says that what the file shows here is not what the field holds.
+	Stale bool
 	// Press is what a click on a push button does here, nil for nothing.
 	Press *Press
 }

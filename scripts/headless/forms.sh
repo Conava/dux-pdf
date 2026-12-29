@@ -342,6 +342,86 @@ probe run save
 soon "saved" is shownDocument.dirty false
 press W CTRL
 
+# saving while typing leaves the cursor where it was
+crash_app
+rm -rf "$W/state/dpdf/recovery"
+start_app
+cp "$W/pdfs/questions.pdf" "$docs/typing.pdf"
+form_ready "$docs/typing.pdf"
+ask fit page
+into name
+types Jane
+press Left
+sum() { sha256sum <"$docs/typing.pdf"; }
+written() { [ "$(sum)" != "$before" ]; }
+before=$(sum)
+press s CTRL
+soon "the file to be written" written
+calm
+expect "the field keeps the keyboard" says "name 1" current
+types s
+expect "and the cursor its place" says Janse text
+asked=$(wc -l <"$W/out/dialogs.log")
+echo "" >"$W/chosen"
+press s "CTRL SHIFT"
+more() { [ "$(wc -l <"$W/out/dialogs.log")" -gt "$asked" ]; }
+soon "the file dialog" more
+calm
+types a
+expect "also after Save as is canceled" says Jansae text
+chmod 400 "$docs/typing.pdf"
+chmod 500 "$docs"
+press s CTRL
+there() { [ -n "$(probe place save-cancel)" ]; }
+expect "a save that fails asks" there
+click save-cancel
+chmod 700 "$docs"
+chmod 600 "$docs/typing.pdf"
+expect "after which the field has the keyboard again" says 1 keyboard
+types x
+expect "where it was" says Jansaxe text
+press Tab
+expect "and Tab goes on to the next field" says "story 1" current
+expect "with all that was typed" says '["Jansaxe"]' values 1 name
+before=$(sum)
+press s CTRL
+soon "the file to be written again" written
+calm
+
+# Tab right after choosing from a drop-down
+cp "$W/pdfs/buttons.pdf" "$docs/choose.pdf"
+form_ready "$docs/choose.pdf"
+ask fit page
+into color
+there() { [ -n "$(probe menu)" ]; }
+expect "the choices open" there
+press Down
+press Return
+press Tab
+expect "Tab right after choosing goes to the next field" says "sizes 1" current
+press s CTRL
+calm
+soon "saved" is shownDocument.dirty false
+
+# marks that were never applied are said after saving and when printing
+cp "$W/pdfs/form.pdf" "$docs/marked.pdf"
+form_ready "$docs/marked.pdf"
+ask fit page
+press e CTRL
+click tool-redact
+# onto a blank part of the page
+read -r x y < <(hyprctl clients | awk '/^\tat:/ { split($2, at, ","); print at[1] + 1100, at[2] + 900; exit }')
+pointer m "$x" "$y"
+pointer d
+for step in 1 2 3 4 5 6; do pointer m $((x + 20 * step)) $((y + 3 * step)); done
+pointer u
+soon "the mark" is shownDocument.canUndo true
+press s CTRL
+expect "saving says that the text is still there" says "Saved. Marked text isn't removed until Apply." toast
+echo "a=b" >"$W/chosen"
+press p CTRL
+expect "and so does printing" says "Marked text isn't removed until Apply." toast
+
 # dark: the pages stay white, the tint the same
 crash_app
 rm -rf "$W/state/dpdf/recovery"
@@ -353,4 +433,9 @@ press Tab
 types Dark
 press Tab
 look dark
+mkdir -p "$W/config/dpdf"
+echo '{"theme":"dark","colorSource":"preset","preset":"monochrome"}' >"$W/config/dpdf/config.json"
+soon "the other colors" says 1 faint
+drawn
+look dark-monochrome
 finish

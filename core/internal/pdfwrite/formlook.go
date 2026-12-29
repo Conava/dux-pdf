@@ -55,6 +55,70 @@ func (r *formReader) button(p *doc.Place, n *formNode, field int) {
 	}
 }
 
+// trust is for a file that asks the viewer to draw the values. An empty look or one that shows another text is
+// replaced. A look in an embedded font, whose text can't be compared, stays.
+func (r *formReader) trust(p *doc.Place, look types.StreamDict, f *doc.FormField) {
+	const most = 8 * maxFieldValue
+	r.charge(len(look.Raw) / elementSize)
+	if r.err != nil || len(look.Raw) > most || look.DecodeWithLimit(most) != nil {
+		return
+	}
+	shown, readable := literals(look.Content)
+	if !readable {
+		p.Drawn = true
+		return
+	}
+	squeeze := func(text string) string { return strings.Join(strings.Fields(text), "") }
+	got := squeeze(shown)
+	p.Drawn = slices.ContainsFunc(f.Reads(), func(value string) bool { return squeeze(value) == got })
+	// A read-only field without a value may carry a label in its look.
+	p.Stale = !p.Drawn && len(f.Values) == 0 && !f.ReadOnly
+}
+
+// literals joins the literal strings of a content stream, a byte for a letter. readable is false with strings of
+// numbers, which can't be compared.
+func literals(content []byte) (text string, readable bool) {
+	var b strings.Builder
+	depth := 0
+	for i := 0; i < len(content); i++ {
+		c := content[i]
+		switch {
+		case depth == 0 && c == '<':
+			if i+1 >= len(content) || content[i+1] != '<' {
+				return "", false
+			}
+			i++
+		case depth == 0:
+			if c == '(' {
+				depth = 1
+			}
+		case c == '\\' && i+1 < len(content):
+			i++
+			switch e := content[i]; {
+			case e >= '0' && e <= '7':
+				code := 0
+				for end := i + 3; i < end && i < len(content) && content[i] >= '0' && content[i] <= '7'; i++ {
+					code = code*8 + int(content[i]-'0')
+				}
+				i--
+				b.WriteRune(rune(code & 0xff))
+			case e == '(' || e == ')' || e == '\\':
+				b.WriteByte(e)
+			}
+		case c == '(':
+			depth++
+			b.WriteByte(c)
+		case c == ')':
+			if depth--; depth > 0 {
+				b.WriteByte(c)
+			}
+		default:
+			b.WriteRune(rune(c))
+		}
+	}
+	return b.String(), true
+}
+
 func (r *formReader) look(n *formNode, kind doc.FieldType) doc.FieldLook {
 	look := doc.FieldLook{}
 	if rect := r.numbers(n.dict["Rect"], 4); len(rect) == 4 {

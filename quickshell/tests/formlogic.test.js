@@ -7,7 +7,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const read = file => fs.readFileSync(path.join(__dirname, file), "utf8").replace(/^\.pragma library$/gm, "");
-const F = vm.runInNewContext(read("../Modules/Forms/FormLogic.js") + "\n;({ takesInput, stops, step, edge, sibling, toggled, limited, lineText, filled, sameValues, acts })");
+const F = vm.runInNewContext(read("../Modules/Forms/FormLogic.js") + "\n;({ takesInput, stops, step, edge, sibling, toggled, limited, lineText, filled, sameValues, acts, tint })");
 const plain = value => JSON.parse(JSON.stringify(value));
 
 const field = (id, type, more) => Object.assign({ id, type, name: id, values: [], on: "", readOnly: false, keepsOne: false, maxLength: 0 }, more);
@@ -84,4 +84,13 @@ test("a click acts on a field that takes input where filling in is allowed, and 
         assert.equal(F.acts(field("b", "button", { readOnly: true, press }), true), true);
     // the backend says nothing of a reset where the file allows none
     assert.equal(F.acts(field("b", "button", { readOnly: true, press: "print" }), false), true);
+});
+
+test("the fields are tinted with the paler color, and with the stronger one where the paler wouldn't show on white", () => {
+    const color = (r, g, b) => ({ r, g, b });
+    const strong = color(0.1, 0.1, 0.1);
+    for (const pale of [color(0.66, 0.78, 0.98), color(0.82, 0.74, 1), color(0.9, 0.77, 0.4)])
+        assert.equal(F.tint(pale, strong), pale);
+    for (const pale of [color(1, 1, 1), color(0.95, 0.95, 0.95), color(0.98, 0.95, 0.8)])
+        assert.equal(F.tint(pale, strong), strong);
 });

@@ -241,7 +241,7 @@ Item {
             const life = root.life;
             // later, since focus also leaves while the window or a menu has it
             Qt.callLater(() => {
-                if (!life.over && root.live && !root.keyTarget.activeFocus && root.Window.active && !FormState.menu)
+                if (!life.over && root.live && !root.keyTarget.activeFocus && root.Window.active && !FormState.menu && !FormState.held)
                     FormState.commit();
             });
         }
@@ -249,6 +249,15 @@ Item {
 
     Connections {
         target: FormState
+        function onHeldChanged() {
+            // later, once the dialog has let go of the keyboard
+            const life = root.life;
+            if (!FormState.held)
+                Qt.callLater(() => {
+                    if (!life.over && root.live)
+                        root.keyTarget?.forceActiveFocus(Qt.OtherFocusReason);
+                });
+        }
         function onClicked(page, id) {
             if (page === root.pageId && id === root.info.id)
                 root.openMenu();
@@ -417,6 +426,7 @@ Item {
             parent: root
             label: root.info.label || root.info.name
             onPicked: value => root.pick(value)
+            onHandedBack: root.keyTarget?.forceActiveFocus(Qt.TabFocusReason)
             onTabbed: back => FormState.move(back ? -1 : 1)
         }
     }

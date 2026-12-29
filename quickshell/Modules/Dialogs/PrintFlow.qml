@@ -26,10 +26,20 @@ Item {
             asked = asked.filter(other => other !== document);
             preparing = preparing.filter(other => other !== document);
             report(document, answer);
+            // not before, where the desktop's print dialog would lie over the message
+            if (answer.ok)
+                warnOfMarks(document);
         });
         // it isn't sent, so it can't be on the paper
         if (EditState.typing?.document === document && EditState.typedMissing !== "")
             ToastService.show(EditState.missingText());
+    }
+
+    function warnOfMarks(document: PdfDocument): void {
+        document.request("annots.count", null, counted => {
+            if (counted.ok && Object.values(counted.counts).some(page => page.redact > 0))
+                ToastService.show(I18n.tr("Marked text isn't removed until Apply.", "toast when printing with redaction marks left"));
+        });
     }
 
     function report(document: PdfDocument, answer: var): void {

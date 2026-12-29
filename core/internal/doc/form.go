@@ -638,9 +638,9 @@ func (f *FormField) unseen(p *Place) bool {
 	switch f.Type {
 	case Checkbox, Radio:
 		on := len(f.Values) > 0 && p.On == f.Values[0]
-		drawn = !p.hasLooks() && (on || p.framed())
+		drawn = !p.hasLooks() && (on || p.framed()) || p.Stale
 	case TextField, Dropdown, ListField:
-		drawn = !p.Drawn && len(f.Values) > 0
+		drawn = !p.Drawn && (len(f.Values) > 0 || p.Stale)
 	}
 	return drawn && !f.Locked
 }

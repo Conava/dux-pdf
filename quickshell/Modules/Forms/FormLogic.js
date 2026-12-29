@@ -80,3 +80,8 @@ function filled(text) {
 function sameValues(a, b) {
     return a.length === b.length && a.every(value => b.includes(value));
 }
+
+// The paper of a page is white, so a tint that is nearly white gives way to the stronger color.
+function tint(pale, strong) {
+    return 0.299 * pale.r + 0.587 * pale.g + 0.114 * pale.b < 0.85 ? pale : strong;
+}

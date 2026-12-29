@@ -4,6 +4,7 @@ import qs.DCommon.Common
 import qs.DCommon.Widgets
 import qs.Modules.Comments
 import qs.Modules.Edit
+import qs.Modules.Forms
 import qs.Services
 import "RedactText.js" as RedactText
 
@@ -79,7 +80,7 @@ Item {
             }
             // a reply that waits for its button goes into the file too
             card?.sendReplies(document);
-            document.finishRequested();
+            keepingField(() => document.finishRequested());
             whenIdle(document, true, () => {
                 if (document.dirty)
                     storeChanged(document);
@@ -228,25 +229,39 @@ Item {
             return;
         }
         card?.sendReplies(document);
-        document.save(options, answer => {
-            if (answer.ok && unfinished(document))
-                tellUnfinished(document);
-            else if (answer.ok)
-                ToastService.show(I18n.tr("Saved", "toast"));
-            if (answer.ok || answer.code === "CANCELED") {
-                done?.(answer.ok);
-                return;
-            }
-            ask({
-                "kind": answer.code === "CHANGED" ? "changed" : "failed",
-                "document": document,
-                "code": answer.code,
-                "refused": answer,
-                "kept": answer.kept ?? "",
-                "options": options,
-                "done": done
-            }, done !== null);
-        });
+        keepingField(() => document.save(options, answer => {
+                if (answer.ok && unfinished(document))
+                    tellUnfinished(document);
+                else if (answer.ok) {
+                    // the answer comes first, since closing the document would drop the one after
+                    document.request("annots.count", null, counted => {
+                        const marked = counted.ok && Object.values(counted.counts).some(page => page.redact > 0);
+                        ToastService.show(marked ? I18n.tr("Saved. Marked text isn't removed until Apply.", "toast after saving with redaction marks left") : I18n.tr("Saved", "toast"));
+                        done?.(true);
+                    });
+                    return;
+                }
+                if (answer.ok || answer.code === "CANCELED") {
+                    done?.(answer.ok);
+                    return;
+                }
+                ask({
+                    "kind": answer.code === "CHANGED" ? "changed" : "failed",
+                    "document": document,
+                    "code": answer.code,
+                    "refused": answer,
+                    "kept": answer.kept ?? "",
+                    "options": options,
+                    "done": done
+                }, done !== null);
+            }));
+    }
+
+    // A form field that is being typed in keeps the keyboard.
+    function keepingField(finish: var): void {
+        FormState.keeping = true;
+        finish();
+        FormState.keeping = false;
     }
 
     function storeElsewhere(document: PdfDocument, folder: string, done: var): void {
@@ -296,6 +311,8 @@ Item {
             return I18n.tr("Another program changed the file while it was open. Open the file again.", "why a document couldn't be saved");
         case "UNENCODABLE":
             return I18n.tr("A text box has a character that no installed font contains.", "why a document couldn't be saved");
+        case "UNBUILT":
+            return I18n.tr("This change can't be saved. It is still here.", "why a document couldn't be saved");
         }
         return I18n.tr("The changes are still here. Another place may work.", "why a document couldn't be saved");
     }
@@ -441,6 +458,12 @@ Item {
             cancelClosing();
             canceled();
         }
+    }
+
+    Binding {
+        target: FormState
+        property: "held"
+        value: root.opened || picker.document !== null
     }
 
     onQuestionChanged: present()

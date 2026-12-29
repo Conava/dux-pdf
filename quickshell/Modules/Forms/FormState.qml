@@ -31,11 +31,15 @@ Singleton {
     // the field that had the keyboard last, which Tab goes on from
     property var last: null
     property int seeking: 0
+    // saving finishes what is typed, but the field stays open
+    property bool keeping: false
+    // while saving has a dialog up, which has the keyboard only for a while
+    property bool held: false
 
     // Paper is white in both themes. These stand out on it in both.
     readonly property color paper: "#ffffff"
-    readonly property color tint: Style.withAlpha(Style.isLightMode ? Theme.inversePrimary : Style.primary, 0.34)
     readonly property color ring: Style.isLightMode ? Style.primary : Theme.inversePrimary
+    readonly property color tint: Style.withAlpha(Logic.tint(Style.isLightMode ? Theme.inversePrimary : Style.primary, ring), 0.34)
     readonly property color alarm: Style.isLightMode ? Style.error : Style.errorContainer
 
     signal clicked(string page, string id)
@@ -393,7 +397,12 @@ Singleton {
         function onFinishRequested() {
             // what comes now, like undo, may change what was filled in before
             root.settle("");
-            root.commit();
+            if (root.keeping) {
+                (Qt.inputMethod as InputMethod)?.commit();
+                root.apply();
+            } else {
+                root.commit();
+            }
         }
         function onPagesChanged() {
             const what = root.current;
