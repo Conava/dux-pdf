@@ -103,9 +103,9 @@ erasing() {
 
 # the field that a digit was typed into has lost the keyboard, so undo is for the document, and brings it back there
 undoing() {
-    local name
+    local before text
     fresh
-    name=$(probe values 1 name)
+    before=$(probe values 1 name)
     into p6
     press End
     backspaces 7
@@ -143,7 +143,7 @@ undoing() {
     expect "text in the longer field" says xy text
     press z CTRL
     calm
-    expect "is undone there" says "$name" values 1 name
+    expect "is undone there" says "$before" values 1 name
     expect "which keeps the keyboard" says "name 1" current
     expect "and nothing else is" says 127456 letters 1 "$phone"
     into s1
@@ -152,6 +152,30 @@ undoing() {
     press z CTRL
     expect "it works from a field of several lines" says . letters 1 s1
     expect "with the keyboard back" says "s1 1" current
+    into name
+    press End
+    before=$(probe values 1 name)
+    text=$(probe text)
+    wtype llo
+    into lines
+    press z CTRL
+    expect "text of a longer field is taken back from another one" says "$before" values 1 name
+    expect "and the keyboard goes back to it" says "name 1" current
+    wtype h
+    expect "behind what it had, and the letter is no shortcut" says "${text}h" text
+    expect "for the hand tool" says select tool
+    press z CTRL
+    press Return
+    into tick
+    into lines
+    press z CTRL
+    expect "without a change of text" says "[]" values 1 tick
+    expect "the open field keeps the keyboard" says "lines 1" current
+    wtype h
+    expect "for the next letter" says h text
+    expect "and the tool stays" says select tool
+    press z CTRL
+    press Return
     into n3
     press End
     backspaces 4

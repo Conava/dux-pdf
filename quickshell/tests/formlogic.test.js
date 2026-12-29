@@ -7,7 +7,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const read = file => fs.readFileSync(path.join(__dirname, file), "utf8").replace(/^\.pragma library$/gm, "");
-const F = vm.runInNewContext(read("../Modules/Forms/FormLogic.js") + "\n;({ takesInput, stops, step, edge, sibling, toggled, limited, lineText, filled, sameValues, acts, tint, holdsOne, boxAt })");
+const F = vm.runInNewContext(read("../Modules/Forms/FormLogic.js") + "\n;({ takesInput, stops, step, edge, sibling, toggled, limited, lineText, filled, sameValues, acts, tint, holdsOne, textAt })");
 const plain = value => JSON.parse(JSON.stringify(value));
 
 const field = (id, type, more) => Object.assign({ id, type, name: id, values: [], on: "", readOnly: false, keepsOne: false, maxLength: 0 }, more);
@@ -104,11 +104,16 @@ test("only a text field for exactly one character goes on by itself", () => {
     assert.equal(F.holdsOne(field("a", "dropdown", { maxLength: 1, editable: true })), false);
 });
 
-test("an undo leads back to the field for one character that it changed", () => {
+test("an undo leads back to the text field that it changed, to the first of several", () => {
     const box = (id, x, more) => field(id, "text", Object.assign({ maxLength: 1, rect: [x, 50, 12, 16] }, more));
-    const fields = [box("a", 10), box("b", 22), box("long", 40, { maxLength: 0 }), box("locked", 60, { readOnly: true })];
-    const at = x => F.boxAt(fields, [{ page: "p", rect: [x, 50, 12, 16] }])?.id ?? null;
+    const fields = [box("sum", 0), box("a", 10), box("b", 22), box("long", 40, { maxLength: 0 }), box("own", 80, { type: "dropdown", editable: true }),
+        box("locked", 60, { readOnly: true }), box("tick", 70, { type: "checkbox" }), box("choice", 90, { type: "dropdown" })];
+    const at = (...all) => F.textAt(fields, all.map(x => ({ page: "p", rect: [x, 50, 12, 16] })))?.id ?? null;
     assert.equal(at(22.01), "b");
-    for (const other of [30, 40, 60])
+    assert.equal(at(40), "long");
+    assert.equal(at(80), "own");
+    // what is calculated from it comes behind it
+    assert.equal(at(70, 40, 0), "long");
+    for (const other of [30, 60, 70, 90])
         assert.equal(at(other), null);
 });

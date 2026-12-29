@@ -60,11 +60,17 @@ function sibling(fields, id, by) {
     return group[(group.indexOf(current) + by + group.length) % group.length] ?? null;
 }
 
-// The one-character field at one of the places, which are of the same page.
-function boxAt(fields, places) {
+// The field with text at the first of the places that has one. They are all of the same page.
+function textAt(fields, places) {
     // the two rects are read by different libraries
     const same = (a, b) => a.every((value, i) => Math.abs(value - b[i]) < 0.5);
-    return fields.find(field => takesInput(field) && holdsOne(field) && places.some(place => same(place.rect, field.rect))) ?? null;
+    const texts = fields.filter(field => takesInput(field) && (field.type === "text" || field.editable));
+    for (const place of places) {
+        const found = texts.find(field => same(place.rect, field.rect));
+        if (found)
+            return found;
+    }
+    return null;
 }
 
 // what a click on a checkbox or radio button makes of the values

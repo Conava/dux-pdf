@@ -76,7 +76,11 @@ Item {
                 else
                     several.cursorPosition = several.positionAt(at.x, at.y);
             } else if (what?.fresh) {
-                (single?.typing ?? several).selectAll();
+                const editor = single?.typing ?? several;
+                if (what.appends)
+                    editor.cursorPosition = editor.length;
+                else
+                    editor.selectAll();
             }
         }
         if (!what)

@@ -15,9 +15,11 @@ Singleton {
     property var view: null
     readonly property PdfDocument document: view?.document ?? null
 
-    // {document, life, page, field, original, fresh, place, ahead, over, going}; place is where it was clicked, in
-    // logical pixels of the field, ahead what was typed before its editor was there, over what was typed once it was
-    // full and is for the next field, and going while the pages scroll to it
+    // {document, life, page, field, original, fresh, place, ahead, appends, over, going}
+    // place: where it was clicked, in logical pixels of the field
+    // ahead: what was typed before its editor was there; appends: that goes behind the text and not over it
+    // over: what was typed once it was full, which is for the next field
+    // going: while the pages scroll to it
     property var current: null
     property string text: ""
     property var chosen: []
@@ -35,8 +37,8 @@ Singleton {
     property int seeking: 0
     // 1 or -1 while a page after or before is asked for its fields
     property int crossing: 0
-    // {places, asked, ahead, over} while an undo or redo that came from an open field isn't answered yet: what it changed,
-    // and what was typed meanwhile
+    // {origin, places, asked, arriving, ahead, over} while an undo or redo that came from the open field origin isn't
+    // answered yet: what it changed, whether the pages still scroll there, and what was typed meanwhile
     property var returning: null
     // has the keyboard while the open field, or the one to return to, isn't there yet
     property TextInput early: null
@@ -84,10 +86,14 @@ Singleton {
         return pending[key]?.values ?? refused[key]?.values ?? field.values;
     }
 
-    // with what was typed before the field had its editor, which replaces the text as it does there
+    // with what was typed before the field had its editor, as it will be there
     function typedText(): string {
-        const ahead = current.ahead;
-        return Logic.lineText(ahead ? Logic.limited(ahead, ahead.length, Logic.limit(current.field))[0] : text);
+        if (current.ahead === "")
+            return Logic.lineText(text);
+        const start = current.appends ? text : "";
+        const most = Logic.limit(current.field);
+        const all = start + current.ahead;
+        return Logic.lineText(Logic.limited(all, all.length, most > 0 ? Math.max(most, Array.from(start).length) : 0)[0]);
     }
 
     function currentValues(): var {
@@ -144,6 +150,8 @@ Singleton {
             "fresh": true,
             "place": place,
             "ahead": ahead,
+            // an undo that leads back to a longer text is no reason to type over it
+            "appends": returning !== null && !place && !Logic.holdsOne(field),
             "over": "",
             "going": false,
             "picked": null
@@ -429,8 +437,13 @@ Singleton {
         if (editor && current && !Logic.holdsOne(current.field) && (changed() || editor.canUndo || editor.canRedo))
             return false;
         if (step === "undo" ? document.canUndo || unsent(document) : document.canRedo) {
+            const origin = returning?.origin ?? {
+                "page": current.page,
+                "id": current.field.id
+            };
             commit();
             returning = {
+                "origin": origin,
                 "ahead": "",
                 "over": "",
                 "places": []
@@ -442,29 +455,46 @@ Singleton {
         return true;
     }
 
-    // Once all steps are done, the field for one character that the last one changed gets the keyboard.
+    // Once all steps are done, the field whose text the last one changed gets the keyboard, else the one that was open.
     function comeBack(): void {
         const step = returning;
         if (!step || step.asked || document.busy)
             return;
+        step.asked = true;
         const seen = step.places.filter(place => view.canSee(place));
         const places = (seen.length > 0 ? seen : step.places).filter(place => place.rect);
         if (places.length === 0) {
-            stayAway();
+            backToOrigin();
             return;
         }
-        step.asked = true;
-        const source = document;
         const page = places[0].page;
-        // the page's overlay may still have the value from before the step
+        reopen(page, fields => Logic.textAt(fields, places.filter(place => place.page === page)), backToOrigin);
+    }
+
+    function backToOrigin(): void {
+        // the pages may still be on their way to what the step changed
+        returning.arriving = !view.resting;
+        if (returning.arriving)
+            return;
+        const origin = returning.origin;
+        reopen(origin.page, fields => fields.find(field => field.id === origin.id && Logic.takesInput(field) && view.canSee({
+                    "page": origin.page,
+                    "rect": field.rect
+                })), stayAway);
+    }
+
+    // Asks for the page, since its overlay may still have the values from before the step.
+    function reopen(page: string, find: var, otherwise: var): void {
+        const step = returning;
+        const source = document;
         source.request("page.info", {
             "page": page
         }, answer => {
             if (returning !== step || source !== document)
                 return;
-            const field = answer.ok && canFill() ? Logic.boxAt(answer.fields, places.filter(place => place.page === page)) : null;
+            const field = answer.ok && canFill() ? find(answer.fields) : null;
             if (!field) {
-                stayAway();
+                otherwise();
                 return;
             }
             const key = keyOf(source, field.id);
@@ -648,8 +678,12 @@ Singleton {
     Connections {
         target: root.view
         function onRestingChanged() {
-            if (root.view.resting && root.current)
+            if (!root.view.resting)
+                return;
+            if (root.current)
                 root.current.going = false;
+            if (root.returning?.arriving)
+                root.backToOrigin();
         }
         // a click beside the fields, also after the open one scrolled away
         function onActiveFocusChanged() {

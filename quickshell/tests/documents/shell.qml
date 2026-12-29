@@ -758,7 +758,7 @@ ShellRoot {
                 "ok": true,
                 "links": [],
                 "annots": [],
-                "fields": kept.fields[call.params.page] ?? []
+                "fields": JSON.parse(JSON.stringify(kept.fields[call.params.page] ?? []))
             });
         }
     }
@@ -790,6 +790,11 @@ ShellRoot {
         }
     }
 
+    // the pages are asked for their fields again
+    function changedForm(): void {
+        Backend.handlers.doc(boxesAt(1));
+    }
+
     function pressUndo(): void {
         FormState.takesStep({
             "key": Qt.Key_Z,
@@ -797,7 +802,7 @@ ShellRoot {
         }, typedIn());
     }
 
-    // the undo of what was filled in last, in a field on page 1
+    // the undo of what was done last, in a field on page 1 or, with a page's id, on all of it
     function boxUndone(id: string): bool {
         boxesFilled(0);
         if (!Backend.calls.some(call => call.method === "doc.undo" && !call.answered))
@@ -807,7 +812,7 @@ ShellRoot {
         reply("doc.undo", {
             "ok": true,
             "rev": rev,
-            "places": [placeOn("a1", box(id, 1).rect)]
+            "places": [placeOn("a1", kept.fields.a1.find(field => field.id === id)?.rect ?? null)]
         });
         return true;
     }
@@ -895,6 +900,33 @@ ShellRoot {
                 }, () => boxUndone("one"), () => readBoxes(), aWhile, () => {
                     readBoxes();
                     eq("from the toolbar", typedIn() === null, true);
+                }],
+            "an undo in a longer field leads back to it, and one of no text to the field that was open": [...openBoxes("b7", [box("three", 1)]), () => {
+                    kept.fields.a1.push(box("name", 0));
+                    changedForm();
+                }, () => {
+                    readBoxes();
+                    return find(item => item.objectName === "field-name") !== null;
+                }, () => {
+                    find(item => item.objectName === "field-name").Accessible.pressAction();
+                }, () => typedIn()?.text === "", () => {
+                    typeKeys("Hello");
+                    find(item => item.objectName === "field-one").Accessible.pressAction();
+                    pressUndo();
+                    kept.fields.a1[2].values = ["Hell"];
+                    typeKeys("p");
+                }, () => boxUndone("name"), () => {
+                    readBoxes();
+                    return typedIn()?.text === "Hellp";
+                }, () => {
+                    find(item => item.objectName === "field-one").Accessible.pressAction();
+                    pressUndo();
+                    typeKeys("5");
+                }, () => boxUndone("a1"), () => {
+                    readBoxes();
+                    return boxesFilled(3);
+                }, () => {
+                    eq("filled in", kept.filled, [["name", "Hello"], ["name", "Hellp"], ["one", "5"]]);
                 }],
             "what is typed before a field for one character shows is kept when it is finished": finishedEarly("b3", box("three", 1), "3"),
             "what is typed before a longer field shows is kept when it is finished": finishedEarly("b4", box("name", 0), "34X"),
