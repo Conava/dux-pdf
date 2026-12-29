@@ -175,11 +175,16 @@ expect "with all pages" [ "$(pages "$W/out/printed-2.pdf")" = "$(pages "$paper")
 click slot-organize
 soon "the pages" is gridOpen false
 
+click slot-print
+expect "the toolbar's Print button opens the print dialog" logged prepare-print 4
+expect "and prints every page" test -f "$W/out/printed-3.pdf"
+soon "the answer" idle
+
 probe run save
 soon "the saved file" is shownDocument.dirty false
 echo wait >"$W/chosen"
 press P CTRL
-soon "the waiting dialog" logged prepare-print 4
+soon "the waiting dialog" logged prepare-print 5
 probe run close
 expect "closing the tab closes the dialog" logged close 1
 expect "and the tab" says "" tabs
@@ -194,12 +199,12 @@ press Escape
 menu_closed() { ! menu_open; }
 soon "the menu to close" menu_closed
 press P CTRL
-soon "the waiting dialog" logged prepare-print 5
+soon "the waiting dialog" logged prepare-print 6
 dpdf ipc ui.quit >/dev/null 2>&1
 ended() { ! kill -0 "$APP" 2>/dev/null; }
 expect "closing the window closes the dialog" logged close 2
 expect "and ends the app" ended
-[ ! -e "$W/out/printed-3.pdf" ] || fail "a closed dialog prints"
+[ ! -e "$W/out/printed-4.pdf" ] || fail "a closed dialog prints"
 
 kill "$PORTAL"
 wait "$PORTAL" 2>/dev/null

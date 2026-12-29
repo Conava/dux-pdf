@@ -12,7 +12,9 @@ DMenu {
 
     property PdfDocument document: null
     property bool compact: false
+    property bool zoomFolded: false
     property bool gridOpen: false
+    property string fitMode: ""
 
     readonly property bool ready: document?.ready ?? false
 
@@ -85,23 +87,35 @@ DMenu {
 
     Action {
         command: "zoomIn"
-        visible: root.compact && root.ready && !root.gridOpen
+        visible: root.zoomFolded && root.ready && !root.gridOpen
         iconName: "zoom_in"
         text: I18n.tr("Zoom in", "action")
     }
 
     Action {
         command: "zoomOut"
-        visible: root.compact && root.ready && !root.gridOpen
+        visible: root.zoomFolded && root.ready && !root.gridOpen
         iconName: "zoom_out"
         text: I18n.tr("Zoom out", "action")
     }
 
     Action {
         command: "fitWidth"
-        visible: root.compact && root.ready && !root.gridOpen
+        visible: root.zoomFolded && root.ready && !root.gridOpen
         iconName: "fit_width"
         text: I18n.tr("Fit width", "zoom choice")
+        checkable: true
+        // asked again at each opening, because a click on a checkable row changes it
+        checked: root.visible && root.fitMode === "width"
+    }
+
+    Action {
+        command: "fitPage"
+        visible: root.zoomFolded && root.ready && !root.gridOpen
+        iconName: "fit_page"
+        text: I18n.tr("Fit page", "zoom choice")
+        checkable: true
+        checked: root.visible && root.fitMode === "page"
     }
 
     Action {

@@ -28,12 +28,15 @@ Rectangle {
     readonly property int pageCount: document?.pages.length ?? 0
     readonly property alias searchBar: searchBar
     readonly property alias moreButton: moreButton
+    // no room for the zoom button, so the More menu has to zoom
+    readonly property bool zoomFolded: compact || middle.width < middle.zoomWidth
 
     signal sidebarToggled
     signal gridToggled
     signal searchToggled
     signal editToggled
     signal saveRequested
+    signal printRequested
     signal selectAllRequested
     signal moreRequested
     signal finished
@@ -48,6 +51,8 @@ Rectangle {
 
         property string name: ""
         property bool available: true
+        // left out for want of room
+        property bool folded: false
         property alias iconName: button.iconName
         property alias iconFilled: button.iconFilled
         property alias variant: button.variant
@@ -59,7 +64,8 @@ Rectangle {
 
         implicitWidth: button.width
         implicitHeight: button.height
-        enabled: available
+        visible: !folded
+        enabled: available && !folded
         // The button that had the keyboard would keep it and let no key through.
         onEnabledChanged: {
             if (!enabled && button.focus)
@@ -134,9 +140,9 @@ Rectangle {
 
         Slot {
             name: "slot-redo"
-            visible: !root.compact
+            folded: root.compact
             available: root.editing
-            enabled: available && (root.document.canRedo || EditState.undone !== null)
+            enabled: available && !folded && (root.document.canRedo || EditState.undone !== null)
             iconName: "redo"
             tooltipText: Shortcuts.hint(I18n.tr("Redo", "action"), "redo")
             onClicked: {
@@ -149,17 +155,23 @@ Rectangle {
     Item {
         id: middle
 
-        // A search takes the page controls' place and, when it is tight, the first group's.
+        // A search takes the page controls' place and, when it is tight, the first group's and the places of buttons
+        // that aren't shown.
         readonly property real innerEdge: {
-            const search = I18n.isRtl ? end.x + searchSlot.x + searchSlot.width : end.x + searchSlot.x;
-            const group = I18n.isRtl ? end.x + end.width : end.x;
-            return root.searchOpen ? search : group;
+            if (!root.searchOpen)
+                return I18n.isRtl ? end.x + end.width : end.x;
+            const first = root.editing ? organizeSlot : root.unsaved && !root.compact ? saveSlot : editPlace;
+            return end.x + (I18n.isRtl ? first.x + first.width : first.x);
         }
         readonly property real outerEdge: {
             if (!start.visible)
                 return I18n.isRtl ? root.width : 0;
             return I18n.isRtl ? start.x : start.x + start.width;
         }
+
+        // what the page controls need with the zoom button, and with - and + beside it too
+        readonly property real zoomWidth: pageField.implicitWidth + Style.spacingL + zoomButton.implicitWidth
+        readonly property real stepsWidth: zoomWidth + zoomOut.implicitWidth + zoomIn.implicitWidth
 
         function centered(size: real): real {
             return Math.round(Math.max(0, Math.min(width - size, (root.width - size) / 2 - x)));
@@ -190,22 +202,37 @@ Rectangle {
 
             Row {
                 anchors.verticalCenter: parent.verticalCenter
-                visible: !root.compact
+                visible: !root.zoomFolded
 
                 Slot {
+                    id: zoomOut
+
+                    name: "zoomOut"
+                    folded: root.zoomFolded || middle.width < middle.stepsWidth
                     iconName: "remove"
                     tooltipText: Shortcuts.hint(I18n.tr("Zoom out", "action"), "zoomOut")
                     onClicked: root.travel.zoomStep(-1)
                 }
 
                 ZoomButton {
+                    id: zoomButton
+
                     objectName: "zoom"
                     anchors.verticalCenter: parent.verticalCenter
                     view: root.view
                     travel: root.travel
+                    enabled: !root.zoomFolded
+                    onEnabledChanged: {
+                        if (!enabled && focus)
+                            root.finished();
+                    }
                 }
 
                 Slot {
+                    id: zoomIn
+
+                    name: "zoomIn"
+                    folded: root.zoomFolded || middle.width < middle.stepsWidth
                     iconName: "add"
                     tooltipText: Shortcuts.hint(I18n.tr("Zoom in", "action"), "zoomIn")
                     onClicked: root.travel.zoomStep(1)
@@ -262,8 +289,10 @@ Rectangle {
         spacing: root.compact ? Style.spacingXXS : Style.spacingXS
 
         Slot {
+            id: organizeSlot
+
             name: "slot-organize"
-            available: root.editing && !(root.compact && root.searchOpen)
+            available: root.editing
             checkable: true
             checked: root.gridOpen
             iconName: "grid_view"
@@ -272,10 +301,12 @@ Rectangle {
         }
 
         Slot {
+            id: saveSlot
+
             name: "slot-save"
-            visible: !root.compact
+            folded: root.compact
             available: root.ready && (root.editing || root.unsaved)
-            enabled: available && root.unsaved
+            enabled: available && !folded && root.unsaved
             variant: root.unsaved ? "tonal" : "standard"
             iconName: "save"
             iconFilled: root.unsaved
@@ -283,19 +314,9 @@ Rectangle {
             onClicked: root.saveRequested()
         }
 
-        Slot {
-            id: searchSlot
-
-            name: "slot-search"
-            available: root.onPages
-            checkable: true
-            checked: root.searchOpen
-            iconName: root.searchOpen ? "close" : "search"
-            tooltipText: root.searchOpen ? I18n.tr("Close search", "tooltip") : Shortcuts.hint(I18n.tr("Search", "action"), "search")
-            onClicked: root.searchToggled()
-        }
-
         Item {
+            id: editPlace
+
             anchors.verticalCenter: parent.verticalCenter
             width: editButton.width
             height: editButton.height
@@ -309,6 +330,25 @@ Rectangle {
                 on: root.editing
                 onClicked: root.editToggled()
             }
+        }
+
+        Slot {
+            name: "slot-search"
+            available: root.onPages
+            checkable: true
+            checked: root.searchOpen
+            iconName: root.searchOpen ? "close" : "search"
+            tooltipText: root.searchOpen ? I18n.tr("Close search", "tooltip") : Shortcuts.hint(I18n.tr("Search", "action"), "search")
+            onClicked: root.searchToggled()
+        }
+
+        Slot {
+            name: "slot-print"
+            folded: root.compact
+            available: root.ready
+            iconName: "print"
+            tooltipText: Shortcuts.hint(I18n.tr("Print…", "action that opens the print dialog"), "print")
+            onClicked: root.printRequested()
         }
 
         Slot {

@@ -760,6 +760,7 @@ FloatingWindow {
                 }
                 onEditToggled: window.toggleMode()
                 onSaveRequested: window.run("save")
+                onPrintRequested: window.run("print")
                 onSelectAllRequested: window.run("selectAll")
                 onMoreRequested: {
                     const corner = moreButton.mapToItem(root, moreButton.width, moreButton.height + Style.spacingXS);
@@ -1142,6 +1143,8 @@ FloatingWindow {
             parent: root
             document: window.current
             compact: window.compact
+            zoomFolded: toolbar.zoomFolded
+            fitMode: pageView.fitMode
             gridOpen: window.gridOpen
             onChosen: id => window.run(id)
         }

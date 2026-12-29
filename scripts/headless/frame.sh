@@ -134,6 +134,12 @@ QtObject {
         function run(id: string): void {
             root.window.run(id);
         }
+        function focusOn(name: string): void {
+            root.find(root.content, name).forceActiveFocus(Qt.TabFocusReason);
+        }
+        function focused(): string {
+            return root.window.contentItem.Window.window.activeFocusItem?.objectName ?? "";
+        }
         function place(name: string): string {
             const item = root.find(root.content, name);
             if (!item?.visible || item.opacity < 1 || item.available === false)
@@ -183,7 +189,7 @@ theme() {
     echo "{\"isLightMode\": $1}" >"$W/state/dms/session.json"
 }
 size() {
-    hyprctl dispatch 'hl.dsp.window.float({action="set"})' >/dev/null
+    float_window
     hyprctl dispatch "hl.dsp.window.resize({x=$1,y=$2})" >/dev/null
     hyprctl dispatch 'hl.dsp.window.center({})' >/dev/null
     wait_until "the window to be $1 wide" 5 is width "$1"
@@ -247,7 +253,7 @@ closes() {
     left=$(ls -d "$XDG_RUNTIME_DIR"/dpdf-* 2>/dev/null)
     [ -z "$left" ] || { fact "     left: $left"; return 1; }
 }
-slots() { for slot in sidebar tools undo redo organize save search edit more; do echo "$slot $(frame place "slot-$slot")"; done; }
+slots() { for slot in sidebar tools undo redo organize save edit search print more; do echo "$slot $(frame place "slot-$slot")"; done; }
 # same_slots A B [LEAST]: the slots in both files, at least LEAST of them, lie in the same places
 same_slots() {
     [ "$(wc -l <"$1")" -gt 0 ] && awk -v least="${3:-5}" 'NF > 1 && NR == FNR { seen[$1] = $0; next } NF > 1 && ($1 in seen) { n++; if (seen[$1] != $0) { print "moved:", seen[$1], "->", $0; bad = 1 } } END { exit bad || n < least }' "$1" "$2"
@@ -289,6 +295,25 @@ expect "a tab keeps its place and zoom" [ "$before" = "$(ask info)" ]
 frame run fitWidth
 sleep 0.5
 
+# tab_order FIRST NEXT...: Tab goes from the first button through the others
+tab_order() {
+    local name
+    frame focusOn "$1"
+    shift
+    for name in "$@"; do
+        press Tab
+        [ "$(frame focused)" = "$name" ] || { fact "     Tab went to $(frame focused), not $name"; return 1; }
+    done
+}
+# the search field is open and lies over none of the bar's buttons before it
+apart() {
+    local field slot
+    field=$(frame place searchField)
+    [ -n "$field" ] || return 1
+    for slot in organize save edit; do
+        awk -v f="$field" -v b="$(frame place "slot-$slot")" -v n="$slot" 'BEGIN { split(f, s); if (split(b, o) == 4 && s[1] + s[3] > o[1] && o[1] + o[3] > s[1]) { print "covers", n; exit 1 } }' || return 1
+    done
+}
 slots >"$W/out/slots-browse.txt"
 click slot-edit
 expect "the Edit button turns editing on" wait_until "edit mode" 5 is shownDocument.mode '"edit"'
@@ -296,15 +321,27 @@ sleep 0.5
 slots >"$W/out/slots-edit.txt"
 shot edit
 expect "the toolbar's buttons stay in place in edit mode" same_slots "$W/out/slots-browse.txt" "$W/out/slots-edit.txt"
+expect "organize comes before edit" tab_order slot-organize slot-edit slot-search slot-print slot-more
+frame run dismiss
+click slot-search
+wait_until "the search field" 3 is searchOpen true
+sleep 0.4
+shot search-edit
+expect "while editing, the search leaves organize, save and edit alone" apart
+click slot-search
+wait_until "the search to close" 3 is searchOpen false
 click slot-edit
 expect "and off" wait_until "browse mode" 5 is shownDocument.mode '"browse"'
 
+expect "the toolbar ends in edit, search, print and more, in that order for Tab too" tab_order slot-edit slot-search slot-print slot-more
+frame run dismiss
 click slot-search
 wait_until "the search field" 3 is searchOpen true
 sleep 0.4
 slots >"$W/out/slots-search.txt"
 shot search
 expect "they stay in place while searching" same_slots "$W/out/slots-browse.txt" "$W/out/slots-search.txt"
+expect "the search leaves the buttons alone" apart
 click slot-search
 wait_until "the search to close" 3 is searchOpen false
 
@@ -845,6 +882,8 @@ sleep 0.5
 slots >"$W/out/slots-narrow-search.txt"
 shot narrow-search
 expect "narrow, they stay in place while searching" same_slots "$W/out/slots-narrow.txt" "$W/out/slots-narrow-search.txt" 3
+expect "narrow, the print button is left out" [ -z "$(frame place slot-print)" ]
+expect "narrow, the search leaves edit alone" apart
 click slot-search
 sleep 0.3
 click slot-sidebar
@@ -867,6 +906,78 @@ was=$(zoom)
 entry "Zoom out" "a smaller one" 'zoomed "<" "$was"'
 steady
 entry "Fit width" "the width" '[ "$(frame fitMode)" = width ]'
+# the page controls end before the first button of the group on the right
+controls_clear() {
+    local name
+    for name in zoom zoomIn; do
+        awk -v a="$(frame place "$name")" -v b="$(frame place slot-organize)" -v n="$name" 'BEGIN { if (split(a, s) == 4 && split(b, o) == 4 && s[1] + s[3] > o[1]) { print n, "reaches", s[1] + s[3], "past", o[1]; exit 1 } }' || return 1
+    done
+}
+edit_narrowest() {
+    click slot-edit
+    wait_until "edit mode" 5 is shownDocument.mode '"edit"'
+    for width in 1000 860 800 720; do
+        size "$width" 700
+        shot "bar-$width"
+        expect "$width wide, the page controls keep clear of the buttons" controls_clear
+    done
+    click slot-more
+    sleep 0.5
+    expect "without room for the zoom button, the More menu zooms" [ -n "$(frame button "Zoom in")" ]
+    press Escape
+    sleep 0.3
+    size 420 700
+    sleep 0.6
+    shot narrowest-edit
+    click slot-search
+    wait_until "the search field" 3 is searchOpen true
+    sleep 0.5
+    shot narrowest-search
+    expect "in the smallest window, the search leaves organize and edit alone" apart
+    expect "and organize stays" [ -n "$(frame place slot-organize)" ]
+    click slot-search
+    wait_until "the search to close" 3 is searchOpen false
+    click slot-edit
+    wait_until "browse mode" 5 is shownDocument.mode '"browse"'
+    size 480 800
+}
+edit_narrowest
+# a button the window leaves out gives the keyboard back, or Space would still press it
+left_out() {
+    size 1000 700
+    frame focusOn "$1"
+    [ "$(frame focused)" = "$1" ] || { fact "     $1 didn't take the focus"; return 1; }
+    size 420 700
+    [ "$(frame focused)" != "$1" ] || { fact "     $1 kept the focus"; return 1; }
+}
+for button in slot-print zoomOut zoom zoomIn; do
+    expect "a narrow window takes the keyboard from $button" left_out "$button"
+done
+size 1000 700
+cp "$links" "$W/pdfs/leftout.pdf"
+open_file "$W/pdfs/leftout.pdf"
+wait_until "the file" 10 at "$W/pdfs/leftout.pdf"
+click slot-edit
+wait_until "edit mode" 5 is shownDocument.mode '"edit"'
+sleep 1
+frame run rotateRight
+sleep 0.5
+frame run rotateRight
+sleep 0.5
+frame run undo
+wait_until "something to save and to redo" 5 is shownDocument.dirty true
+sleep 0.5
+for button in slot-save slot-redo; do
+    expect "a narrow window takes the keyboard from $button" left_out "$button"
+done
+size 1000 700
+press S CTRL
+wait_until "saved" 8 is shownDocument.dirty false
+press W CTRL
+wait_until "it to close" 8 eval '[[ " $(frame titles) " != *" leftout.pdf "* ]]'
+frame run tab1
+wait_until "the first tab" 5 at "$text"
+size 480 800
 narrowed=$W/pdfs/narrowed.pdf
 cp "$links" "$narrowed"
 open_file "$narrowed"

@@ -254,7 +254,7 @@ size() {
 }
 theme true
 
-slots() { for slot in sidebar tools undo redo organize save search edit more; do echo "$slot $(probe place "slot-$slot")"; done; }
+slots() { for slot in sidebar tools undo redo organize save edit search print more; do echo "$slot $(probe place "slot-$slot")"; done; }
 same_slots() {
     awk 'NF > 1 && NR == FNR { seen[$1] = $0; next } NF > 1 && ($1 in seen) { n++; if (seen[$1] != $0) { print "moved:", seen[$1], "->", $0; bad = 1 } } END { exit bad || n < 3 }' "$W/out/slots-edit.txt" "$W/out/slots-$1.txt"
 }
