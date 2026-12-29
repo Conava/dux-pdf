@@ -13,14 +13,14 @@ ICON_DIR=$(DATA_DIR)/icons/hicolor/scalable/apps
 APPLICATIONS_DIR=$(DATA_DIR)/applications
 METAINFO_DIR=$(DATA_DIR)/metainfo
 LICENSE_DIR ?= $(DATA_DIR)/licenses/$(BINARY_NAME)
-LICENSE_FILES=LICENSE $(wildcard THIRD_PARTY_LICENSES)
+LICENSES=$(BUILD_DIR)/THIRD_PARTY_LICENSES
 QMLFORMAT ?= /usr/lib/qt6/bin/qmlformat
 # find doesn't follow the DCommon symlink, so the submodule is left out
 QML_FILES=$(shell find $(SHELL_DIR) -name '*.qml')
 # only a FILE given to make counts, not one the environment happens to have
 RUN_FILE=$(filter command line,$(origin FILE))
 
-.PHONY: all build dev run clean check lint lint-go lint-qml lint-qml-format test test-go test-qml test-race \
+.PHONY: all build dev run clean check lint lint-go lint-qml lint-qml-format test test-go test-qml test-licenses test-race \
 	headless headless-all fmt vet update-common update-qtruntime install uninstall dist help
 
 all: build
@@ -47,13 +47,16 @@ clean:
 
 check: lint test test-race build
 
-test: test-go test-qml
+test: test-go test-qml test-licenses
 
 test-go:
 	@$(MAKE) -C $(CORE_DIR) test
 
 test-qml:
 	@for t in $(SHELL_DIR)/tests/*.test.js; do [ ! -e "$$t" ] || node "$$t" || exit 1; done
+
+test-licenses:
+	@scripts/third-party-licenses.test.sh
 
 test-race:
 	@$(MAKE) -C $(CORE_DIR) test-race
@@ -94,12 +97,13 @@ install:
 	@test -f $(BUILD_DIR)/$(BINARY_NAME) || { echo "$(BUILD_DIR)/$(BINARY_NAME) not found; run 'make' first"; exit 1; }
 	@case "$$($(BUILD_DIR)/$(BINARY_NAME) version 2>/dev/null)" in "$(BINARY_NAME) dev "*) \
 		echo "$(BUILD_DIR)/$(BINARY_NAME) is a development build, which needs this folder; run 'make' first"; exit 1;; esac
+	@test -f $(LICENSES) || { echo "$(LICENSES) not found; run 'make' first"; exit 1; }
 	@install -D -m 755 $(BUILD_DIR)/$(BINARY_NAME) $(DESTDIR)$(INSTALL_DIR)/$(BINARY_NAME)
 	@install -D -m 644 $(ASSETS_DIR)/$(ICON_ID).svg $(DESTDIR)$(ICON_DIR)/$(ICON_ID).svg
 	@install -D -m 644 $(ASSETS_DIR)/$(DESKTOP_ID).desktop $(DESTDIR)$(APPLICATIONS_DIR)/$(DESKTOP_ID).desktop
 	@install -D -m 644 $(ASSETS_DIR)/$(DESKTOP_ID).metainfo.xml $(DESTDIR)$(METAINFO_DIR)/$(DESKTOP_ID).metainfo.xml
 	@install -d $(DESTDIR)$(LICENSE_DIR)
-	@install -m 644 $(LICENSE_FILES) $(DESTDIR)$(LICENSE_DIR)
+	@install -m 644 LICENSE $(LICENSES) $(DESTDIR)$(LICENSE_DIR)
 	@test -n "$(DESTDIR)" || gtk-update-icon-cache -q $(DATA_DIR)/icons/hicolor 2>/dev/null || true
 	@test -n "$(DESTDIR)" || update-desktop-database -q $(APPLICATIONS_DIR) 2>/dev/null || true
 	@echo "Installed. Launch with '$(BINARY_NAME)' or the desktop entry."
@@ -138,7 +142,7 @@ help:
 	@echo "                   Open windows are asked to close first and may ask about unsaved changes."
 	@echo "check            - lint, test, test-race and build"
 	@echo "lint             - lint-go, lint-qml and lint-qml-format"
-	@echo "test             - test-go and test-qml"
+	@echo "test             - test-go, test-qml and test-licenses"
 	@echo "test-race        - Go tests under the race detector (needs a C compiler)"
 	@echo "headless         - The app in a sandboxed nested compositor; SCENARIO= picks one"
 	@echo "headless-all     - Every headless scenario"

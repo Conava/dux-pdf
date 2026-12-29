@@ -3,6 +3,7 @@ SOURCE_DIR=cmd/$(BINARY_NAME)
 BUILD_DIR=bin
 SHELL_SRC=../quickshell
 EMBED_DIR=internal/shellembed/dist
+LICENSES=$(BUILD_DIR)/THIRD_PARTY_LICENSES
 
 GO=go
 
@@ -31,9 +32,11 @@ QTRUNTIME_EMBED_DIR = internal/qtruntimeembed/lib
 ifeq ($(QTRUNTIME),0)
 QTRUNTIME_DEP =
 QTRUNTIME_TAG =
+QTRUNTIME_LICENSES =
 else
 QTRUNTIME_DEP = qtruntime
 QTRUNTIME_TAG = withqtruntime
+QTRUNTIME_LICENSES = --qtruntime
 endif
 
 qtruntime:
@@ -57,9 +60,13 @@ sync-shell:
 	@rm -rf $(EMBED_DIR)/scripts $(EMBED_DIR)/tests
 	@cd $(EMBED_DIR) && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16 > .dankrev
 
+# The license list is written here and not by install: it has to match this binary, and an install as root may have no Go.
 build: sync-shell $(QTRUNTIME_DEP)
 	@mkdir -p $(BUILD_DIR)
+	@rm -f $(LICENSES)
 	CGO_ENABLED=0 $(GO) build -tags 'withshell $(QTRUNTIME_TAG)' $(BUILD_LDFLAGS) -o $(BUILD_DIR)/$(BINARY_NAME) ./$(SOURCE_DIR)
+	@GO="$(GO)" ../scripts/third-party-licenses.sh $(QTRUNTIME_LICENSES) > $(LICENSES).tmp
+	@mv $(LICENSES).tmp $(LICENSES)
 	@echo "Build complete: $(BUILD_DIR)/$(BINARY_NAME)"
 
 dev: $(QTRUNTIME_DEP)

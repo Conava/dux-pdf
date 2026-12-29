@@ -23,7 +23,7 @@ The two sides talk over a unix socket, one JSON object per line. Changing one si
 - **Scale** is device pixels per point: `zoom * 96/72 * devicePixelRatio`. A page is `round(width * scale)` by `round(height * scale)` device pixels, cut into tiles of at most 1024.
 - **Revisions.** A document's `rev` goes up with every change, also with an undo. An edit says which `rev` it is based on. A page's `rev` stands for how the page looks, so after an undo it has its old value again.
 - Files are hostile input: bound sizes and time, and report an error instead of crashing.
-- `CGO_ENABLED=0` and no GPL-3 or AGPL dependencies. A new or updated dependency means running `scripts/third-party-licenses.sh --write`.
+- `CGO_ENABLED=0` and no GPL-3 or AGPL dependencies. The build writes the list of licenses with `scripts/third-party-licenses.sh`, which refuses such a Go module. Anything else built into the binary is added there by hand.
 - The default PDF app is never changed without the user asking.
 - A shared widget is fixed in dux-qml-common, not patched here.
 - **Every window has its own backend and interface process.** Before a file opens, the other windows are asked once whether they have it. Two windows can still end up with the same file, so saving first checks whether the file on disk has changed. Files that all windows share, such as the settings, are read again before each write, under `filelock.Do` in Go.

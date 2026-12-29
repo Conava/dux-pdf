@@ -65,4 +65,4 @@ Files open in a tab of the window used last, or each in a new window if the sett
 
 ## License
 
-MIT, see [LICENSE](LICENSE). [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES) has the licenses of everything built into the binary.
+MIT, see [LICENSE](LICENSE). `make` writes the licenses of everything built into the binary to `core/bin/THIRD_PARTY_LICENSES`, and they are installed with the app.
