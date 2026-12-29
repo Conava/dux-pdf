@@ -73,6 +73,24 @@ ShellRoot {
         }
     }
 
+    // Left alone, Qt takes the window off the screen when the compositor asks to close it, and one that is shown
+    // again for a question gets a new place and size. With nothing to ask yet, it still goes right away.
+    Connections {
+        target: (windowLoader.item as MainWindow)?.contentItem.Window.window ?? null
+
+        function onClosing(close) {
+            close.accepted = false;
+            Qt.callLater(() => {
+                const window = windowLoader.item as MainWindow;
+                if (!window)
+                    return;
+                window.requestClose();
+                if (!window.asking)
+                    window.visible = false;
+            });
+        }
+    }
+
     // Every window of the app is a process of its own with the same app id, and nothing but the title tells their
     // toplevels apart. Looked up on demand: a binding would wake the app for every window change on the desktop.
     Timer {
