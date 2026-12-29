@@ -478,7 +478,8 @@ func (f *font) readMeaning(r *run) {
 	if ok {
 		f.meaning, ok = r.meanings(data)
 	}
-	f.broken = !ok
+	// Meanings are kept by the number of a code.
+	f.broken = !ok || len(f.meaning) > 0 && f.encoding != nil && f.encoding.ambiguous()
 }
 
 // letters is how many characters the glyph stands for.

@@ -164,7 +164,7 @@ func (u *unfolder) unfold(data []byte, depth int) {
 				u.stems += count / 2
 				at += (u.stems + 7) / 8
 			case 12:
-				if at++; data[at-1] < 34 || data[at-1] > 37 {
+				if at++; data[at-1] != 0 && (data[at-1] < 34 || data[at-1] > 37) {
 					damaged() // it calculates
 				}
 			case endChar:

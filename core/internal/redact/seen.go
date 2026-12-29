@@ -60,7 +60,8 @@ func See(ctx context.Context, d Document, strict bool) (seen Seen, err error) {
 	}
 	for _, key := range slices.Sorted(maps.Keys(s.faces)) {
 		f := s.faces[key]
-		if f.odd {
+		// Every new font has the codes of Identity-H. The table of another one can have some that nothing shows any more.
+		if f.odd || f.encoding != nil && !f.encoding.identity {
 			seen.Odd = append(seen.Odd, f.value)
 		} else if strict {
 			if s.checkFont(f, len(s.faces)) != nil {
@@ -79,6 +80,7 @@ type observer struct {
 	values map[Ref][]byte // what objects come to that nothing is drawn with
 	images map[Ref][]byte
 	line   []byte // of say, to use it again
+	opened int    // drawings that are being read
 }
 
 type observed struct {
@@ -87,16 +89,26 @@ type observed struct {
 	codes map[string]*shown
 	odd   bool
 	own   *scopeUse
+	// borrows says that the font has no list itself. Its drawings go by the one of each page then, so that they can look
+	// different there. The codes in free need none.
+	borrows bool
+	free    map[string]bool
+	looks   map[string]*shown // by the sign of the list and the code
+	open    map[string]bool   // the codes whose drawings are being read
 }
 
 type scopeUse struct {
-	all  Dict
-	used map[Name]map[Name]bool
-	odd  bool
+	value any
+	sign  string // empty until it is needed
+	all   Dict
+	used  map[Name]map[Name]bool
+	odd   bool
+	lent  bool // to a font without a list of its own
 }
 
 type observedText struct {
 	font    *observed
+	list    *scopeUse // where it was chosen
 	spacing float64
 }
 
@@ -145,11 +157,14 @@ func (s *observer) added(line []byte, part any) []byte {
 }
 
 func (s *observer) resources(value any) *scopeUse {
-	return &scopeUse{all: s.dict(value), used: map[Name]map[Name]bool{}}
+	return &scopeUse{value: value, all: s.dict(value), used: map[Name]map[Name]bool{}}
 }
 
 func (s *observer) lead(u *scopeUse, kind, name Name) any {
 	list, _ := get[Dict](s.run, u.all[kind])
+	if u.lent && always(kind, name) {
+		return list[name]
+	}
 	if u.used[kind] == nil {
 		u.used[kind] = map[Name]bool{}
 	}
@@ -167,7 +182,7 @@ func (s *observer) allUsed(u *scopeUse) {
 			continue
 		}
 		for name := range list {
-			if !u.used[kind][name] && (kind != "ColorSpace" || !slices.Contains([]Name{"DefaultGray", "DefaultRGB", "DefaultCMYK"}, name)) {
+			if !u.used[kind][name] && (kind != "ColorSpace" || !slices.Contains(defaultSpaces, name)) {
 				tells("a resource that nothing shows")
 			}
 		}
@@ -193,6 +208,9 @@ func (s *observer) content(value any, u *scopeUse, st observedText, depth int) {
 			st.font.odd = true
 		}
 		fonts, _ := get[Dict](s.run, u.all["Font"])
+		if u.lent {
+			fonts = nil // Renew has looked for what it takes from there
+		}
 		for name := range fonts {
 			if f := s.face(fonts[name], u, name); f != nil {
 				f.odd = true
@@ -228,13 +246,18 @@ func (s *observer) face(value any, u *scopeUse, name Name) *observed {
 	key := fmt.Sprintf("%d %d", ref.Number, ref.Generation)
 	if !isRef {
 		key = fmt.Sprintf("in %p %s", u, name)
+		if u.lent {
+			key = u.sign + " " + string(name)
+		}
 	}
 	f, known := s.faces[key]
 	if !known {
+		s.spend(100)
 		f = &observed{value: value, codes: map[string]*shown{}}
 		f.font = newScope(s.run, nil).load(value)
-		if f.type3 != nil && s.get(f.dict["Resources"]) != nil {
-			f.own = s.resources(f.dict["Resources"])
+		if f.type3 != nil {
+			f.own, f.borrows = s.resources(f.dict["Resources"]), s.get(f.dict["Resources"]) == nil
+			f.free, f.looks, f.open = map[string]bool{}, map[string]*shown{}, map[string]bool{}
 		}
 		s.faces[key] = f
 	}
@@ -284,7 +307,7 @@ func (s *observer) operators(l *lexer, u *scopeUse, st observedText, depth int) 
 			a := need("Nn")
 			name := a[0].(Name)
 			if value := s.lead(u, "Font", name); value != nil {
-				st.font = s.face(value, u, name)
+				st.font, st.list = s.face(value, u, name), u
 			} else {
 				st.font = nil
 			}
@@ -383,9 +406,21 @@ func (s *observer) show(st observedText, op keyword, value any) {
 			code := string(text[:length])
 			text = text[length:]
 			c, known := f.codes[code]
+			look := ""
+			if f.borrows && !f.free[code] {
+				if st.list.sign == "" {
+					st.list.sign = s.sign(st.list.value)
+				}
+				look = st.list.sign + code
+				c, known = f.looks[look]
+			}
 			if !known {
-				c = s.character(f, code)
+				c = s.character(f, code, st.list)
 				f.codes[code] = c
+				if f.borrows {
+					s.spend(400)
+					f.looks[look] = c
+				}
 			}
 			if f.odd {
 				s.say([]byte(code), text)
@@ -399,18 +434,34 @@ func (s *observer) show(st observedText, op keyword, value any) {
 	}
 }
 
-func (s *observer) character(f *observed, code string) *shown {
+func (s *observer) character(f *observed, code string, around *scopeUse) *shown {
 	f.readMeaning(s.run)
 	procs := map[string]*Stream{}
 	if f.type3 != nil {
 		if proc, ok := f.type3.procs[Name(f.type3.names[code[0]])]; ok {
+			if s.opened++; f.open[code] || s.opened > maxDepth {
+				giveUp("drawings that show each other")
+			}
+			f.open[code] = true
 			own := f.own
-			if own == nil {
-				own = s.resources(nil)
+			if f.borrows {
+				own = &scopeUse{value: around.value, sign: around.sign, all: around.all, used: map[Name]map[Name]bool{}, lent: true}
 			}
 			before := s.hash
 			s.hash = sha256.New()
+			// Other entries mean nothing, and a new font doesn't have them.
+			if stream, ok := get[*Stream](s.run, proc); ok && stream != nil {
+				proc = &Stream{Dict: Dict{"Filter": stream.Dict["Filter"], "DecodeParms": stream.Dict["DecodeParms"]}, Data: stream.Data}
+			}
 			s.content(proc, own, observedText{}, 1)
+			if f.borrows {
+				f.free[code] = len(own.used) == 0
+				if s.strict && len(own.used) > 0 {
+					tells("a font that takes something from a page")
+				}
+			}
+			s.opened--
+			delete(f.open, code)
 			procs[code] = &Stream{Data: s.hash.Sum(nil)}
 			s.hash = before
 		}
@@ -430,7 +481,7 @@ func (s *observer) state(value any, u *scopeUse, st observedText, depth int) obs
 		switch key {
 		case "Font":
 			if list, _ := get[Array](s.run, d[key]); len(list) == 2 {
-				st.font = s.face(list[0], u, "in a state")
+				st.font, st.list = s.face(list[0], u, "in a state"), u
 				s.say(key, s.plain(list[1], 0))
 			}
 		case "SMask":
@@ -441,7 +492,7 @@ func (s *observer) state(value any, u *scopeUse, st observedText, depth int) obs
 			}
 			s.say(key, s.plain(Array{mask["S"], mask["BC"], mask["TR"]}, 0))
 			s.form(mask["G"], u, observedText{}, depth+1)
-		case "Type", "Name":
+		case "Type", "Name", smoothed:
 		default:
 			s.say(key, s.plain(d[key], 0))
 		}
@@ -499,8 +550,12 @@ func (s *observer) image(value any) []byte {
 	return sum
 }
 
+// smoothed is true or false in graphics states that macOS writes, for its own programs. It says whether edges are smooth.
+// All others ignore it, and it doesn't get into a redacted file.
+const smoothed Name = "AAPL:AA"
+
 // unseen are entries that nothing is drawn with.
-var unseen = []Name{"Length", "Filter", "DecodeParms", "Metadata", "PieceInfo", "LastModified", "Name", "AF", "StructParent", "OC"}
+var unseen = []Name{"Length", "Filter", "ProcSet", "DecodeParms", "Metadata", "PieceInfo", "LastModified", "Name", "AF", "StructParent", "OC"}
 
 // plain returns a mark of a value with all that it leads to.
 func (s *observer) plain(value any, depth int) []byte {
@@ -628,9 +683,7 @@ func (s *observer) checkFont(f *observed, count int) (err error) {
 		}
 	}
 	if f.type3 != nil {
-		if f.own != nil {
-			s.allUsed(f.own)
-		}
+		s.allUsed(f.own)
 		names := map[Name]bool{}
 		for _, c := range codes {
 			names[Name(f.type3.names[c.code[0]])] = true

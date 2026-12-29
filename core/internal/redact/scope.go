@@ -176,7 +176,7 @@ func (s *scope) rebuilt() Dict {
 		d["Font"] = fonts
 	}
 	// These are used without being named.
-	for _, name := range []Name{"DefaultGray", "DefaultRGB", "DefaultCMYK"} {
+	for _, name := range defaultSpaces {
 		if value, ok := s.list("ColorSpace")[name]; ok {
 			if _, ok := d["ColorSpace"]; !ok {
 				d["ColorSpace"] = Dict{}

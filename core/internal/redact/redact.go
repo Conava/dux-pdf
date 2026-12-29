@@ -341,6 +341,7 @@ type run struct {
 	marks   []mark
 	fonts   map[Ref]*font
 	streams map[Ref][]byte
+	signs   map[Ref]string // of lists of resources
 	work    int
 	content int
 	pixels  int

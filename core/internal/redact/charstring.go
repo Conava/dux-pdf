@@ -58,6 +58,7 @@ func (o *outliner) applyType2(m *ps.Machine, op ps.Operator) (err error) {
 	cs := &o.cs
 	if op.IsEscaped {
 		switch op.Operator {
+		case 0: // dotsection, which fonts still have and which does nothing
 		case 34:
 			err = cs.Hflex(m)
 		case 35:
@@ -179,6 +180,11 @@ func (o *outliner) applyType1(m *ps.Machine, op ps.Operator) (err error) {
 		o.cs.CurrentPoint = o.start
 	case 14:
 		return ps.ErrInterrupt
+	case 15:
+		// The first fonts moved to a place with it. The specification leaves it out, and programs of today ignore it.
+		if len(args) != 2 || args[0] != 0 || args[1] != 0 {
+			return damagedFont{}
+		}
 	case 21:
 		if !o.flex {
 			err = o.cs.Rmoveto(m)

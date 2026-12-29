@@ -61,14 +61,29 @@ func (c *cmap) next(r *run, text []byte) (length, glyph int) {
 	return 0, 0
 }
 
+// ambiguous says whether two codes can have the same number, such as <20> and <0020>.
+func (c *cmap) ambiguous() bool {
+	var lengths [5]bool
+	for _, s := range c.spaces {
+		lengths[s.length] = true
+	}
+	return slices.ContainsFunc(c.spaces, func(s codeRange) bool {
+		return slices.ContainsFunc([]int{1, 2, 3}, func(n int) bool { return lengths[n] && n < s.length && s.from < 1<<(8*n) })
+	})
+}
+
 // sections calls each with the operands of every section of a map, such as those from beginbfchar to endbfchar.
 func (r *run) sections(data []byte, each func(kind keyword, list []any) error) error {
 	l := &lexer{src: data}
 	var list []any
 	for {
+		start := l.at
 		value, ok, err := l.next(0)
 		if err != nil {
-			return errMap
+			if l.at = start; !l.definitions() {
+				return errMap
+			}
+			continue
 		}
 		if !ok {
 			return nil
@@ -83,6 +98,39 @@ func (r *run) sections(data []byte, each func(kind keyword, list []any) error) e
 			return err
 		}
 		list = list[:0]
+	}
+}
+
+// definitions goes over << /Registry (Adobe) def /Supplement 0 def >>, which Acrobat writes in place of a dictionary.
+// Nothing else may be in there, since a def holds for the whole map.
+func (l *lexer) definitions() bool {
+	l.skipSpace()
+	if !bytes.HasPrefix(l.src[l.at:], []byte("<<")) {
+		return false
+	}
+	l.at += 2
+	for {
+		if l.skipSpace(); bytes.HasPrefix(l.src[l.at:], []byte(">>")) {
+			l.at += 2
+			return true
+		}
+		var entry [3]any
+		for i := range entry {
+			var err error
+			if entry[i], _, err = l.next(1); err != nil {
+				return false
+			}
+		}
+		allowed := false
+		switch entry[0] {
+		case Name("Registry"), Name("Ordering"):
+			_, allowed = entry[1].(String)
+		case Name("Supplement"):
+			_, allowed = entry[1].(float64)
+		}
+		if !allowed || entry[2] != keyword("def") {
+			return false
+		}
 	}
 }
 

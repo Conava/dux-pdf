@@ -10,6 +10,7 @@ import (
 	"math"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf16"
 )
@@ -65,6 +66,10 @@ func (r *run) renumber(f *font, used map[string]bool, number int, procs map[stri
 	}
 	list := make([]*shown, 0, len(used))
 	for _, code := range slices.Sorted(maps.Keys(used)) {
+		if used[code] && f.encoding != nil {
+			// The new codes have two bytes, and the space between words is only added to one of a single byte.
+			return nil, stuck{"a font of longer codes with space between its words"}
+		}
 		s, err := r.lookUp(f, code, procs, made)
 		if err != nil {
 			return nil, err
@@ -90,9 +95,7 @@ func (r *run) lookUp(f *font, code string, procs map[string]*Stream, made *renum
 	s = &shown{code: code, meaning: f.meaning[codeNumber(code)]}
 	index := codeNumber(code)
 	if f.encoding != nil {
-		if _, index = f.encoding.next(r, []byte(code)); len(code) == 1 && code == " " {
-			return nil, stuck{"a font with a space of one byte among longer codes"}
-		}
+		_, index = f.encoding.next(r, []byte(code))
 		if f.down != nil {
 			s.down = f.down(index)
 		}
@@ -109,6 +112,9 @@ func (r *run) lookUp(f *font, code string, procs map[string]*Stream, made *renum
 		s.meaning = meaningOf(s.name)
 		if s.meaning == nil && f.program != nil && f.program.trueType != nil {
 			s.meaning = meaningOf(standard().mac[index])
+		}
+		if s.meaning == nil && r.spelled(f, index, s.name) {
+			s.meaning = meaningOfCharacter(rune(index))
 		}
 	}
 	switch outside := f.program == nil && f.type3 == nil; {
@@ -174,16 +180,37 @@ func (p *program) nameOf(code int) string {
 	return p.names[index]
 }
 
-func meaningOf(name string) String {
-	character := unicodeOf(name)
-	if character == 0 {
-		return nil
+// meaningOf reads a name as the Adobe Glyph List says: what follows a dot tells variants apart, and _ joins the parts of
+// a ligature.
+func meaningOf(name string) (out String) {
+	name, _, _ = strings.Cut(name, ".")
+	for part := range strings.SplitSeq(name, "_") {
+		character := unicodeOf(part)
+		if character == 0 {
+			return nil
+		}
+		out = append(out, meaningOfCharacter(rune(character))...)
 	}
-	var out String
-	for _, unit := range utf16.Encode([]rune{rune(character)}) {
+	return out
+}
+
+func meaningOfCharacter(character rune) (out String) {
+	for _, unit := range utf16.Encode([]rune{character}) {
 		out = binary.BigEndian.AppendUint16(out, unit)
 	}
 	return out
+}
+
+// spelled says whether the code of a character is that of ASCII. The bitmap fonts that pdfTeX writes name each drawing
+// after its code, which is its place in an encoding of TeX. Ghostscript has the same names, but counts the drawings as
+// they come up in the text, so its numbers would tell about removed ones.
+func (r *run) spelled(f *font, code int, name string) bool {
+	if f.type3 == nil || code < ' ' || code >= 0x7f || name != "a"+strconv.Itoa(code) {
+		return false
+	}
+	procSet, _ := get[Array](r, r.dict(f.dict["Resources"])["ProcSet"])
+	m := f.type3.matrix
+	return m[0] == m[3] && m[0] > 0 && m[0] < 1 && len(procSet) == 2 && r.name(procSet[0]) == "PDF" && r.name(procSet[1]) == "ImageB"
 }
 
 // distinct puts the codes in order, and gives those that are the same in every way one place.

@@ -449,6 +449,8 @@ func FuzzRenew(f *testing.F) {
 		"/W[1[500 600]]/CIDSystemInfo<</Ordering(Identity)>>/FontDescriptor<</FontFile2 /R3>>>>]>>\n@@\n<<>> \x00\x01\x00\x00"))
 	// Two characters with one name that aren't the same.
 	f.Add([]byte("BT /F 1 Tf (AB) Tj ET" + font + "<</Subtype/Type3/FirstChar 65/Widths[0 1]/Encoding<</Differences[65/a/a]>>/CharProcs<<>>>>"))
+	// A drawing that can't be read, with an entry that a new font doesn't have.
+	f.Add([]byte("BT /F 9 Tf (A) Tj ET" + font + "<</Subtype/Type3/Encoding<</Differences[65/a]>>/CharProcs<</a /R3>>>>\n@@\n<</Other 1>> 00A"))
 	f.Fuzz(func(t *testing.T, file []byte) {
 		parts := bytes.SplitN(file, []byte("\n@@\n"), 10)
 		if len(parts) < 2 {
