@@ -14,7 +14,8 @@ import (
 
 // The fixtures here are encrypted with AES and leave the length of streams out, as some programs write them. Among
 // their encrypted streams some end in a line feed and some in a carriage return, which a reader can take for the line
-// break behind them.
+// break behind them. At least one starts with "%" and has no line break: Poppler can take it for a comment and show the
+// stream as empty, so what it finds in such a file proves nothing.
 
 // Lengthless is Buttons like that, protected so that filling in is all that is allowed.
 func Lengthless() []byte {
@@ -90,7 +91,7 @@ func lengthless(plain []byte, permissions model.PermissionFlags, bits int, xrefS
 		if bytes.Contains(data, []byte("/XRef")) != xrefStreams {
 			panic("lengthless fixture: the cross-references are not as asked for")
 		}
-		ends := map[byte]bool{}
+		ends, comment := map[byte]bool{}, false
 		var stated [][]int // of streams, since the encryption dictionary has a length too
 		for _, found := range statedLength.FindAllSubmatchIndex(data, -1) {
 			rest := data[found[1]:]
@@ -105,11 +106,13 @@ func lengthless(plain []byte, permissions model.PermissionFlags, bits int, xrefS
 			}
 			length, _ := strconv.Atoi(string(data[found[2]:found[3]]))
 			if !bytes.Contains(dict, []byte("/ObjStm")) {
-				ends[data[found[1]+at+len("stream\n")+length-1]] = true
+				stream := rest[at+len("stream\n"):][:length]
+				ends[stream[length-1]] = true
+				comment = comment || stream[0] == '%' && !bytes.ContainsAny(stream, "\r\n")
 			}
 			stated = append(stated, found)
 		}
-		if ends['\n'] && ends['\r'] {
+		if ends['\n'] && ends['\r'] && comment {
 			// Spaces in their place leave every offset as it is.
 			for _, found := range stated {
 				copy(data[found[0]:found[1]], bytes.Repeat([]byte(" "), found[1]-found[0]))
@@ -117,5 +120,5 @@ func lengthless(plain []byte, permissions model.PermissionFlags, bits int, xrefS
 			return data
 		}
 	}
-	panic("lengthless fixture: no stream ends in a line break")
+	panic("lengthless fixture: no streams with the bytes that are needed")
 }

@@ -152,14 +152,16 @@ func TestAFormWithoutStreamLengthsIsFilledInAndSaved(t *testing.T) {
 		t.Helper()
 		assert.Equal(t, []string{"Ada"}, fieldOf(t, s, 0, "name").Values)
 		assert.Equal(t, []string{"Yes"}, fieldOf(t, s, 0, "agree").Values)
-		assert.Contains(t, poppler(t, "pdftotext", s.Snapshot().Path, "-"), "Buttons")
+		assert.Equal(t, []string{"Buttons"}, textOf(t, s.store, s.Source(s.base), 0))
 	}
 	t.Run("added to", func(t *testing.T) {
-		s := openForm(t, saveStore(t), pdftest.Lengthless())
+		data := pdftest.Lengthless()
+		s := openForm(t, saveStore(t), data)
 		fillIn(t, s, 0, "name", "Ada")
 		fillIn(t, s, 0, "agree", "Yes")
 		again := saveForm(t, s, "")
 		check(t, again)
+		assert.True(t, bytes.HasPrefix(contents(t, again.Snapshot().Path), data), "the file it was added to has changed")
 		fillIn(t, again, 0, "plain", "once more")
 		assert.Equal(t, []string{"once more"}, fieldOf(t, saveForm(t, again, ""), 0, "plain").Values)
 	})
