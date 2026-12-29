@@ -399,9 +399,25 @@ press Down
 press Return
 press Tab
 expect "Tab right after choosing goes to the next field" says "sizes 1" current
+press Down
 press s CTRL
 calm
 soon "saved" is shownDocument.dirty false
+expect "saving in a list says no more than that" says Saved toast
+
+# a text that was refused isn't forgotten when saving and then leaving
+cp "$W/pdfs/questions.pdf" "$docs/refused.pdf"
+form_ready "$docs/refused.pdf"
+ask fit page
+into name
+odd=$'\U0010FFFD'
+probe type "$odd"
+press s CTRL
+expect "a character no font has is refused, and the save says so" says "An unfinished change isn't in the file" toast
+press Tab
+soon "the next field" says "story 1" current
+calm
+expect "and the text is still there" says "[\"$odd\"]" values 1 name
 
 # marks that were never applied are said after saving and when printing
 cp "$W/pdfs/form.pdf" "$docs/marked.pdf"

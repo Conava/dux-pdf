@@ -71,7 +71,7 @@ func ReadForm(ctx context.Context, data source, password string) (doc.Form, erro
 }
 
 func readForm(f *file) (*formReader, error) {
-	r := &formReader{file: f, nodes: map[int]*formNode{}, byName: map[fieldKey]int{}, chosen: map[doc.Spot]string{}}
+	r := &formReader{file: f, nodes: map[int]*formNode{}, byName: map[fieldKey]int{}, chosen: map[doc.Spot]string{}, painting: map[int]bool{}}
 	r.read()
 	return r, r.err
 }
@@ -94,6 +94,7 @@ type formReader struct {
 	locks        []types.Dict
 	chosen       map[doc.Spot]string // the state a button has now, where the file says it
 	needed       bool                // the file asks the viewer to draw the values
+	painting     map[int]bool        // whether a look draws anything, by object number
 }
 
 type fieldKey struct {
@@ -651,13 +652,12 @@ func (r *formReader) place(field int, n, owner *formNode, page, index int) {
 	}
 	if f.Type == doc.Checkbox || f.Type == doc.Radio {
 		r.button(&p, n, field)
-	} else if look, ok := r.at(as[types.Dict](r, n.dict["AP"])["N"]).(types.StreamDict); !r.needed {
-		p.Drawn = ok
-	} else if f.Type == doc.ListField {
-		// Its options show also when none is chosen, and no look tells which one is.
-		p.Stale = len(f.Options) > 0
-	} else if ok {
-		r.trust(&p, look, f)
+	} else {
+		ref := as[types.Dict](r, n.dict["AP"])["N"]
+		look, ok := r.at(ref).(types.StreamDict)
+		p.Drawn = ok && (!r.needed || r.shows(ref, look))
+		// A list shows its options also when none is chosen.
+		p.Stale = r.needed && !p.Drawn && f.Type == doc.ListField && len(f.Options) > 0
 	}
 	f.Places = append(f.Places, p)
 	for len(r.form.Pages) <= page {
@@ -703,7 +703,8 @@ func (r *formReader) state(field int) []string {
 		if f.Values[0] == stateOff {
 			return nil
 		}
-		if on := stateOf(f, f.Values[0]); on != "" {
+		// A state that goes by another name than the value only counts where the file doesn't show the box as off.
+		if on := stateOf(f, f.Values[0]); on != "" && (on == f.Values[0] || !r.saysOff(field)) {
 			return []string{on}
 		}
 	}
@@ -722,6 +723,15 @@ func (r *formReader) state(field int) []string {
 		return nil
 	}
 	return f.Values
+}
+
+func (r *formReader) saysOff(field int) bool {
+	for i := range r.form.Fields[field].Places {
+		if r.chosen[doc.Spot{Field: field, Place: i}] == stateOff {
+			return true
+		}
+	}
+	return false
 }
 
 // stateOf is the state of a button that stands for value, empty for none. Some programs call the only state of a box
@@ -748,10 +758,8 @@ func stateOf(f *doc.FormField, value string) string {
 // written like the value was stands for the same state.
 func (r *formReader) compare(field int, written []string) {
 	f := &r.form.Fields[field]
-	if len(f.Default) > 0 && slices.Equal(f.Default, written) {
-		if on := stateOf(f, f.Default[0]); on != "" {
-			f.Default = []string{on}
-		}
+	if len(f.Default) > 0 && slices.Equal(f.Default, written) && len(f.Values) == 1 && !slices.Equal(f.Values, written) {
+		f.Default = slices.Clone(f.Values)
 	}
 	for i := range f.Places {
 		p := &f.Places[i]

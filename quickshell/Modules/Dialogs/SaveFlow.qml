@@ -30,6 +30,8 @@ Item {
     // A question about closing brings its document to the front, a plain save waits until it is there.
     readonly property PdfDocument unanswered: waiting.map(entry => entry.document).find(document => document === (storing ? leaving : Documents.current) && (Inserts.current(document)?.question ?? null) !== null && Inserts.attended !== document) ?? null
     readonly property bool signing: Documents.tabs.some(tab => tab.signatureWaiters !== null)
+    // how often something was saved, so a late count doesn't speak for another save
+    property int saves: 0
     readonly property bool leavingAtStake: leaving !== null && atStake(leaving)
     readonly property bool leavingUnderway: leaving !== null && underway(leaving)
     readonly property bool someDue: waiting.some(due)
@@ -234,15 +236,8 @@ Item {
         keepingField(() => document.save(options, answer => {
                 if (answer.ok && unfinished(document))
                     tellUnfinished(document);
-                else if (answer.ok) {
-                    // the answer comes first, since closing the document would drop the one after
-                    document.request("annots.count", null, counted => {
-                        const marked = counted.ok && Object.values(counted.counts).some(page => page.redact > 0);
-                        ToastService.show(marked ? I18n.tr("Saved. Marked text isn't removed until Apply.", "toast after saving with redaction marks left") : I18n.tr("Saved", "toast"));
-                        done?.(true);
-                    });
-                    return;
-                }
+                else if (answer.ok)
+                    saySaved(document);
                 if (answer.ok || answer.code === "CANCELED") {
                     done?.(answer.ok);
                     return;
@@ -257,6 +252,17 @@ Item {
                     "done": done
                 }, done !== null);
             }));
+    }
+
+    // Nothing waits for the count, which takes a while with many pages. A document that is closed by then drops it.
+    function saySaved(document: PdfDocument): void {
+        const saved = I18n.tr("Saved", "toast");
+        const save = ++saves;
+        ToastService.show(saved);
+        document.request("annots.count", null, counted => {
+            if (counted.ok && save === saves && !opened && ToastService.message === saved && Documents.current === document && Object.values(counted.counts).some(page => page.redact > 0))
+                ToastService.show(I18n.tr("Saved. Marked text isn't removed until Apply.", "toast after saving with redaction marks left"));
+        });
     }
 
     // A form field that is being typed in keeps the keyboard.
@@ -514,7 +520,7 @@ Item {
         readonly property string kind: root.shown?.kind ?? ""
         readonly property string name: kind === "exists" ? AppPaths.baseName(root.shown.options.path) : kind === "interrupted" ? AppPaths.baseName(root.shown.path) : root.nameOf(root.shown?.document ?? null)
         // no other place helps against these
-        readonly property bool savable: kind !== "interrupted" && !["UNENCODABLE", "TOOLARGE", "REOPEN", "REDACT"].includes(root.shown?.code)
+        readonly property bool savable: kind !== "interrupted" && !["UNENCODABLE", "TOOLARGE", "REOPEN", "REDACT", "UNBUILT"].includes(root.shown?.code)
         readonly property bool redacted: kind === "close" && (root.shown?.document?.needsName ?? false)
         // changes that aren't back yet can only be given up
         readonly property bool pending: kind === "close" && (root.shown?.document?.recovery ?? "") !== ""

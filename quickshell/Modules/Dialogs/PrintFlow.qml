@@ -37,7 +37,7 @@ Item {
 
     function warnOfMarks(document: PdfDocument): void {
         document.request("annots.count", null, counted => {
-            if (counted.ok && Object.values(counted.counts).some(page => page.redact > 0))
+            if (counted.ok && Documents.current === document && Object.values(counted.counts).some(page => page.redact > 0))
                 ToastService.show(I18n.tr("Marked text isn't removed until Apply.", "toast when printing with redaction marks left"));
         });
     }

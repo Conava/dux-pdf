@@ -159,23 +159,6 @@ func (f *FormField) shown(values []string) (text string, red bool) {
 	return f.Format.show(plain)
 }
 
-// Reads are the texts that a look of the field may show for its values.
-func (f *FormField) Reads() []string {
-	if len(f.Values) == 0 {
-		return []string{""}
-	}
-	reads := []string{f.Values[0]}
-	if text, _ := f.shown(f.Values); text != "" {
-		reads = append(reads, text)
-	}
-	for _, o := range f.Options {
-		if o.Export == f.Values[0] {
-			reads = append(reads, o.Label)
-		}
-	}
-	return reads
-}
-
 // Typed is a value as the user would type it.
 func (f *FormField) Typed(value string) string {
 	if f.Type != TextField || f.Format == nil {

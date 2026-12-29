@@ -14,8 +14,8 @@ import (
 
 // The values of Needed that have to be seen, and the boxes that are off.
 var (
-	neededShown = []string{"text", "dropdown", "list", "open list", "bare", "stale", "comb", "lines", "right", "tick", "as off", "radio b"}
-	neededEmpty = []string{"as on", "radio a", "cleared"}
+	neededShown = []string{"text", "dropdown", "list", "open list", "bare", "comb", "lines", "right", "tick", "as off", "radio b", "unsaid"}
+	neededEmpty = []string{"as on", "radio a", "no", "zero", "false"}
 )
 
 func assertValuesSeen(t *testing.T, page shot, where string) {
@@ -26,7 +26,7 @@ func assertValuesSeen(t *testing.T, page shot, where string) {
 		assert.Greater(t, dark, 15, "%s: %s", where, name)
 		assert.Zero(t, red, "%s: the old look of %s", where, name)
 	}
-	for _, name := range []string{"good", "label", "embedded"} {
+	for _, name := range []string{"stale", "good", "cleared", "label", "embedded"} {
 		red, _, _ := page.colors(places[name])
 		assert.Greater(t, red, 15, "%s: the look of %s stays", where, name)
 	}
@@ -66,6 +66,9 @@ func TestAFormThatAsksTheViewerToDrawItsValues(t *testing.T) {
 		assert.Equal(t, []string{"Yes"}, fieldOf(t, s, 0, "as off").Values)
 		assert.Empty(t, fieldOf(t, s, 0, "as on").Values)
 		assert.Equal(t, []string{"b"}, fieldOf(t, s, 0, "radio").Values)
+		for _, name := range []string{"no", "zero", "false"} {
+			assert.Empty(t, fieldOf(t, s, 0, name).Values, name)
+		}
 	})
 
 	fillIn(t, s, 0, "text", "Side Street")

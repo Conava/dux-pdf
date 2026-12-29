@@ -158,8 +158,10 @@ Singleton {
     function apply(): void {
         if (changed()) {
             const values = currentValues();
+            const before = current.original;
             current.original = Logic.lineText(text);
-            send(current.document, current.page, current.field.id, values);
+            // given back if the edit is refused, or leaving the field would forget the text
+            send(current.document, current.page, current.field.id, values).before = before;
         } else if (typed && current) {
             forgetRefused(keyOf(current.document, current.field.id));
         }
@@ -254,7 +256,7 @@ Singleton {
         return next;
     }
 
-    function send(source: PdfDocument, page: string, id: string, values: var): void {
+    function send(source: PdfDocument, page: string, id: string, values: var): var {
         const key = keyOf(source, id);
         const life = source.life;
         const entry = {
@@ -284,11 +286,14 @@ Singleton {
             pending = without(pending, key);
             if (answer.code === "CANCELED")
                 return;
+            if (entry.before !== undefined && current?.document === source && current.field.id === id)
+                current.original = entry.before;
             refused = Object.assign({}, refused, {
                 [key]: entry
             });
             ToastService.show(answer.code === "UNENCODABLE" ? I18n.tr("No font has one of the characters", "toast after a text box couldn't be saved") : I18n.tr("Couldn't make the change", "toast"));
         });
+        return entry;
     }
 
     // The pages show the document again for finished values, those of one page or with "" all of them.
@@ -397,7 +402,8 @@ Singleton {
         function onFinishRequested() {
             // what comes now, like undo, may change what was filled in before
             root.settle("");
-            if (root.keeping) {
+            // only a text field, where apply() knows what was already sent
+            if (root.keeping && root.current?.field.type === "text") {
                 (Qt.inputMethod as InputMethod)?.commit();
                 root.apply();
             } else {

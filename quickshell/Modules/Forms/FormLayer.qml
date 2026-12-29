@@ -205,7 +205,7 @@ Item {
 
             Rectangle {
                 anchors.fill: parent
-                visible: spot.takes && !editor.active && spot.info.required && spot.values.length === 0
+                visible: spot.takes && !editor.active && spot.info?.required === true && spot.values.length === 0
                 radius: spot.info?.type === "radio" ? width / 2 : 0
                 color: "transparent"
                 border.width: Style.focusRingWidth
