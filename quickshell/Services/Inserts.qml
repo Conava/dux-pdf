@@ -104,7 +104,7 @@ Singleton {
             "path": job.file.path
         }), answer => {
             if (!answer.ok) {
-                refused(job, answer.code);
+                refused(job, answer.reason === "pixels" ? "PIXELS" : answer.code);
                 return;
             }
             const note = lostProtection(answer, job.document);
@@ -139,7 +139,7 @@ Singleton {
             })
         }, answer => {
             if (!answer.ok) {
-                refused(job, answer.code);
+                refused(job, answer.reason === "pixels" ? "PIXELS" : answer.code);
                 return;
             }
             job.created.push(...answer.created);
@@ -208,11 +208,13 @@ Singleton {
         case "PASSWORD":
             return I18n.tr("The file needs a password", "toast when inserting a file");
         case "NOTPDF":
-            return I18n.tr("Only PDF files and images can be inserted", "toast");
+            return I18n.tr("Only PDF, PNG, JPEG, WebP and TIFF files can be inserted", "toast");
         case "DAMAGED":
             return I18n.tr("This file is damaged", "title when a document can't be opened");
         case "TOOLARGE":
             return I18n.tr("This file is too large", "toast when inserting a file");
+        case "PIXELS":
+            return I18n.tr("This image has too many pixels", "toast when inserting a file");
         case "TOOMANY":
             return I18n.tr("A document can have up to 20,000 pages", "toast when inserting pages");
         case "BROWSE":

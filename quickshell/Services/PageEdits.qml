@@ -50,6 +50,8 @@ Singleton {
     function paste(document: PdfDocument, after: var, done: var): void {
         if (canPaste(document))
             insert(document, after, clip.pages, done);
+        else if (clip !== null)
+            ToastService.show(I18n.tr("Pages can only be pasted within their document", "why pasting isn't possible"));
     }
 
     function duplicate(document: PdfDocument, ids: var, done: var): void {

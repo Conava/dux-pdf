@@ -145,6 +145,44 @@ ShellRoot {
                 eq("a duplicate is no paste", ToastService.message, "Couldn't change the pages");
                 ToastService.dismiss();
             },
+            "pages pasted into another document say why nothing happens": () => {
+                const document = opened();
+                PageEdits.clip = {
+                    "docId": "another",
+                    "pages": [
+                        {
+                            "id": "p9",
+                            "rev": 1
+                        }
+                    ]
+                };
+                ToastService.dismiss();
+                PageEdits.paste(document, "p1", null);
+                eq("nothing is sent", methods(), []);
+                eq("said", [ToastService.active, ToastService.message], [true, "Pages can only be pasted within their document"]);
+                ToastService.dismiss();
+                PageEdits.clip = null;
+                PageEdits.paste(document, "p1", null);
+                eq("an empty clipboard says nothing", ToastService.active, false);
+            },
+            "a picture that can't be inserted says why": () => {
+                eq("a kind that isn't taken", Inserts.reason("NOTPDF"), "Only PDF, PNG, JPEG, WebP and TIFF files can be inserted");
+                const document = opened();
+                ToastService.dismiss();
+                Inserts.add(document, [
+                    {
+                        "path": "/large.png",
+                        "name": "large.png"
+                    }
+                ], "p1", false);
+                Backend.answer(0, {
+                    "ok": false,
+                    "code": "TOOLARGE",
+                    "reason": "pixels"
+                });
+                eq("too many pixels", ToastService.message, "This image has too many pixels");
+                ToastService.dismiss();
+            },
             "a mode chosen while the file is loaded again holds in the new version": () => {
                 // the old document's answer comes before the new version, or after it
                 for (const early of [true, false]) {

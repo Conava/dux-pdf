@@ -39,6 +39,15 @@ const (
 	quickPixels    = 16_000_000  // larger pictures are compressed less, but several times faster
 )
 
+// ReasonPixels comes with CodeTooLarge when a picture has too many pixels, however small its file is.
+const ReasonPixels = "pixels"
+
+func tooManyPixels(format string, args ...any) *Error {
+	err := newError(engine.CodeTooLarge, format, args...)
+	err.Reason = ReasonPixels
+	return err
+}
+
 type imageFormat int
 
 const (
@@ -148,13 +157,13 @@ func (p *picture) findFrames() (err error) {
 			}
 		}
 		if p.frames[i].jpeg && int64(config.Width)*int64(config.Height) > maxProgressive/20 && bytes.Contains(p.data, []byte{0xff, 0xc2, 0}) {
-			return newError(engine.CodeTooLarge, "progressive JPEG of %dx%d pixels in a TIFF", config.Width, config.Height)
+			return tooManyPixels("progressive JPEG of %dx%d pixels in a TIFF", config.Width, config.Height)
 		}
 		p.frames[i].width, p.frames[i].height = config.Width, config.Height
 		all += int64(config.Width) * int64(config.Height)
 	}
 	if all > maxAllPixels {
-		return newError(engine.CodeTooLarge, "the pages of the image have %d pixels", all)
+		return tooManyPixels("the pages of the image have %d pixels", all)
 	}
 	return nil
 }
@@ -169,7 +178,7 @@ func checkSize(config image.Config) error {
 	}
 	pixels := int64(config.Width) * int64(config.Height)
 	if max(config.Width, config.Height) > maxImagePixels || pixels > maxImagePixels || pixels*perPixel > maxImageBytes {
-		return newError(engine.CodeTooLarge, "image of %dx%d pixels", config.Width, config.Height)
+		return tooManyPixels("image of %dx%d pixels", config.Width, config.Height)
 	}
 	return nil
 }

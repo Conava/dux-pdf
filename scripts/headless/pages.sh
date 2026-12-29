@@ -217,6 +217,15 @@ await() {
     wait_until "$1" 10 "${@:2}"
     fact "ok   $1"
 }
+soon() {
+    local what=$1 i
+    shift
+    for i in $(seq 1 50); do
+        "$@" >/dev/null 2>&1 && break
+        sleep 0.1
+    done
+    expect "$what" "$@"
+}
 gives() { [ "$("${@:2}")" = "$1" ]; }
 theme() {
     mkdir -p "$W/config/dms" "$W/state/dms"
@@ -464,6 +473,25 @@ click insert-pdf
 sleep 0.8
 shot refused
 expect "a file that is no PDF changes nothing" [ "$(pages order)" = "$now" ]
+toast_is() { [[ "$(pages toast)" == *"$1"* ]]; }
+# only the header of the large one, which says 108 megapixels
+magick -size 4x4 xc:red "$W/pdfs/picture.gif"
+python3 -I -c 'import struct, sys, zlib
+header = b"IHDR" + struct.pack(">II5B", 12000, 9000, 8, 2, 0, 0, 0)
+open(sys.argv[1], "wb").write(b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + header + struct.pack(">I", zlib.crc32(header)))' "$W/pdfs/large.png"
+echo "$W/pdfs/picture.gif" >"$W/pick"
+click pages-insert
+click insert-image
+soon "a GIF is told which kinds can be inserted" toast_is "Only PDF, PNG, JPEG, WebP and TIFF files can be inserted"
+sleep 0.3
+shot insert-gif
+echo "$W/pdfs/large.png" >"$W/pick"
+click pages-insert
+click insert-image
+soon "a picture of 108 megapixels is told that it has too many pixels" toast_is "This image has too many pixels"
+sleep 0.3
+shot insert-large
+expect "neither changes anything" [ "$(pages order)" = "$now" ]
 rm "$W/pick"
 click pages-insert
 click insert-pdf
@@ -601,15 +629,6 @@ drop_files() {
     kill "$source"
     wait_until "the other window to go" 5 source_gone
     sleep 0.3
-}
-soon() {
-    local what=$1 i
-    shift
-    for i in $(seq 1 50); do
-        "$@" >/dev/null 2>&1 && break
-        sleep 0.1
-    done
-    expect "$what" "$@"
 }
 total() { backend | wc -w; }
 total_is() { [ "$(total)" = "$1" ]; }
@@ -948,6 +967,24 @@ key z CTRL
 key z CTRL
 key z CTRL
 deck_is "undone" "$start"
+
+click_cell 1
+key c CTRL
+cp "$W/pdfs/text.pdf" "$W/pdfs/other.pdf"
+open_pdf "$W/pdfs/other.pdf"
+[ "$(pages mode)" = edit ] || key e CTRL
+wait_until "edit mode" 5 eval '[ "$(pages mode)" = edit ]'
+[ "$(pages open)" = 1 ] || { click slot-organize; sleep 0.8; }
+click_cell 1
+key v CTRL
+soon "Ctrl+V in another document says why nothing happens" says "Pages can only be pasted within their document"
+sleep 0.3
+shot paste-elsewhere
+expect "and adds no page" [ "$(pages dirty)" = 0 ]
+open_pdf "$pdf"
+[ "$(pages open)" = 1 ] || { click slot-organize; sleep 0.8; }
+key Home
+sleep 0.5
 
 press_at_right() {
     pointer m $(middle "$1" "$2")
