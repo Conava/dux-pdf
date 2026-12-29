@@ -9,7 +9,7 @@ The [README](../README.md) has the short version and how to install it, and the 
 - A start page to continue the last file at its page, with first-page previews of the other recent files.
 - Continuous scrolling, zoom, fit width, fit page and full screen.
 - Search, links, and selecting and copying text.
-- Fill in forms, in browse mode too: text, checkboxes, radio buttons, lists and drop-downs. Sums and other common formulas calculate by themselves. A form's own buttons to save, print and reset work.
+- Fill in forms, in browse mode too: text, checkboxes, radio buttons, lists and drop-downs. Sums and other common formulas calculate by themselves. Where every digit has a field of its own, typing and erasing go on from one to the next. A form's own buttons to save, print and reset work.
 - A sidebar with page thumbnails, the table of contents and all annotations.
 - Each file opens where you stopped reading. A new one opens at fit page, or at fit width if you chose that last.
 - A file that another program changes is loaded again by itself. With unsaved changes, the app asks first.

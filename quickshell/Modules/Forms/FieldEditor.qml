@@ -67,6 +67,8 @@ Item {
         const what = FormState.current;
         keyTarget?.forceActiveFocus(Qt.TabFocusReason);
         if (writes && entry.item) {
+            // the text can still be missing, and is then not selected
+            show(shownText);
             if (what?.place) {
                 const at = root.mapToItem(single ?? several, what.place.x * grow, what.place.y * grow);
                 if (single)
@@ -77,9 +79,18 @@ Item {
                 (single?.typing ?? several).selectAll();
             }
         }
-        if (what) {
-            what.fresh = false;
-            what.place = null;
+        if (!what)
+            return;
+        const ahead = what.ahead;
+        what.fresh = false;
+        what.place = null;
+        what.ahead = "";
+        if (ahead !== "" && writes) {
+            const editor = single?.typing ?? several;
+            held.carrying = true;
+            editor.remove(editor.selectionStart, editor.selectionEnd);
+            editor.insert(editor.cursorPosition, ahead);
+            held.carrying = false;
         }
     }
 
@@ -89,7 +100,9 @@ Item {
             "given": "",
             "seen": "",
             "length": 0,
-            "filling": false
+            "filling": false,
+            "carrying": false,
+            "waiting": false
         })
 
     function show(text: string): void {
@@ -105,21 +118,71 @@ Item {
     }
 
     // A text that is already too long can get shorter, but not longer.
-    function edited(editor: var, max: int): void {
+    function edited(editor: var): void {
         if (!live || held.filling)
             return;
+        const max = Logic.limit(info);
+        const typed = editor.text.slice(0, editor.cursorPosition);
+        const [textBefore, lengthBefore] = [FormState.text, held.length];
         const [kept, at] = Logic.limited(editor.text, editor.cursorPosition, max > 0 ? Math.max(max, held.length) : 0);
         if (kept !== editor.text) {
+            held.filling = true;
             editor.text = kept;
             editor.cursorPosition = at;
-            return;
+            held.filling = false;
         }
         held.length = Array.from(kept).length;
         FormState.text = kept === held.seen ? held.given : Logic.lineText(kept);
+        if (Logic.holdsOne(info))
+            passOn(editor, typed.slice(at), typed.length === at || FormState.text !== textBefore, lengthBefore);
+    }
+
+    // From a field for one character to the next once it has it. What is typed while the next one is still on its way
+    // goes along.
+    function passOn(editor: var, over: string, taken: bool, lengthBefore: int): void {
+        if (held.length === 0) {
+            if (FormState.crossing > 0)
+                FormState.stopSeeking();
+            return;
+        }
+        if (held.carrying || held.waiting || FormState.crossing > 0)
+            FormState.current.over += over;
+        else if (!taken || lengthBefore > 1 || editor.canRedo)
+            return;
+        // leaving would end what an input method composes
+        held.waiting = editor.preeditText !== "";
+        if (!held.waiting && FormState.crossing <= 0)
+            FormState.move(1);
+    }
+
+    // Backspace and Delete in a field for one character, where it has nothing for them to erase
+    function erasesBeside(by: int): bool {
+        const typing = single?.typing;
+        if (!typing || !Logic.holdsOne(info) || typing.preeditText !== "")
+            return false;
+        if (FormState.current.over !== "") {
+            if (by < 0)
+                FormState.current.over = Logic.shortened(FormState.current.over);
+            return true;
+        }
+        if (typing.selectedText !== "" || typing.cursorPosition !== (by < 0 ? 0 : typing.length))
+            return false;
+        FormState.eraseBeside(by);
+        return true;
     }
 
     // once, as soon as the item that gets the focus is there
     function takeIfNew(): void {
+        if (!live || !FormState.current?.fresh || !keyTarget)
+            return;
+        // what was typed ahead can lead on to the next field, which this one has to be finished for
+        if (FormState.current.ahead !== "")
+            Qt.callLater(takeAhead);
+        else
+            take();
+    }
+
+    function takeAhead(): void {
         if (live && FormState.current?.fresh && keyTarget)
             take();
     }
@@ -145,6 +208,10 @@ Item {
 
     // what every kind of field does with a key before the text gets it
     function pressed(event: var): void {
+        if (live && FormState.takesStep(event, writes ? single?.typing ?? several : null)) {
+            event.accepted = true;
+            return;
+        }
         const back = event.key === Qt.Key_Backtab || (event.modifiers & Qt.ShiftModifier) !== 0;
         if (!live || (event.modifiers & Qt.ControlModifier))
             return;
@@ -165,6 +232,11 @@ Item {
             else
                 FormState.leave();
             return;
+        case Qt.Key_Backspace:
+        case Qt.Key_Delete:
+            if (!erasesBeside(event.key === Qt.Key_Backspace ? -1 : 1))
+                break;
+            return;
         case Qt.Key_Down:
             if (info.type !== "dropdown")
                 break;
@@ -179,7 +251,7 @@ Item {
         if (info.type === "radio" && by !== 0) {
             const next = Logic.sibling(view.overlays[pageId]?.fields ?? [], info.id, by);
             if (next) {
-                FormState.show(pageId, next);
+                FormState.show(pageId, next, "");
                 if (next.values[0] !== next.on)
                     FormState.choose(pageId, next, [next.on]);
             }
@@ -297,6 +369,8 @@ Item {
         id: keys
 
         anchors.fill: parent
+        // before the window's own undo, which wouldn't bring the keyboard back
+        Keys.onShortcutOverride: event => event.accepted = root.live && FormState.stepOf(event) !== ""
         Keys.onPressed: event => {
             root.pressed(event);
             if (!event.accepted)
@@ -473,7 +547,7 @@ Item {
             Accessible.name: root.info.label || root.info.name
 
             Keys.onPressed: event => root.pressed(event)
-            onTextChanged: root.edited(letters, root.info.maxLength || root.comb)
+            onTextChanged: root.edited(letters)
 
             cursorDelegate: Caret {
                 field: letters
@@ -537,7 +611,7 @@ Item {
                 Accessible.name: root.info.label || root.info.name
 
                 Keys.onPressed: event => root.pressed(event)
-                onTextChanged: root.edited(several, root.info.maxLength)
+                onTextChanged: root.edited(several)
 
                 cursorDelegate: Caret {
                     field: several

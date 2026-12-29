@@ -703,6 +703,126 @@ ShellRoot {
                 }]
         })
 
+    function box(id: string, limit: int): var {
+        return {
+            "id": id,
+            "name": id,
+            "label": "",
+            "type": "text",
+            "rect": [50, id === "two" ? 720 : 750, limit ? 12 : 200, 16],
+            "turns": 0,
+            "values": [],
+            "maxLength": limit,
+            "comb": 0
+        };
+    }
+
+    // Two fields for one character on page 1, the first of them open, and others on page 9, too far away to be there
+    // already. Every document has an id of its own, since what was filled in is remembered by it.
+    function openBoxes(docId: string, others: var): var {
+        const field = () => find(item => item.objectName === "field-one");
+        return [() => {
+                kept = {
+                    "docId": docId,
+                    "fields": {
+                        "a1": [box("one", 1), box("two", 1)],
+                        "a9": others
+                    },
+                    "filled": []
+                };
+                Documents.early = null;
+                Documents.open(["/a.pdf"]);
+                reply("doc.open", boxesAt(1));
+            }, () => {
+                readBoxes();
+                return field() !== null;
+            }, () => {
+                field().Accessible.pressAction();
+            }, () => typedIn() !== null];
+    }
+
+    function boxesAt(rev: int): var {
+        return state(rev, {
+            "docId": kept.docId,
+            "canFill": true,
+            "form": "fields",
+            "pages": long(9, "a")
+        });
+    }
+
+    // an answer can ask for the page after it
+    function readBoxes(): void {
+        for (let call; call = Backend.calls.find(call => call.method === "page.info" && !call.answered); ) {
+            call.answered = true;
+            call.callback({
+                "ok": true,
+                "links": [],
+                "annots": [],
+                "fields": kept.fields[call.params.page] ?? []
+            });
+        }
+    }
+
+    // answers what was filled in, until it is that many
+    function boxesFilled(count: int): bool {
+        const edit = Backend.calls.find(call => call.method === "doc.edit" && !call.answered);
+        if (edit) {
+            const rev = kept.filled.push([edit.params.op.id, ...edit.params.op.values]) + 1;
+            Backend.handlers.doc(boxesAt(rev));
+            reply("doc.edit", {
+                "ok": true,
+                "rev": rev
+            });
+        }
+        return kept.filled.length === count;
+    }
+
+    function typedIn(): TextInput {
+        return window.contentItem.Window.activeFocusItem as TextInput;
+    }
+
+    // into what has the keyboard, over what is selected there, as the keys do
+    function typeKeys(keys: string): void {
+        for (const key of keys) {
+            const editor = typedIn();
+            editor.remove(editor.selectionStart, editor.selectionEnd);
+            editor.insert(editor.cursorPosition, key);
+        }
+    }
+
+    function pressUndo(): void {
+        FormState.takesStep({
+            "key": Qt.Key_Z,
+            "modifiers": Qt.ControlModifier
+        }, typedIn());
+    }
+
+    // the undo of what was filled in last, in a field on page 1
+    function boxUndone(id: string): bool {
+        boxesFilled(0);
+        if (!Backend.calls.some(call => call.method === "doc.undo" && !call.answered))
+            return false;
+        const rev = Documents.current.rev + 1;
+        Backend.handlers.doc(boxesAt(rev));
+        reply("doc.undo", {
+            "ok": true,
+            "rev": rev,
+            "places": [placeOn("a1", box(id, 1).rect)]
+        });
+        return true;
+    }
+
+    function finishedEarly(docId: string, field: var, value: string): var {
+        return [...openBoxes(docId, [field]), () => {
+                typeKeys("12");
+                readBoxes();
+                typeKeys("34X");
+                Documents.current.finishRequested();
+            }, () => boxesFilled(3), () => {
+                eq("filled in", kept.filled, [["one", "1"], ["two", "2"], [field.id, value]]);
+            }];
+    }
+
     // These run in the real window, step by step. One that returns false is tried again for a while.
     readonly property var windowTests: ({
             "the start page's tab is in front, and closes only back to a document": [() => {
@@ -722,6 +842,62 @@ ShellRoot {
                     window.run("close");
                     eq("closing the only one leaves the window on it", [Documents.tabs.length, tab()?.current, window.visible], [0, true, true]);
                 }],
+            "a field for one character passes the keyboard on, and nothing typed on the way to the next page is lost": [...openBoxes("b1", [box("three", 1), box("name", 0)]), () => {
+                    // the pages after it aren't read yet, and then not in view yet
+                    typeKeys("1234a");
+                    readBoxes();
+                    typeKeys("da");
+                }, () => {
+                    readBoxes();
+                    return boxesFilled(3) && typedIn()?.text === "4ada";
+                }, () => {
+                    eq("filled in", kept.filled, [["one", "1"], ["two", "2"], ["three", "3"]]);
+                }],
+            "who leaves a field before the next page is read stays where they are": [...openBoxes("b2", [box("three", 1)]), () => {
+                    typeKeys("12");
+                    pagesOf().forceActiveFocus();
+                    readBoxes();
+                }, aWhile, () => {
+                    eq("back on the pages", [typedIn() === null, pagesOf().currentPageId], [true, "a1"]);
+                    find(item => item.objectName === "field-two").Accessible.pressAction();
+                }, () => typedIn() !== null, () => {
+                    typedIn().remove(0, 1);
+                    typeKeys("3");
+                    Documents.current.finishRequested();
+                    readBoxes();
+                }, aWhile, () => {
+                    eq("after the field was finished", [typedIn() === null, pagesOf().currentPageId], [true, "a1"]);
+                }],
+            "a digit that Ctrl+Z took back can be typed anew at once": [...openBoxes("b5", [box("three", 1)]), () => {
+                    typeKeys("1");
+                    pressUndo();
+                    // the answer isn't there yet
+                    typeKeys("5");
+                }, () => boxUndone("one"), () => {
+                    readBoxes();
+                    return boxesFilled(2) && typedIn() !== null;
+                }, () => {
+                    typeKeys("7");
+                }, () => {
+                    readBoxes();
+                    return boxesFilled(3);
+                }, () => {
+                    eq("filled in", kept.filled, [["one", "1"], ["one", "5"], ["two", "7"]]);
+                }],
+            "an undo opens no field once the user went on elsewhere, nor when it came from elsewhere": [...openBoxes("b6", [box("three", 1)]), () => {
+                    typeKeys("1");
+                    pressUndo();
+                    pagesOf().forceActiveFocus();
+                }, () => boxUndone("one"), () => readBoxes(), aWhile, () => {
+                    readBoxes();
+                    eq("elsewhere", typedIn() === null, true);
+                    Documents.current.undo();
+                }, () => boxUndone("one"), () => readBoxes(), aWhile, () => {
+                    readBoxes();
+                    eq("from the toolbar", typedIn() === null, true);
+                }],
+            "what is typed before a field for one character shows is kept when it is finished": finishedEarly("b3", box("three", 1), "3"),
+            "what is typed before a longer field shows is kept when it is finished": finishedEarly("b4", box("name", 0), "34X"),
             "a window that starts with a protected document has the cursor in the field": [() => {
                     start();
                     reply("recovery.list", listed(["/a.pdf"], true));

@@ -7,7 +7,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const read = file => fs.readFileSync(path.join(__dirname, file), "utf8").replace(/^\.pragma library$/gm, "");
-const F = vm.runInNewContext(read("../Modules/Forms/FormLogic.js") + "\n;({ takesInput, stops, step, edge, sibling, toggled, limited, lineText, filled, sameValues, acts, tint })");
+const F = vm.runInNewContext(read("../Modules/Forms/FormLogic.js") + "\n;({ takesInput, stops, step, edge, sibling, toggled, limited, lineText, filled, sameValues, acts, tint, holdsOne, boxAt })");
 const plain = value => JSON.parse(JSON.stringify(value));
 
 const field = (id, type, more) => Object.assign({ id, type, name: id, values: [], on: "", readOnly: false, keepsOne: false, maxLength: 0 }, more);
@@ -93,4 +93,22 @@ test("the fields are tinted with the paler color, and with the stronger one wher
         assert.equal(F.tint(pale, strong), pale);
     for (const pale of [color(1, 1, 1), color(0.95, 0.95, 0.95), color(0.98, 0.95, 0.8)])
         assert.equal(F.tint(pale, strong), strong);
+});
+
+test("only a text field for exactly one character goes on by itself", () => {
+    assert.equal(F.holdsOne(field("a", "text", { maxLength: 1 })), true);
+    // a field with boxes says its number
+    assert.equal(F.holdsOne(field("a", "text", { comb: 1 })), true);
+    for (const more of [{}, { maxLength: 2 }, { comb: 6, maxLength: 6 }, { maxLength: 1, multiline: true }])
+        assert.equal(F.holdsOne(field("a", "text", more)), false);
+    assert.equal(F.holdsOne(field("a", "dropdown", { maxLength: 1, editable: true })), false);
+});
+
+test("an undo leads back to the field for one character that it changed", () => {
+    const box = (id, x, more) => field(id, "text", Object.assign({ maxLength: 1, rect: [x, 50, 12, 16] }, more));
+    const fields = [box("a", 10), box("b", 22), box("long", 40, { maxLength: 0 }), box("locked", 60, { readOnly: true })];
+    const at = x => F.boxAt(fields, [{ page: "p", rect: [x, 50, 12, 16] }])?.id ?? null;
+    assert.equal(at(22.01), "b");
+    for (const other of [30, 40, 60])
+        assert.equal(at(other), null);
 });

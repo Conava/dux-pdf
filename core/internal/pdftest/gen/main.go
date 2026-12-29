@@ -34,6 +34,7 @@ func write(dir string) error {
 	files["choices.pdf"] = func() []byte { return pdftest.ManyChoices(5000) }
 	files["adobe-form.pdf"] = pdftest.AdobeForm
 	files["odd-values.pdf"] = pdftest.OddValues
+	files["boxes.pdf"] = pdftest.Boxes
 	files["colored.pdf"] = pdftest.ColoredFields
 	files["fields-and-links.pdf"] = pdftest.FieldsAndLinks
 	files["personal.pdf"] = func() []byte { return pdftest.Personal("Complaint of Mrs Oduya") }

@@ -15,7 +15,9 @@ Singleton {
     property var view: null
     readonly property PdfDocument document: view?.document ?? null
 
-    // {document, life, page, field, original, fresh, place}; place is where it was clicked, in logical pixels of the field
+    // {document, life, page, field, original, fresh, place, ahead, over, going}; place is where it was clicked, in
+    // logical pixels of the field, ahead what was typed before its editor was there, over what was typed once it was
+    // full and is for the next field, and going while the pages scroll to it
     property var current: null
     property string text: ""
     property var chosen: []
@@ -31,6 +33,13 @@ Singleton {
     // the field that had the keyboard last, which Tab goes on from
     property var last: null
     property int seeking: 0
+    // 1 or -1 while a page after or before is asked for its fields
+    property int crossing: 0
+    // {places, asked, ahead, over} while an undo or redo that came from an open field isn't answered yet: what it changed,
+    // and what was typed meanwhile
+    property var returning: null
+    // has the keyboard while the open field, or the one to return to, isn't there yet
+    property TextInput early: null
     // saving finishes what is typed, but the field stays open
     property bool keeping: false
     // while saving has a dialog up, which has the keyboard only for a while
@@ -39,7 +48,9 @@ Singleton {
     // Paper is white in both themes. These stand out on it in both.
     readonly property color paper: "#ffffff"
     readonly property color ring: Style.isLightMode ? Style.primary : Theme.inversePrimary
-    readonly property color tint: Style.withAlpha(Logic.tint(Style.isLightMode ? Theme.inversePrimary : Style.primary, ring), 0.34)
+    readonly property color tint: Style.withAlpha(Logic.tint(Style.isLightMode ? Theme.inversePrimary : Style.primary, ring), tintStrength)
+    readonly property color pressedTint: Style.withAlpha(ring, tintStrength)
+    readonly property real tintStrength: 0.34
     readonly property color alarm: Style.isLightMode ? Style.error : Style.errorContainer
 
     signal clicked(string page, string id)
@@ -73,14 +84,20 @@ Singleton {
         return pending[key]?.values ?? refused[key]?.values ?? field.values;
     }
 
+    // with what was typed before the field had its editor, which replaces the text as it does there
+    function typedText(): string {
+        const ahead = current.ahead;
+        return Logic.lineText(ahead ? Logic.limited(ahead, ahead.length, Logic.limit(current.field))[0] : text);
+    }
+
     function currentValues(): var {
         const field = current.field;
         if (field.type === "text")
-            return Logic.filled(Logic.lineText(text));
+            return Logic.filled(typedText());
         if (!field.editable)
             return chosen;
         // the value that goes with the text: of the option that was picked, else of the first with this label
-        const typed = Logic.lineText(text);
+        const typed = typedText();
         // the field's document, which may not be the shown one anymore
         const all = offered[keyOf(current.document, field.id)] ?? [];
         const option = current.picked?.label === typed ? current.picked : all.find(option => option.label === typed);
@@ -108,11 +125,11 @@ Singleton {
     }
 
     // place is where it was clicked, null for the keyboard
-    function open(page: string, field: var, place: var): void {
+    function open(page: string, field: var, place: var, ahead: string): void {
         if (isCurrent(page, field.id))
             return;
         commit();
-        seeking++;
+        stopSeeking();
         const source = document;
         const key = keyOf(source, field.id);
         const values = pending[key]?.values ?? refused[key]?.values ?? field.values;
@@ -126,8 +143,12 @@ Singleton {
             "original": textOf(source, field, pending[key]?.values ?? field.values),
             "fresh": true,
             "place": place,
+            "ahead": ahead,
+            "over": "",
+            "going": false,
             "picked": null
         };
+        returning = null;
         last = {
             "document": source,
             "page": page,
@@ -151,7 +172,7 @@ Singleton {
             return false;
         if (current.field.type === "list")
             return !Logic.sameValues(chosen, pending[keyOf(current.document, current.field.id)]?.values ?? current.field.values);
-        return typed && Logic.lineText(text) !== Logic.lineText(current.original);
+        return typed && typedText() !== Logic.lineText(current.original);
     }
 
     // sends what was typed; the field stays open
@@ -159,7 +180,7 @@ Singleton {
         if (changed()) {
             const values = currentValues();
             const before = current.original;
-            current.original = Logic.lineText(text);
+            current.original = typedText();
             // given back if the edit is refused, or leaving the field would forget the text
             send(current.document, current.page, current.field.id, values).before = before;
         } else if (typed && current) {
@@ -199,6 +220,10 @@ Singleton {
     function dismiss(): bool {
         if (menu) {
             menu.close();
+            return true;
+        }
+        if (returning) {
+            stayAway();
             return true;
         }
         if (!current)
@@ -333,22 +358,131 @@ Singleton {
         return document !== null && document.ready && document.canFill && document.form === "fields";
     }
 
-    function show(page: string, field: var): void {
+    function show(page: string, field: var, ahead: string): void {
         view.ensureVisible(page, field.rect);
-        open(page, field, null);
+        open(page, field, null, ahead);
+        current.going = !view.resting;
+        if (!current.fresh || !typed)
+            return;
+        catchKeys();
     }
 
     // Tab from the open field. The end of the document holds on to it.
     function move(by: int): void {
-        if (!current)
+        if (current)
+            beside(by, (page, field) => show(page, field, by > 0 ? current.over : ""));
+    }
+
+    // Backspace and Delete where the open field has nothing for them: they go on in the one beside it if that is for one
+    // character too.
+    function eraseBeside(by: int): void {
+        if (!current || crossing !== 0)
             return;
-        const page = current.page;
-        const fields = view.overlays[page]?.fields ?? [];
-        const next = Logic.step(fields, current.field.id, by);
+        beside(by, (page, field) => {
+            if (!Logic.holdsOne(field) || Array.from(valuesOf(field)[0] ?? "").length > 1)
+                return;
+            show(page, field, "");
+            text = "";
+        });
+    }
+
+    function beside(by: int, then: var): void {
+        const from = current;
+        const page = from.page;
+        const next = Logic.step(view.overlays[page]?.fields ?? [], from.field.id, by);
         if (next)
-            show(page, next);
+            then(page, next);
         else
-            seek((view.indexById[page] ?? 0) + by, by);
+            seek((view.indexById[page] ?? 0) + by, by, stopSeeking, (page, field) => {
+                // it may have been left meanwhile
+                if (current === from)
+                    then(page, field);
+            });
+    }
+
+    function stepOf(event: var): string {
+        if (!(event.modifiers & Qt.ControlModifier) || event.modifiers & Qt.AltModifier)
+            return "";
+        const shift = (event.modifiers & Qt.ShiftModifier) !== 0;
+        if (event.key === Qt.Key_Z)
+            return shift ? "redo" : "undo";
+        return event.key === Qt.Key_Y && !shift ? "redo" : "";
+    }
+
+    // Undo and redo in the open field, or after another step from one. A digit that was just typed is in the field
+    // before, so what this one has nothing of its own for is a step of the document. editor is null for a field without
+    // text.
+    function takesStep(event: var, editor: var): bool {
+        const step = stepOf(event);
+        const from = current ?? returning;
+        if (step === "" || !from)
+            return false;
+        const kept = ["over", "ahead"].find(kept => from[kept] !== "");
+        if (kept) {
+            if (step === "undo")
+                from[kept] = Logic.shortened(from[kept]);
+            return true;
+        }
+        if (editor && (step === "undo" ? editor.canUndo : editor.canRedo))
+            return false;
+        // what was typed in a longer field comes first
+        if (editor && current && !Logic.holdsOne(current.field) && (changed() || editor.canUndo || editor.canRedo))
+            return false;
+        if (step === "undo" ? document.canUndo || unsent(document) : document.canRedo) {
+            commit();
+            returning = {
+                "ahead": "",
+                "over": "",
+                "places": []
+            };
+            catchKeys();
+            runRequested(step);
+            Qt.callLater(comeBack);
+        }
+        return true;
+    }
+
+    // Once all steps are done, the field for one character that the last one changed gets the keyboard.
+    function comeBack(): void {
+        const step = returning;
+        if (!step || step.asked || document.busy)
+            return;
+        const seen = step.places.filter(place => view.canSee(place));
+        const places = (seen.length > 0 ? seen : step.places).filter(place => place.rect);
+        if (places.length === 0) {
+            stayAway();
+            return;
+        }
+        step.asked = true;
+        const source = document;
+        const page = places[0].page;
+        // the page's overlay may still have the value from before the step
+        source.request("page.info", {
+            "page": page
+        }, answer => {
+            if (returning !== step || source !== document)
+                return;
+            const field = answer.ok && canFill() ? Logic.boxAt(answer.fields, places.filter(place => place.page === page)) : null;
+            if (!field) {
+                stayAway();
+                return;
+            }
+            const key = keyOf(source, field.id);
+            if (pending[key]?.done)
+                pending = without(pending, key);
+            show(page, field, step.ahead);
+        });
+    }
+
+    function stayAway(): void {
+        returning = null;
+        view.forceActiveFocus();
+    }
+
+    function catchKeys(): void {
+        if (!early)
+            early = catcher.createObject(view);
+        early.forceActiveFocus();
     }
 
     // Tab while no field is open
@@ -358,9 +492,9 @@ Singleton {
         const page = last?.document === document && view.inView(last.page) ? last.page : "";
         const next = page ? Logic.step(view.overlays[page]?.fields ?? [], last.id, by) : null;
         if (next)
-            show(page, next);
+            show(page, next, "");
         else
-            seek(page ? view.indexById[page] + by : view.currentPage, by, () => leaveForm(by));
+            seek(page ? view.indexById[page] + by : view.currentPage, by, () => leaveForm(by), (page, field) => show(page, field, ""));
         return true;
     }
 
@@ -370,31 +504,90 @@ Singleton {
         item?.nextItemInFocusChain(by > 0)?.forceActiveFocus(by > 0 ? Qt.TabFocusReason : Qt.BacktabFocusReason);
     }
 
-    // past is called when there is no field from this page on
-    function seek(index: int, by: int, past: var): void {
+    function goOn(): void {
+        if (current?.going)
+            view.ensureVisible(current.page, current.field.rect);
+    }
+
+    function stopSeeking(): void {
+        seeking++;
+        crossing = 0;
+        if (current)
+            current.over = "";
+    }
+
+    // then is called with the page and the field, and past when there is no field from this page on
+    function seek(index: int, by: int, past: var, then: var): void {
         const source = document;
         const page = source?.pages[index]?.[0];
         if (page === undefined) {
-            past?.();
+            past();
             return;
         }
         const asked = ++seeking;
+        crossing = by;
         source.request("page.info", {
             "page": page
         }, answer => {
-            if (asked !== seeking || source !== document || !answer.ok)
+            if (asked !== seeking || source !== document)
                 return;
+            crossing = 0;
+            if (!answer.ok) {
+                stopSeeking();
+                return;
+            }
             const found = Logic.edge(answer.fields, by);
             if (found)
-                show(page, found);
+                then(page, found);
             else
-                seek(index + by, by, past);
+                seek(index + by, by, past, then);
         });
     }
 
     onDocumentChanged: {
         commit();
-        seeking++;
+        stopSeeking();
+        returning = null;
+    }
+
+    Component {
+        id: catcher
+
+        TextInput {
+            id: waiting
+
+            width: 0
+            opacity: 0
+            enabled: root.current !== null || root.returning !== null
+            Accessible.ignored: true
+            onActiveFocusChanged: {
+                // later, since focus also leaves while the window has none
+                if (!activeFocus)
+                    Qt.callLater(() => {
+                        if (root.returning && !root.early?.activeFocus && root.view?.Window.active)
+                            root.returning = null;
+                    });
+            }
+            onTextChanged: {
+                if (text === "")
+                    return;
+                const waits = root.current ?? root.returning;
+                if (waits)
+                    waits.ahead += text;
+                text = "";
+            }
+            Keys.onPressed: event => {
+                if (root.takesStep(event, waiting)) {
+                    event.accepted = true;
+                    return;
+                }
+                const waits = root.current ?? root.returning;
+                if (event.key === Qt.Key_Backspace && waits)
+                    waits.ahead = Logic.shortened(waits.ahead);
+                // Tab and Enter would leave the field before it is there
+                event.accepted = event.text < " " && !(event.modifiers & Qt.ControlModifier);
+            }
+        }
     }
 
     Connections {
@@ -410,10 +603,24 @@ Singleton {
                 root.commit();
             }
         }
+        function onStepped(places) {
+            if (root.returning)
+                root.returning.places = places;
+        }
+        function onBusyChanged() {
+            if (root.returning)
+                Qt.callLater(root.comeBack);
+        }
         function onPagesChanged() {
             const what = root.current;
-            if (!what || root.document.pages.some(page => page[0] === what.page))
+            if (!what)
                 return;
+            if (root.document.pages.some(page => page[0] === what.page)) {
+                // the answer to what was filled in before ends the scrolling
+                if (what.going)
+                    Qt.callLater(root.goOn);
+                return;
+            }
             // kept for when undo brings the page back
             if (root.changed()) {
                 const key = root.keyOf(what.document, what.field.id);
@@ -434,11 +641,16 @@ Singleton {
         target: Documents
         function onPointerToolChanged() {
             root.commit();
+            root.returning = null;
         }
     }
 
     Connections {
         target: root.view
+        function onRestingChanged() {
+            if (root.view.resting && root.current)
+                root.current.going = false;
+        }
         // a click beside the fields, also after the open one scrolled away
         function onActiveFocusChanged() {
             if (root.view.activeFocus)

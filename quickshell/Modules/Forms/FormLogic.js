@@ -6,6 +6,16 @@ function takesInput(field) {
     return !field.readOnly && holding.includes(field.type);
 }
 
+// how many characters a text field takes, 0 for any number
+function limit(field) {
+    return field.maxLength || (field.multiline ? 0 : field.comb);
+}
+
+// Such fields stand in rows, one for each character, and the keyboard goes through them by itself.
+function holdsOne(field) {
+    return field.type === "text" && !field.multiline && limit(field) === 1;
+}
+
 // whether a click does something: a push button says itself what it does
 function acts(field, canFill) {
     return field.type === "button" ? !!field.press : canFill && takesInput(field);
@@ -50,6 +60,13 @@ function sibling(fields, id, by) {
     return group[(group.indexOf(current) + by + group.length) % group.length] ?? null;
 }
 
+// The one-character field at one of the places, which are of the same page.
+function boxAt(fields, places) {
+    // the two rects are read by different libraries
+    const same = (a, b) => a.every((value, i) => Math.abs(value - b[i]) < 0.5);
+    return fields.find(field => takesInput(field) && holdsOne(field) && places.some(place => same(place.rect, field.rect))) ?? null;
+}
+
 // what a click on a checkbox or radio button makes of the values
 function toggled(field, values) {
     if (values[0] !== field.on)
@@ -66,6 +83,10 @@ function limited(text, cursor, max) {
         return [text, cursor];
     const head = before.slice(0, Math.max(0, before.length - over)).join("");
     return [head + after.slice(0, max - Array.from(head).length).join(""), head.length];
+}
+
+function shortened(text) {
+    return Array.from(text).slice(0, -1).join("");
 }
 
 // TextEdit gives line and paragraph separators

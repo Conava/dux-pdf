@@ -4,6 +4,7 @@
 cat >"$W/tree/FormsProbe.qml" <<'Q'
 import QtQuick
 import Quickshell.Io
+import qs.DCommon.Common
 import qs.Modules.Forms
 import qs.Services
 
@@ -11,6 +12,8 @@ QtObject {
     id: root
 
     property var window: null
+    property int labelTook: -1
+    property int pressedFor: -1
     readonly property Item content: (window?.contentItem as Item)?.Window.window?.contentItem ?? null
 
     function all(item, wanted, found) {
@@ -173,6 +176,42 @@ QtObject {
         }
         function label(): string {
             return root.all(root.content, item => item.objectName === "fieldLabel" && item.wanted, [])[0]?.label ?? "";
+        }
+        // the characters of fields of one character each, a dot for an empty one
+        function letters(page: int, names: string): string {
+            return names.split(" ").map(name => {
+                const field = root.fieldsOf(page).find(field => field.name === name);
+                return field ? FormState.valuesOf(field)[0] ?? "." : "?";
+            }).join("");
+        }
+        // 1 once the pages have stopped scrolling
+        function rests(): string {
+            return root.view().resting ? "1" : "0";
+        }
+        // from now on: how long the label took to show, and how long a button looked pressed, in ms
+        function watch(name: string): void {
+            const label = root.all(root.content, item => item.objectName === "fieldLabel", [])[0];
+            const button = root.named("field-" + name);
+            root.labelTook = root.pressedFor = -1;
+            let over = 0, down = 0;
+            label.textChanged.connect(() => over = Date.now());
+            label.presentingChanged.connect(() => {
+                if (label.presenting)
+                    root.labelTook = Date.now() - over;
+            });
+            button.Accessible.pressedChanged.connect(() => {
+                if (button.Accessible.pressed)
+                    down = Date.now();
+                else
+                    root.pressedFor = Date.now() - down;
+            });
+        }
+        // 1 once the label has shown, and not before the delay that every tooltip has. Timers may be a twentieth early.
+        function labelWaited(): string {
+            return root.labelTook < 0 ? "" : root.labelTook >= 0.9 * Style.tooltipDelay ? "1" : "0 after " + root.labelTook;
+        }
+        function pressedFor(): int {
+            return root.pressedFor;
         }
         function tool(): string {
             return Documents.pointerTool;

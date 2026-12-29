@@ -32,6 +32,8 @@ Item {
     readonly property bool canFill: view.document?.canFill ?? false
     property string hoveredId: ""
     readonly property var hovered: byId[hoveredId] ?? null
+    // the push button that looks pressed
+    property string pressedId: ""
 
     function fieldAt(x: real, y: real): var {
         for (let i = fields.length - 1; i >= 0; i--) {
@@ -51,6 +53,25 @@ Item {
         return view.thingAt(at)?.annot ? null : field;
     }
 
+    function hover(id: string): void {
+        // every label waits, also right after another
+        tooltip.dismiss();
+        waiting.stop();
+        hoveredId = id;
+        if (tooltip.wanted)
+            waiting.restart();
+    }
+
+    function sink(id: string): void {
+        pressedId = id;
+        shortest.restart();
+    }
+
+    function rise(): void {
+        if (!shortest.running && !pointer.down)
+            pressedId = "";
+    }
+
     function press(field: var, x: real, y: real): void {
         view.halt();
         view.selection.clear();
@@ -59,7 +80,7 @@ Item {
             FormState.push(field);
             return;
         }
-        FormState.open(pageId, field, Qt.point(x - field.rect[0] * toView, y - field.rect[1] * toView));
+        FormState.open(pageId, field, Qt.point(x - field.rect[0] * toView, y - field.rect[1] * toView), "");
         if (field.type === "checkbox" || field.type === "radio")
             FormState.toggle(pageId, field);
         else if (field.type === "dropdown" && !field.editable)
@@ -96,7 +117,21 @@ Item {
         }
     }
 
+    // A wait and no animation, so it is as long under reduced motion: a quick click is seen too.
+    Timer {
+        id: shortest
+
+        interval: 150
+        onTriggered: root.rise()
+    }
+
     MouseArea {
+        id: pointer
+
+        // the push button that the press began on
+        property string buttonId: ""
+        readonly property bool down: pressed && buttonId !== "" && root.takenAt(mouseX, mouseY)?.id === buttonId
+
         objectName: "fieldPointer"
         anchors.fill: parent
         enabled: root.pressable
@@ -107,9 +142,15 @@ Item {
                 return root.takenAt(point.x, point.y) !== null;
             }
         }
+        onPressed: mouse => {
+            const field = root.takenAt(mouse.x, mouse.y);
+            buttonId = field?.type === "button" ? field.id : "";
+        }
+        onDownChanged: down ? root.sink(buttonId) : root.rise()
         onClicked: mouse => {
             const field = root.takenAt(mouse.x, mouse.y);
-            if (field)
+            // a button takes only what began and ended on it
+            if (field && (field.type === "button" ? field.id : "") === buttonId)
                 root.press(field, mouse.x, mouse.y);
         }
     }
@@ -152,9 +193,9 @@ Item {
                 enabled: spot.works || spot.info !== null && spot.info.label !== spot.info.name
                 onHoveredChanged: {
                     if (hovered)
-                        root.hoveredId = spot.modelData;
+                        root.hover(spot.modelData);
                     else if (root.hoveredId === spot.modelData)
-                        root.hoveredId = "";
+                        root.hover("");
                 }
             }
 
@@ -165,40 +206,51 @@ Item {
             Accessible.checkable: info?.type === "checkbox" || info?.type === "radio"
             Accessible.checked: info !== null && values[0] === info.on
             Accessible.readOnly: !works
+            Accessible.pressed: root.pressedId === modelData
             Accessible.onPressAction: {
-                if (works && root.pressable)
-                    root.press(info, x, y);
+                if (!works || !root.pressable)
+                    return;
+                if (info.type === "button")
+                    root.sink(modelData);
+                root.press(info, x, y);
             }
 
-            // multiplies the page with the tint, so that black stays black
             Loader {
                 active: spot.takes && !editor.active
-                sourceComponent: ShaderEffect {
-                    id: effect
+                sourceComponent: Tint {
+                    over: spot
+                    round: spot.info?.type === "radio" ? 1 : 0
+                    tint: FormState.tint
+                }
+            }
 
-                    // on whole device pixels, so that the page is taken over pixel by pixel
-                    readonly property real ratio: root.view.pixelRatio
-                    readonly property real fromX: Math.round(spot.x * ratio)
-                    readonly property real fromY: Math.round(spot.y * ratio)
-                    readonly property size pixels: Qt.size(Math.round((spot.x + spot.width) * ratio) - fromX, Math.round((spot.y + spot.height) * ratio) - fromY)
-                    readonly property color tint: FormState.tint
-                    readonly property real round: spot.info?.type === "radio" ? 1 : 0
-                    readonly property var source: taken
+            // a button of any color can have a pressed look: the tint colors a light one, and the ring is on the paper
+            // around it
+            Loader {
+                anchors.fill: parent
+                opacity: root.pressedId === spot.modelData ? 1 : 0
+                active: opacity > 0
+                sourceComponent: Item {
+                    Tint {
+                        over: spot
+                        tint: FormState.pressedTint
+                    }
 
-                    x: fromX / ratio - spot.x
-                    y: fromY / ratio - spot.y
-                    width: pixels.width / ratio
-                    height: pixels.height / ratio
-                    fragmentShader: Qt.resolvedUrl("../../Shaders/field_tint.frag.qsb")
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.margins: -border.width
+                        color: "transparent"
+                        radius: Style.cornerRadiusXXS
+                        border.width: Math.max(Style.focusRingWidth, Style.outlineWidthFocused)
+                        border.color: FormState.ring
+                    }
+                }
 
-                    ShaderEffectSource {
-                        id: taken
-
-                        visible: false
-                        sourceItem: root.picture
-                        sourceRect: Qt.rect(effect.fromX / effect.ratio, effect.fromY / effect.ratio, effect.width, effect.height)
-                        textureSize: effect.pixels
-                        smooth: false
+                Behavior on opacity {
+                    enabled: !Style.reduceMotion
+                    DAnim {
+                        duration: Style.expressiveDurations.expressiveFastEffects
+                        easing.bezierCurve: Style.expressiveCurves.expressiveFastEffects
                     }
                 }
             }
@@ -250,6 +302,52 @@ Item {
         target: hoveredSpot
         multiline: true
         text: label
-        onWantedChanged: wanted ? Qt.callLater(() => tooltip.wanted && tooltip.showNow()) : dismiss()
+        onWantedChanged: {
+            if (wanted) {
+                waiting.restart();
+            } else {
+                waiting.stop();
+                dismiss();
+            }
+        }
+    }
+
+    // The tooltip's own delay only counts while it is closed, which it isn't yet right after another label.
+    Timer {
+        id: waiting
+
+        interval: Style.tooltipDelay
+        onTriggered: tooltip.showNow()
+    }
+
+    // multiplies the page with the tint, so that black stays black
+    component Tint: ShaderEffect {
+        id: effect
+
+        required property Item over
+        required property color tint
+        // on whole device pixels, so that the page is taken over pixel by pixel
+        readonly property real ratio: root.view.pixelRatio
+        readonly property real fromX: Math.round(over.x * ratio)
+        readonly property real fromY: Math.round(over.y * ratio)
+        readonly property size pixels: Qt.size(Math.round((over.x + over.width) * ratio) - fromX, Math.round((over.y + over.height) * ratio) - fromY)
+        property real round: 0
+        readonly property var source: taken
+
+        x: fromX / ratio - over.x
+        y: fromY / ratio - over.y
+        width: pixels.width / ratio
+        height: pixels.height / ratio
+        fragmentShader: Qt.resolvedUrl("../../Shaders/field_tint.frag.qsb")
+
+        ShaderEffectSource {
+            id: taken
+
+            visible: false
+            sourceItem: root.picture
+            sourceRect: Qt.rect(effect.fromX / effect.ratio, effect.fromY / effect.ratio, effect.width, effect.height)
+            textureSize: effect.pixels
+            smooth: false
+        }
     }
 }
