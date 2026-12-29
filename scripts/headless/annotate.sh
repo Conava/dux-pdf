@@ -1050,22 +1050,15 @@ press Escape
 expect "emptied it is gone" eval 'is edit typing null && is edit refused.length 0'
 click tool-draw
 drag 100 400 250 420
-refuse
-expect "a refused drawing stays" is edit drawing.refused true
-shot refused-drawing
 drag 100 380 250 390
 refuse
-expect "another stroke joins it" is edit drawing.strokes.length 2
-drag 400 300 440 310
-refuse
-refuse
-expect "two refused drawings" eval 'is edit drawing.refused true && is edit refused.length 1'
-shot two-refused
-ctrl z
-soon "undo takes one away and the other stays" eval 'is edit drawing.refused true && is edit refused.length 0'
-ctrl z
-sleep 0.2
-expect "undo takes it away" eval 'is edit drawing null && is edit refused.length 0'
+expect "a refused drawing is taken back with all its strokes" eval 'is edit drawing null && is edit refused.length 0 && [ "$(probe get window shownDocument.dirty)" = false ]'
+shot refused-drawing
+ctrl e
+wait_until "browse mode" 5 is window shownDocument.mode '"browse"'
+expect "and nothing of it is left to save" eval '[ -z "$(probe middleOfText "Couldn'"'"'t make the change")" ] && is edit refused.length 0'
+ctrl e
+wait_until "edit mode" 5 is window shownDocument.mode '"edit"'
 click tool-select
 to $(probe at 1 410 182)
 pointer c
@@ -1130,9 +1123,6 @@ expect "nothing is left behind" is edit refused.length 0
 
 cp "$W/pdfs/certified.pdf" "$W/pdfs/certified4.pdf"
 open_file certified4.pdf
-click tool-draw
-drag 100 300 250 320
-refuse
 click removeAll
 sleep 0.4
 click remove-all
@@ -1140,8 +1130,6 @@ wait_until "the question" 5 eval '[ -n "$(probe middle signature-continue)" ]'
 sleep 0.3
 click signature-continue
 soon "the note is removed" count 0
-expect "the refused drawing stays" is edit drawing.refused true
-ctrl z
 
 cp "$W/pdfs/certified2.pdf" "$W/pdfs/certified3.pdf"
 open_file certified3.pdf

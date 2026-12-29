@@ -92,6 +92,8 @@ Singleton {
     // a closed document never answers, so this starts anew with each visit
     property int sending: 0
     property int visit: 0
+    // whether tabs or the window are being closed
+    property bool closing: false
 
     // page -> kind -> number, null until the backend has looked at all pages
     property var counts: null
@@ -264,6 +266,7 @@ Singleton {
         if (shown.length > 0)
             drafts = drafts.concat(shown);
         const now = visit;
+        const closes = closing;
         undone = null;
         sending++;
         return answer => {
@@ -289,7 +292,11 @@ Singleton {
                 else if (answer.code !== "CANCELED")
                     ToastService.show(I18n.tr("Couldn't make the change", "toast"));
             }
-            after?.(answer);
+            // Cancel at the signature question takes back what one gesture made. Typed text is kept, and so is
+            // everything while closing, as the tab would go right after.
+            after?.(answer.code === "CANCELED" && !closes ? Object.assign({
+                "declined": true
+            }, answer) : answer);
             if (!answer.ok)
                 Qt.callLater(bringBack);
         };
@@ -606,13 +613,17 @@ Singleton {
         if (!annot.can.delete || !mayChange())
             return;
         const source = document;
-        card.replies.put(annot.id, null);
+        const replies = card.replies;
+        const before = replies.find(annot.id);
+        replies.put(annot.id, null);
         source.edit({
             "type": "annot.delete",
             "ids": [annot.id]
         }, begin(source, [], answer => {
             if (answer.ok)
                 offerUndo(source, I18n.tr("Reply deleted", "toast"), answer.rev);
+            else if (answer.declined && before)
+                replies.put(annot.id, before);
         }), annot.id);
     }
 
@@ -902,7 +913,7 @@ Singleton {
         };
         if (!done.life.over)
             send(done.document, drawingOp(done), [draft], answer => {
-                if (!answer.ok)
+                if (!answer.ok && !answer.declined)
                     setAsideDrawing(done);
             });
         drawing = null;

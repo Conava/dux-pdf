@@ -1162,6 +1162,66 @@ ShellRoot {
                     });
                     eq("a full disk", ToastService.message, "The disk is full. Changes can't be kept in case of a crash.");
                 }],
+            "Cancel at the signature question takes a drawing back": [() => {
+                    open("/a.pdf");
+                    EditState.startStroke("p1", 100, 100);
+                    EditState.growStroke(200, 200, 0);
+                    EditState.finishDrawing();
+                }, ...declined(), () => {
+                    eq("nothing is left of it", leftOver(), [null, null, 0, 0, false]);
+                }],
+            "a drawing is kept when closing led to the question": [() => {
+                    open("/a.pdf");
+                    EditState.startStroke("p1", 100, 100);
+                    EditState.growStroke(200, 200, 0);
+                    EditState.endStroke();
+                    window.requestClose();
+                }, () => named("Save")?.enabled ?? false, () => {
+                    named("Save").click();
+                }, ...declined(), () => {
+                    eq("still there", [EditState.unsent(Documents.current), Documents.tabs.length], [true, 1]);
+                    window.stay();
+                }],
+            "Cancel at the signature question keeps typed text": [() => typeText("/a.pdf", "Hello"), () => {
+                    EditState.finishText();
+                }, ...declined(), () => EditState.typing !== null, () => {
+                    eq("open again", [EditState.typedText, EditState.unsent(Documents.current)], ["Hello", true]);
+                }],
+            "a deleted reply comes back after Cancel, with what was typed for it": [() => {
+                    open("/a.pdf");
+                    const reply = Object.assign({}, note, {
+                        "id": "r1",
+                        "can": {
+                            "comment": true,
+                            "delete": true
+                        }
+                    });
+                    EditState.card.replies.type(Documents.current, reply, true, "typed before");
+                    EditState.removeReply(reply);
+                }, ...declined(), () => {
+                    eq("what was typed for it", EditState.card.replies.find("r1")?.text, "typed before");
+                    EditState.card.replies.put("r1", null);
+                }],
+            "Cancel at the signature question takes a move and a deletion back": [() => {
+                    open("/a.pdf");
+                    EditState.choose(Object.assign({}, textBox, {
+                        "can": {
+                            "move": true,
+                            "delete": true
+                        }
+                    }));
+                    EditState.nudge(5, 0);
+                    EditState.release();
+                }, ...declined(), () => {
+                    eq("moved back", leftOver(), [null, null, 0, 0, false]);
+                    EditState.remove(EditState.chosen ?? Object.assign({}, textBox, {
+                        "can": {
+                            "delete": true
+                        }
+                    }));
+                }, ...declined(), () => {
+                    eq("not deleted, not pending", leftOver(), [null, null, 0, 0, false]);
+                }],
             "a text that is being typed is handed over, each version once": [() => typeText("/a.pdf", "Hello"), () => sent("doc.draft").length > 0, () => {
                     // the timer of the product may have handed it over already, so only what is new counts
                     EditState.keepUnfinished();
@@ -2004,6 +2064,23 @@ ShellRoot {
             "ok": false,
             "code": code
         });
+    }
+
+    // The backend asks about the signature and the user cancels.
+    function declined(): var {
+        return [() => sent("doc.edit").length > 0, () => {
+                reply("doc.edit", {
+                    "ok": false,
+                    "code": "SIGNED",
+                    "effect": "file"
+                });
+            }, () => named("Cancel")?.enabled ?? false, () => {
+                named("Cancel").click();
+            }, () => named("Cancel") === null];
+    }
+
+    function leftOver(): var {
+        return [EditState.typing, EditState.drawing, EditState.refused.length, EditState.drafts.length, EditState.unsent(Documents.current)];
     }
 
     function sent(method: string): var {

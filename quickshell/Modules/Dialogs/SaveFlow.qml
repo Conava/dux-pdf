@@ -40,6 +40,8 @@ Item {
     signal canceled
     signal gridNeeded
 
+    onClosingChanged: EditState.closing = closing !== null
+
     // Everything that closes a document asks this.
     function atStake(document: PdfDocument): bool {
         return document.dirty || underway(document) || unfinished(document) || failed(document) || (document.recovery !== "" && !closing?.quitting);
