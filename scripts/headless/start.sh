@@ -49,6 +49,10 @@ QtObject {
         function wanted(): int {
             return Previews.wanted.length;
         }
+        // the height of the picture made of the card's file
+        function pixels(path: string): int {
+            return Previews.pictures[Previews.key(path, true)]?.h ?? 0;
+        }
         function errors(): string {
             return Previews.wanted.map(w => Previews.pictures[Previews.key(w.path, w.read)]?.error).filter(e => e).join(" ");
         }
@@ -75,6 +79,10 @@ QtObject {
         }
         function focus(path: string): void {
             root.find(item => item.modelData?.path === path).forceActiveFocus(Qt.TabFocusReason);
+        }
+        // whether all of a text that holds this is in view
+        function whole(part: string): bool {
+            return root.find(item => item.truncated === false && String(item.text).includes(part)) !== null;
         }
         function says(text: string): bool {
             return root.find(item => item.text === text) !== null;
@@ -182,7 +190,7 @@ ALL = [
 ALL += [(f"Minutes of meeting {i}", "Documents", SLIDE if i % 4 == 0 else A4, 4, 2 if i % 2 else 0, 21 + 9 * i, "") for i in range(len(ALL), 30)]
 colors = ["0.12 0.45 0.4", "0.54 0.3 0.18", "0.3 0.25 0.55", "0.18 0.36 0.54", "0.48 0.18 0.18"]
 
-gone = {"ok": 0, "gone": 5, "locked": 3}[lead]
+gone = {"ok": 0, "gone": 5, "locked": 3, "wide": 4, "unread": 8}[lead]
 order = [gone] + [i for i in range(30) if i != gone]
 entries, positions = [], []
 now = time.time()
@@ -228,7 +236,7 @@ lead=$files/Facilities/'Night-time ventilation trial, timber-frame office, final
 quarterly=$files/Meetings/'Quarterly review Q4.pdf'
 gone=$W/home/Downloads/'Parking permit application.pdf'
 near() { awk "BEGIN { d = ($1) - ($2); exit !(d <= ${3:-1} && d >= -${3:-1}) }"; }
-# the left and right edges that must line up, and the equal paddings of the card
+# the left and right edges that must line up, the card's preview against the grid's, and its text beside its preview
 check_that() {
     local what=$1
     shift
@@ -238,25 +246,51 @@ read_edges() {
     read -r hx hy hw hh <<<"$(start text Recent)"
     read -r cx cy cw ch <<<"$(start entry "$lead" "")"
     read -r px py pw ph <<<"$(start entry "$lead" preview)"
+    read -r nx ny nw nh <<<"$(start entry "$lead" name)"
     read -r ex ey ew eh <<<"$(start text Earlier)"
     read -r tx ty tw th <<<"$(start entry "$quarterly" preview)"
     read -r bx by bw bh <<<"$(start named start-continue)"
     read -r mx my mw mh <<<"$(start named start-card-more)"
 }
+# the card's preview: in a wide window a fifth higher than the row's height, up to 300, else as high
+card_height() {
+    if [ "$(start width)" -gt 640 ]; then
+        awk -v row="$1" 'BEGIN { h = row * 1.2; if (h > 300) h = 300; if (h < row) h = row; print h }'
+    else
+        echo "$1"
+    fi
+}
 edges() {
     start scroll 0
     fits() { read_edges && near $hx $cx && near $ex $cx && near $tx $cx && near $((px - cx)) $((py - cy)) &&
-        near $((cx + cw - bx - bw)) $((px - cx)) && near $((cy + ch - by - bh)) $((py - cy)); }
+        near $bx $nx && near $ph $(card_height $th) 1.5 && near $((cy + ch - py - ph)) $((py - cy)) && near $((ny - py)) $((py + ph - by - bh)); }
     # a layout that stays wrong is told below, line by line
     local end=$((SECONDS + 10))
     until fits 2>/dev/null || [ $SECONDS -ge $end ]; do sleep 0.05; done
-    fact "     $1: heading $hx, card $cx+$cw, its preview $px $py ${pw}x$ph, Earlier $ex, first tile $tx+$tw, button $bx $by ${bw}x$bh"
+    fact "     $1: heading $hx, card $cx+$cw, its preview $px $py ${pw}x$ph, Earlier $ex, first tile $tx+$tw, title $nx $ny, button $bx $by ${bw}x$bh"
     check_that "$1: heading, card, Earlier and the grid start on one edge" eval "near $hx $cx && near $ex $cx && near $tx $cx"
     check_that "$1: the card has the same padding left and top" near $((px - cx)) $((py - cy))
-    check_that "$1: and right of the button" near $((cx + cw - bx - bw)) $((px - cx))
-    check_that "$1: and below it" near $((cy + ch - by - bh)) $((py - cy))
+    check_that "$1: and below the preview" near $((cy + ch - py - ph)) $((py - cy))
+    check_that "$1: the card's preview is $(card_height $th) high, for a first row of $th" near $ph $(card_height $th) 1.5
+    check_that "$1: the button starts on the title's left edge" near $bx $nx
+    check_that "$1: the text beside the preview is centred on it" near $((ny - py)) $((py + ph - by - bh))
     check_that "$1: the menu button keeps that padding on the right and above" eval "near $((cx + cw - mx - mw)) $((px - cx)) && near $((my - cy)) $((py - cy))"
     check "$1: how far the grid's right edge is from the card's" "$(right_gap "$((cx + cw))")" 1
+}
+# a page too wide for the text beside it takes half the card at most, and is lower than the row
+wide_lead() {
+    list 3 wide
+    local plan=$W/home/Projects/Refit/'Ground floor plan, revision C.pdf'
+    fits() {
+        read -r cx cy cw ch <<<"$(start entry "$plan" "")"
+        read -r px py pw ph <<<"$(start entry "$plan" preview)"
+        read -r tx ty tw th <<<"$(start entry "$lead" preview)"
+        read -r bx by bw bh <<<"$(start named start-continue)"
+        [ $((pw * 2)) -le $((cw + 2)) ] && [ "$ph" -lt "$th" ] && [ $((bx + bw)) -le $((cx + cw)) ]
+    }
+    local end=$((SECONDS + 10))
+    until fits 2>/dev/null || [ $SECONDS -ge $end ]; do sleep 0.05; done
+    check_that "$1: a wide page is held to half the card (${pw}x$ph in ${cw}), the button inside it" fits
 }
 right_gap() {
     local path x y w h best=0
@@ -284,13 +318,28 @@ list 1
 snap one-light
 expect "one file has its card" says "Page 12 of 48"
 expect "and no heading below it" is false says Earlier
+read -r x y w h <<<"$(start entry "$lead" preview)"
+check_that "one file: the preview is a fifth higher than a row would aim for (${h})" near "$h" 269 1.5
 list 3
 snap three-light
 list 30
 snap many-light
 expect "the card says where the user was" says "Page 12 of 48"
+expect "a wide card has folder and date on one line" says "~/Documents/Facilities, opened today"
 expect "previews are asked for what is in view only" eval '[ "$(start wanted)" -lt 14 ]'
 edges "1100 wide"
+# a wider window, where the card's preview is higher than any in the grid
+size 1000 720
+drawn
+rested
+read -r x y w h <<<"$(start entry "$lead" preview)"
+read -r tx ty tw th <<<"$(start entry "$quarterly" preview)"
+check_that "1000 wide: the preview (${h}) is a fifth higher than the first row ($th)" near "$h" "$(card_height "$th")" 1.5
+# the picture is in device pixels
+sharp() { awk -v made="$(start pixels "$lead")" -v shown="$h" -v scale="${HEADLESS_SCALE:-1}" 'BEGIN { exit !(made >= shown * scale - 1) }'; }
+wait_until "a picture with a pixel for each one on screen" 30 sharp
+fact "ok   and its picture has a pixel for each one on screen"
+size 1100 720
 start scroll 400
 snap many-light-scrolled
 start scroll 100000
@@ -342,6 +391,7 @@ size 420 720
 list 30
 snap many-narrow-light
 edges "420 wide"
+expect "a narrow card shows the date whole" is true whole "pened today"
 start scroll 420
 snap many-narrow-light-scrolled
 start scroll 0
@@ -349,6 +399,14 @@ list 3 gone
 snap gone-narrow-light
 list 3 locked
 snap locked-narrow-light
+wide_lead "420 wide"
+expect "also beside a wide page" is true whole "pened today"
+size 420 320
+expect "and in the smallest window" is true whole "pened today"
+size 420 720
+snap landscape-narrow-light
+list 3 unread
+snap unread-narrow-light
 list 1
 snap one-narrow-light
 size 1100 720
@@ -356,6 +414,10 @@ list 3 gone
 snap gone-light
 list 3 locked
 snap locked-light
+list 3 wide
+snap landscape-light
+list 3 unread
+snap unread-light
 list 30
 start focus "$gone"
 press Menu
@@ -373,6 +435,10 @@ list 30
 snap many-dark
 list 3 gone
 snap gone-dark
+list 3 locked
+snap locked-dark
+list 3 wide
+snap landscape-dark
 list 0
 snap empty-dark
 size 420 720
@@ -380,6 +446,10 @@ list 30
 snap many-narrow-dark
 list 3 locked
 snap locked-narrow-dark
+list 3 wide
+snap landscape-narrow-dark
+list 3 gone
+snap gone-narrow-dark
 
 # left while pictures are being made: nothing is asked for any more, and the app stays usable
 size 1100 720

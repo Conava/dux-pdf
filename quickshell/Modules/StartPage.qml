@@ -15,17 +15,26 @@ Item {
     // the file opened last has the card, the others the grid
     readonly property var recent: Documents.recent
     readonly property var earlier: recent.slice(1)
-    readonly property bool narrow: width <= 640
+    readonly property real narrowWidth: 640
+    readonly property bool narrow: width <= narrowWidth
     readonly property real side: narrow ? Style.spacingL : Style.spacingXL
     // the space around a preview in the grid, which its hover surface takes beyond the edges of the page
     readonly property real tilePad: Style.spacingS
-    readonly property int previewPixels: Math.min(640, Math.round(Style.spacingL * 17 * (Window.window?.devicePixelRatio ?? Screen.devicePixelRatio)))
-    readonly property var rows: Logic.justify(earlier.map(item => Logic.shapeOf(item.shape)), grid.width, grid.width < 560 ? 190 : 224, {
+    // as high as the highest preview, the card's; the backend makes none above 640
+    readonly property int previewPixels: Math.min(640, Math.round(cardPreviewMax * (Window.window?.devicePixelRatio ?? Screen.devicePixelRatio)))
+    // what the grid's rows aim for, and the card's preview without a grid
+    readonly property real rowTarget: grid.width < 560 ? 190 : 224
+    readonly property var rows: Logic.justify(earlier.map(item => Logic.shapeOf(item.shape)), grid.width, rowTarget, {
         "gap": Style.spacingS,
         "pad": tilePad,
         "beside": 160,
         "narrow": 560
     })
+    // The card's preview is a fifth higher than the first row, up to cardPreviewMax. A narrow window has no room for
+    // that, and just above it the extra grows with the width, so the card doesn't jump.
+    readonly property real firstRow: rows[0]?.height ?? rowTarget
+    readonly property real cardPreviewMax: 300
+    readonly property real cardPreview: firstRow + Math.max(0, Math.min(firstRow * 0.2, cardPreviewMax - firstRow, width - narrowWidth))
     // the one entry that Tab reaches
     property int current: 0
 
@@ -244,6 +253,7 @@ Item {
                     x: root.tilePad
                     width: column.width - root.tilePad * 2
                     narrow: root.narrow
+                    previewGoal: root.cardPreview
                     modelData: root.recent[0] ?? null
                     locked: root.lockedOf(modelData, true)
                     where: root.whereText(modelData, locked)
