@@ -47,4 +47,4 @@ Never test against the live desktop: no `make run`, `make install` or `xdg-mime 
 
 Comment only what the code can't say, in a line or two, and never point to something a reader of the public repository can't open.
 
-Commit messages are Conventional Commits: `kind(area): what and why`, short, and clear to someone who has never seen the code and has little programming experience. A description only for something important, in a few plain sentences. A breaking change has a `!` before the colon and a `BREAKING CHANGE:` footer that explains it. Example: `fix(tests): wait until a frozen window has stopped, so checks pass on slow machines`.
+Commit messages are Conventional Commits: `kind(area): summary`. The summary is one short plain phrase of about 50 characters, without the reason or a list of everything in it, and clear to someone who has never seen the code and has little programming experience. A description only for something important, in a few plain sentences. A breaking change has a `!` before the colon and a `BREAKING CHANGE:` footer that explains it. Example: `fix(forms): keep the cursor in the form after undo`.

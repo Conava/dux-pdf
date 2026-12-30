@@ -33,10 +33,10 @@ make run
 
 ## Commit messages
 
-Commits follow [Conventional Commits](https://www.conventionalcommits.org): `kind(area): what changed and why`, in short. For example:
+Commits follow [Conventional Commits](https://www.conventionalcommits.org): `kind(area): summary`. Keep the summary to one short phrase of about 50 characters. For example:
 
 ```
-fix(tests): wait until a frozen window has stopped, so checks pass on slow machines
+fix(forms): keep the cursor in the form after undo
 ```
 
 - It should be clear what the commit did, even to someone who has never seen the code.
